@@ -1,0 +1,33 @@
+{
+  "x-illustrative": "Illustrative values (Decision D12): Microbiology (plan S3b.2, D54) has one test, the culture (S3b.4), whose categories, specimens, organism list and phenotypes are placeholders mapped from the Microbiology questionnaire until the head of Microbiology confirms them. The dashboard (S3b.9a) is the AMR KPI row; its charts read the AMR metrics directly. Every sample needs the facility that sent it. Not NPHRL's SOP.",
+  "code": "micro",
+  "name": "Microbiology",
+  "sensitivity": "standard",
+  "restricted": true,
+  "sealed": false,
+  "hubPanel": true,
+  "facilityRequired": true,
+  "tests": [
+    {
+      "code": "culture",
+      "name": "Culture",
+      "resultType": "qualitative",
+      "formSchema": "forms/micro/culture.v3",
+      "valueField": null,
+      "interpretationField": "category",
+      "isolatesField": "isolates",
+      "positiveValues": ["ORGANISM_ISOLATED"],
+      "excludeFromPositivityDenominator": ["REJECTED"]
+    }
+  ],
+  "dashboard": {
+    "kpis": [
+      { "metric": "amr.cultures", "label": "Cultures" },
+      { "metric": "amr.positivity", "label": "Culture positivity", "ci": true },
+      { "metric": "amr.positivity", "label": "Blood-culture positivity", "specimen": "BLOOD", "ci": true },
+      { "metric": "amr.contamination", "label": "Blood-culture contamination", "ci": true },
+      { "metric": "amr.priority_resistance", "label": "Priority resistance, share of screened isolates", "ci": true }
+    ],
+    "charts": []
+  }
+}

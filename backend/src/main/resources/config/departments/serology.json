@@ -1,0 +1,146 @@
+{
+  "x-illustrative": "Illustrative values (Decision D12): test list, result codes, positivity rules and kit controls are placeholders shaped by the Serology questionnaire answers (Decisions D60, D61). The HIV Ag/Ab ELISA control limits are as printed on Serology's HIV ELISA worksheet (Decisions D106, D107); its lot number is a placeholder. Not NPHRL's SOP. Dengue NS1 and HIV screen are retired (S2.15): kept for the results already entered on them, never offered for new results, QC runs, the seed or the dashboard.",
+  "code": "serology",
+  "name": "Serology",
+  "sensitivity": "standard",
+  "restricted": false,
+  "sealed": false,
+  "tests": [
+    {
+      "code": "dengue_igm",
+      "name": "Dengue IgM ELISA",
+      "resultType": "qualitative",
+      "formSchema": "forms/serology/dengue_igm.v1",
+      "valueField": "od_value",
+      "interpretationField": "result",
+      "positiveValues": ["POSITIVE"],
+      "excludeFromPositivityDenominator": []
+    },
+    {
+      "code": "hiv_elisa",
+      "name": "HIV Ag/Ab ELISA",
+      "resultType": "qualitative",
+      "formSchema": "forms/serology/hiv_elisa.v1",
+      "valueField": "od_value",
+      "interpretationField": "result",
+      "positiveValues": ["POSITIVE"],
+      "excludeFromPositivityDenominator": []
+    },
+    {
+      "code": "hiv_rapid",
+      "name": "HIV rapid test",
+      "resultType": "qualitative",
+      "formSchema": "forms/serology/hiv_rapid.v1",
+      "valueField": null,
+      "interpretationField": "result",
+      "positiveValues": ["POSITIVE"],
+      "excludeFromPositivityDenominator": []
+    },
+    {
+      "code": "syphilis_rpr",
+      "name": "Syphilis RPR",
+      "resultType": "qualitative",
+      "formSchema": "forms/serology/syphilis_rpr.v1",
+      "valueField": "titre",
+      "interpretationField": "result",
+      "positiveValues": ["REACTIVE"],
+      "excludeFromPositivityDenominator": []
+    },
+    {
+      "code": "dengue_ns1",
+      "name": "Dengue NS1 antigen",
+      "retired": true,
+      "resultType": "qualitative",
+      "formSchema": "forms/serology/dengue_ns1.v2",
+      "valueField": "index_value",
+      "interpretationField": "result",
+      "positiveValues": ["POS"],
+      "excludeFromPositivityDenominator": ["EQV"]
+    },
+    {
+      "code": "hiv_screen",
+      "name": "HIV screen",
+      "retired": true,
+      "resultType": "qualitative",
+      "formSchema": "forms/serology/hiv_screen.v1",
+      "valueField": null,
+      "interpretationField": "result",
+      "positiveValues": ["REACTIVE"],
+      "excludeFromPositivityDenominator": ["INDETERMINATE"]
+    }
+  ],
+  "dashboard": {
+    "kpis": [
+      { "metric": "results.volume", "label": "Tests completed", "compare": "previous" },
+      { "metric": "results.volume", "test": "dengue_igm", "label": "Dengue IgM tests", "compare": "previous" },
+      {
+        "metric": "results.positivity_rate",
+        "test": "dengue_igm",
+        "label": "Dengue IgM positivity",
+        "compare": "previous",
+        "ci": true
+      },
+      { "metric": "results.tat_median", "label": "Median turnaround time", "compare": "previous" },
+      { "metric": "qc.status", "label": "QC status" }
+    ],
+    "charts": [
+      {
+        "type": "line",
+        "metric": "results.positivity_rate",
+        "test": "dengue_igm",
+        "groupBy": "week",
+        "ci": true,
+        "title": "Dengue IgM positivity by week"
+      },
+      {
+        "type": "bar",
+        "metric": "results.volume",
+        "test": "dengue_igm",
+        "groupBy": "region",
+        "title": "Dengue IgM tests by region"
+      },
+      {
+        "type": "bar",
+        "metric": "results.positivity_rate",
+        "groupBy": "test",
+        "ci": true,
+        "title": "Positivity by test"
+      },
+      { "type": "line", "metric": "results.tat_median", "groupBy": "week", "title": "Turnaround time by week (median and 90th percentile)" }
+    ]
+  },
+  "qc": {
+    "tests": [
+      {
+        "test": "dengue_igm",
+        "kitControls": [
+          { "name": "Positive control", "expected": "POSITIVE" },
+          { "name": "Negative control", "expected": "NEGATIVE" }
+        ]
+      },
+      {
+        "test": "hiv_rapid",
+        "kitControls": [
+          { "name": "Positive control", "expected": "POSITIVE" },
+          { "name": "Negative control", "expected": "NEGATIVE" }
+        ]
+      },
+      {
+        "test": "syphilis_rpr",
+        "kitControls": [
+          { "name": "Positive control", "expected": "REACTIVE" },
+          { "name": "Negative control", "expected": "NON_REACTIVE" }
+        ]
+      },
+      {
+        "test": "hiv_elisa",
+        "limitControls": [
+          { "level": 1, "name": "Negative control mean", "lot": "HIVE-2611", "below": 0.150 },
+          { "level": 2, "name": "Highest negative control", "lot": "HIVE-2611", "below": 0.170 },
+          { "level": 3, "name": "Antibody positive control", "lot": "HIVE-2611", "above": 0.900 },
+          { "level": 4, "name": "Antigen positive control", "lot": "HIVE-2611", "above": 0.900 }
+        ]
+      }
+    ]
+  }
+}

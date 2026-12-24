@@ -1,0 +1,22 @@
+{
+  "specimen": "BLOOD",
+  "category": "ORGANISM_ISOLATED",
+  "isolates": [
+    {
+      "organism": "ESCHERICHIA_COLI",
+      "screen_complete": false
+    },
+    {
+      "organism": "KLEBSIELLA_PNEUMONIAE",
+      "screen_complete": false
+    },
+    {
+      "organism": "PROTEUS_MIRABILIS",
+      "screen_complete": false
+    },
+    {
+      "organism": "STAPHYLOCOCCUS_AUREUS",
+      "screen_complete": false
+    }
+  ]
+}

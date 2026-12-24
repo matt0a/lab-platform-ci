@@ -1,0 +1,36 @@
+# Rehearsal and demo database for the NPHRL Lab Data Platform (profile demo; plan S3.7, D109, D111).
+# A Compose project of its own, kept apart from the dev database in compose.yaml: its own project name
+# (nphrl-labplatform-rehearsal), its own volume (rehearsal-pgdata, so even a wrong -p never names the dev
+# volume "pgdata") and its own host port (5434). The demo profile selects this file
+# (spring.docker.compose.file in application-demo.yaml); the dev profile never does.
+# Checks, rehearsals, department visits and the demo all run on this project, started by demo/start.sh.
+#
+# POSTGRES_PASSWORD is interpolated from the repo-root .env, as in compose.yaml. Manual commands are run from the
+# repo root with the same prefix every time, never against the dev project:
+#   docker compose --env-file .env -p nphrl-labplatform-rehearsal -f backend/compose.demo.yaml ps
+# Never `down -v`: the volume is recreated empty only with demo/recreate-volume.sh, run by Matthias (or with his
+# explicit go-ahead each time); the script refuses any other project or volume name.
+name: nphrl-labplatform-rehearsal
+
+services:
+  postgres:
+    # Keep the image name "postgres": Spring Boot's Docker Compose support matches the service by image.
+    image: 'postgres:17'
+    # Terse server error log: no DETAIL lines with row contents (password hashes, usernames, patient codes).
+    command: ['postgres', '-c', 'log_error_verbosity=terse']
+    environment:
+      POSTGRES_DB: labplatform
+      POSTGRES_USER: labplatform
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the repo-root .env (see env.example)}
+    ports:
+      - '127.0.0.1:5434:5432'
+    volumes:
+      - rehearsal-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U labplatform -d labplatform']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  rehearsal-pgdata:

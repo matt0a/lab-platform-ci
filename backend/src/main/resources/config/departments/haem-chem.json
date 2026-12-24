@@ -1,0 +1,107 @@
+{
+  "x-illustrative": "Illustrative values (Decision D12): test list, QC lot numbers, control levels and target means/SDs are placeholders until the Haem/Chem questionnaire answers are confirmed (haematology runs three control levels and biochemistry two, Decision D61). Not NPHRL's SOP.",
+  "code": "haem-chem",
+  "name": "Haematology/Chemistry",
+  "sensitivity": "standard",
+  "restricted": false,
+  "sealed": false,
+  "tests": [
+    {
+      "code": "haemoglobin",
+      "name": "Haemoglobin",
+      "resultType": "numeric",
+      "formSchema": "forms/haem-chem/haemoglobin.v1",
+      "valueField": "value",
+      "interpretationField": null,
+      "positiveValues": [],
+      "excludeFromPositivityDenominator": []
+    },
+    {
+      "code": "wbc",
+      "name": "White blood cell count",
+      "resultType": "numeric",
+      "formSchema": "forms/haem-chem/wbc.v1",
+      "valueField": "value",
+      "interpretationField": null,
+      "positiveValues": [],
+      "excludeFromPositivityDenominator": []
+    },
+    {
+      "code": "glucose",
+      "name": "Glucose",
+      "resultType": "numeric",
+      "formSchema": "forms/haem-chem/glucose.v1",
+      "valueField": "value",
+      "interpretationField": null,
+      "positiveValues": [],
+      "excludeFromPositivityDenominator": []
+    },
+    {
+      "code": "creatinine",
+      "name": "Creatinine",
+      "resultType": "numeric",
+      "formSchema": "forms/haem-chem/creatinine.v2",
+      "valueField": "value",
+      "interpretationField": null,
+      "positiveValues": [],
+      "excludeFromPositivityDenominator": []
+    }
+  ],
+  "dashboard": {
+    "kpis": [
+      { "metric": "results.volume", "label": "Tests completed", "compare": "previous" },
+      { "metric": "results.abnormal_rate", "label": "Abnormal results", "compare": "previous" },
+      { "metric": "results.tat_median", "label": "Median turnaround time", "compare": "previous" },
+      { "metric": "results.tat_p90", "label": "90th percentile turnaround time", "compare": "previous" },
+      { "metric": "qc.status", "label": "QC status" }
+    ],
+    "charts": [
+      { "type": "line", "metric": "results.volume", "groupBy": "day", "title": "Tests completed per day" },
+      { "type": "bar", "metric": "results.abnormal_rate", "groupBy": "test", "title": "Abnormal results by test" },
+      { "type": "line", "metric": "results.tat_median", "groupBy": "week", "title": "Turnaround time by week (median and 90th percentile)" },
+      { "type": "bar", "metric": "qc.violations", "groupBy": "test", "title": "QC rule violations by test" }
+    ]
+  },
+  "qc": {
+    "tests": [
+      {
+        "test": "haemoglobin",
+        "levels": [
+          { "level": 1, "lot": "HGB-L1-2611", "mean": 13.0, "sd": 0.25, "unit": "g/dL" },
+          { "level": 2, "lot": "HGB-L2-2611", "mean": 7.0, "sd": 0.2, "unit": "g/dL" },
+          { "level": 3, "lot": "HGB-L3-2611", "mean": 17.5, "sd": 0.3, "unit": "g/dL" }
+        ],
+        "rules": ["1-2s", "1-3s", "2-2s", "R-4s", "4-1s", "10x"],
+        "frequency": "daily"
+      },
+      {
+        "test": "wbc",
+        "levels": [
+          { "level": 1, "lot": "WBC-L1-2611", "mean": 7.0, "sd": 0.25, "unit": "×10⁹/L" },
+          { "level": 2, "lot": "WBC-L2-2611", "mean": 18.0, "sd": 0.6, "unit": "×10⁹/L" },
+          { "level": 3, "lot": "WBC-L3-2611", "mean": 2.5, "sd": 0.12, "unit": "×10⁹/L" }
+        ],
+        "rules": ["1-2s", "1-3s", "2-2s", "R-4s", "4-1s", "10x"],
+        "frequency": "daily"
+      },
+      {
+        "test": "glucose",
+        "levels": [
+          { "level": 1, "lot": "GLU-L1-2611", "mean": 5.0, "sd": 0.15, "unit": "mmol/L" },
+          { "level": 2, "lot": "GLU-L2-2611", "mean": 15.0, "sd": 0.4, "unit": "mmol/L" }
+        ],
+        "rules": ["1-2s", "1-3s", "2-2s", "R-4s", "4-1s", "10x"],
+        "frequency": "daily"
+      },
+      {
+        "test": "creatinine",
+        "levels": [
+          { "level": 1, "lot": "CRE-L1-2611", "mean": 0.90, "sd": 0.03, "unit": "mg/dL" },
+          { "level": 2, "lot": "CRE-L2-2611", "mean": 5.10, "sd": 0.12, "unit": "mg/dL" }
+        ],
+        "rules": ["1-2s", "1-3s", "2-2s", "R-4s", "4-1s", "10x"],
+        "frequency": "daily"
+      }
+    ]
+  }
+}
