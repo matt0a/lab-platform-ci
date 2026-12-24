@@ -1,0 +1,84 @@
+{
+  "step": "S2.11",
+  "mode": "load",
+  "measuredAt": "2026-12-01T11:59:24.008Z",
+  "timings": [
+    {
+      "page": "department dashboard (Haem/Chem, 30 days)",
+      "login": "haemchem.head",
+      "runsMs": [
+        730
+      ],
+      "medianMs": 730,
+      "budgetMs": 2000,
+      "gated": false,
+      "withinBudget": true
+    },
+    {
+      "page": "results table (Haem/Chem, 90 days)",
+      "login": "haemchem.head",
+      "runsMs": [
+        313
+      ],
+      "medianMs": 313,
+      "budgetMs": 2000,
+      "gated": false,
+      "withinBudget": true
+    },
+    {
+      "page": "QC chart (glucose level 2, 30 days)",
+      "login": "haemchem.head",
+      "runsMs": [
+        1074
+      ],
+      "medianMs": 1074,
+      "budgetMs": 2000,
+      "gated": false,
+      "withinBudget": true
+    },
+    {
+      "page": "Director hub (30 days)",
+      "login": "director",
+      "runsMs": [
+        393
+      ],
+      "medianMs": 393,
+      "budgetMs": 2000,
+      "gated": false,
+      "withinBudget": true
+    },
+    {
+      "page": "Microbiology dashboard (all facilities, 30 days)",
+      "login": "micro.head",
+      "runsMs": [
+        747
+      ],
+      "medianMs": 747,
+      "budgetMs": 2000,
+      "gated": false,
+      "withinBudget": true
+    },
+    {
+      "page": "alerts list (open tab)",
+      "login": "haemchem.head",
+      "runsMs": [
+        267
+      ],
+      "medianMs": 267,
+      "budgetMs": 2000,
+      "gated": false,
+      "withinBudget": true
+    },
+    {
+      "page": "audit log (every department, first page)",
+      "login": "admin",
+      "runsMs": [
+        283
+      ],
+      "medianMs": 283,
+      "budgetMs": 2000,
+      "gated": false,
+      "withinBudget": true
+    }
+  ]
+}

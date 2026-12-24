@@ -1,0 +1,59 @@
+{
+  "step": "S2.11",
+  "mode": "idle",
+  "measuredAt": "2026-11-22T18:49:31.839Z",
+  "timings": [
+    {
+      "page": "department dashboard (Haem/Chem, 30 days)",
+      "login": "haemchem.head",
+      "runsMs": [
+        787,
+        696,
+        699
+      ],
+      "medianMs": 699,
+      "budgetMs": 2000,
+      "gated": true,
+      "withinBudget": true
+    },
+    {
+      "page": "results table (Haem/Chem, 90 days)",
+      "login": "haemchem.head",
+      "runsMs": [
+        310,
+        281,
+        269
+      ],
+      "medianMs": 281,
+      "budgetMs": 2000,
+      "gated": true,
+      "withinBudget": true
+    },
+    {
+      "page": "QC chart (glucose level 2, 30 days)",
+      "login": "haemchem.head",
+      "runsMs": [
+        1018,
+        975,
+        989
+      ],
+      "medianMs": 989,
+      "budgetMs": 2000,
+      "gated": true,
+      "withinBudget": true
+    },
+    {
+      "page": "Director hub (30 days)",
+      "login": "director",
+      "runsMs": [
+        383,
+        346,
+        379
+      ],
+      "medianMs": 379,
+      "budgetMs": 2000,
+      "gated": true,
+      "withinBudget": true
+    }
+  ]
+}

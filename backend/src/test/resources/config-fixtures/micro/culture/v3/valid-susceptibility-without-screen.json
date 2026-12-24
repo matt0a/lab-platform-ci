@@ -1,0 +1,16 @@
+{
+  "specimen": "BLOOD",
+  "category": "ORGANISM_ISOLATED",
+  "isolates": [
+    {
+      "organism": "PSEUDOMONAS_AERUGINOSA",
+      "screen_complete": false,
+      "susceptibility": {
+        "TZP": "S",
+        "CAZ": "I",
+        "IPM": "R",
+        "CIP": "S"
+      }
+    }
+  ]
+}

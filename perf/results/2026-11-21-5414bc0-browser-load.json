@@ -1,0 +1,29 @@
+{
+  "step": "S2.11",
+  "mode": "load",
+  "measuredAt": "2026-11-22T03:06:18.080Z",
+  "timings": [
+    {
+      "page": "department dashboard (Haem/Chem, 30 days)",
+      "login": "haemchem.head",
+      "runsMs": [
+        1052
+      ],
+      "medianMs": 1052,
+      "budgetMs": 2000,
+      "gated": false,
+      "withinBudget": true
+    },
+    {
+      "page": "results table (Haem/Chem, 90 days)",
+      "login": "haemchem.head",
+      "runsMs": [
+        317
+      ],
+      "medianMs": 317,
+      "budgetMs": 2000,
+      "gated": false,
+      "withinBudget": true
+    }
+  ]
+}

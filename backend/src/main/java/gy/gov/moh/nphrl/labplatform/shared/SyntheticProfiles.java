@@ -1,0 +1,29 @@
+package gy.gov.moh.nphrl.labplatform.shared;
+
+import java.util.Objects;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
+
+/**
+ * The one rule for where synthetic data may exist (plan Amendment 27, Errata 1, E6; A27-U0): the {@code dev},
+ * {@code demo} or {@code ci} profile, and never {@code prod}, as the profile expression {@value #EXPRESSION}. The
+ * synthetic seed runs only there, and the config loader lets the seed's made-up facilities exist only there.
+ *
+ * <p>Callers ask {@link #allow(Environment)}; they do not copy the expression, so the rule cannot drift between them
+ * ({@code SyntheticProfilesTest} finds the expression in this class's bytecode only). The seed's reset rule
+ * ({@code (dev | ci) & !demo & !prod}) is a different, narrower rule and stays with the seed.
+ */
+public final class SyntheticProfiles {
+
+    /** The rule, as a Spring profile expression. */
+    public static final String EXPRESSION = "(dev | demo | ci) & !prod";
+
+    private static final Profiles PROFILES = Profiles.of(EXPRESSION);
+
+    private SyntheticProfiles() {}
+
+    /** Whether synthetic data may exist under {@code environment}'s active profiles. */
+    public static boolean allow(Environment environment) {
+        return Objects.requireNonNull(environment, "environment").acceptsProfiles(PROFILES);
+    }
+}
