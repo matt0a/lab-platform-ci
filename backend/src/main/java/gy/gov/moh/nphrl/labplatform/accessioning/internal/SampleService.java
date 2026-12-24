@@ -58,7 +58,8 @@ import org.springframework.web.ErrorResponseException;
  *       Any code sent must name an active facility; an unknown or inactive one is a 400 field error "Choose a
  *       facility from the list". A sample keeps its facility, and shows it, after the facility is deactivated.
  *   <li>Reading a sample (by accession number or by id) needs {@code RESULT_READ} in its department; a sample of a
- *       department the caller cannot see is 404 exactly like an unknown one.
+ *       department where the caller lacks {@code RESULT_READ} (it cannot see the department, or sees it as a Viewer
+ *       does) is 404 exactly like an unknown one.
  * </ul>
  *
  * Every refusal happens before anything is written, or rolls the transaction back. Every lock wait of a registration
@@ -276,8 +277,13 @@ class SampleService {
      * The sample with this accession number (sent in the body of {@code POST /samples/lookup}, never in a path, D37),
      * if the caller may read results in its department.
      *
-     * @throws ErrorResponseException 404 for an unknown number or a sample of a department the caller cannot see
-     * @throws AccessDeniedException 403 if the department is visible but {@code RESULT_READ} is missing there
+     * <p>The record is found only where the caller may read results ({@code RESULT_READ} in the sample's department):
+     * a department the caller can merely see (a Viewer's, dashboards only) answers the same 404 as an unknown one, so
+     * nothing tells whether such a record exists (privacy review of unit M3-U2, P1: accession numbers run in
+     * sequence per day). The {@code requireDepartment} behind the filter stays as a second line.
+     *
+     * @throws ErrorResponseException 404 for an unknown number or a sample of a department where the caller may not
+     *     read results (the same fixed answer)
      */
     @Transactional(readOnly = true)
     public SampleResponse findByAccessionNo(String accessionNo) {
@@ -286,7 +292,7 @@ class SampleService {
             throw sampleNotFound();
         }
         Sample sample = samples.findByAccessionNo(accessionNo)
-                .filter(found -> access.canSeeDepartment(found.getDepartmentId()))
+                .filter(found -> access.hasPermission(found.getDepartmentId(), Permission.RESULT_READ))
                 .orElseThrow(SampleService::sampleNotFound);
         return readable(sample, access);
     }
@@ -295,16 +301,17 @@ class SampleService {
      * The sample with this internal id (the {@code resource} of a completed sample operation, S1.13b), if the caller
      * may read results in its department.
      *
-     * @throws ErrorResponseException 404 for an unknown or malformed id or a sample of a department the caller cannot
-     *     see (the same fixed answer)
-     * @throws AccessDeniedException 403 if the department is visible but {@code RESULT_READ} is missing there
+     * <p>The same rule as {@link #findByAccessionNo}: found only where the caller may read results.
+     *
+     * @throws ErrorResponseException 404 for an unknown or malformed id or a sample of a department where the caller
+     *     may not read results (the same fixed answer)
      */
     @Transactional(readOnly = true)
     public SampleResponse findById(String id) {
         AccessContext access = AccessContextHolder.require();
         Sample sample = parseId(id)
                 .flatMap(samples::findById)
-                .filter(found -> access.canSeeDepartment(found.getDepartmentId()))
+                .filter(found -> access.hasPermission(found.getDepartmentId(), Permission.RESULT_READ))
                 .orElseThrow(SampleService::sampleNotFound);
         return readable(sample, access);
     }

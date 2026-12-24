@@ -46,7 +46,8 @@ import org.springframework.context.annotation.Bean;
  * auto-commit, so entries of one transaction share it.
  *
  * <p><strong>What it guarantees.</strong> Every statement the application's code issues through the wrapped data
- * source's connections is recorded, prepared, plain and batched, with its place in the JVM's order of calls; no bound
+ * source's connections, on the observed connection and its statements themselves (not on the physical connection
+ * behind them, below), is recorded, prepared, plain and batched, with its place in the JVM's order of calls; no bound
  * value is recorded; entries of one physical connection can be placed relative to that connection's role switches and
  * transaction ends.
  *
@@ -55,6 +56,10 @@ import org.springframework.context.annotation.Bean;
  * uncommitted work); the order in which the database executed statements of two connections whose transactions
  * interleave (the sequence is the order of JDBC calls in the JVM); anything issued on a connection that did not come
  * from the wrapped data source (Flyway's own, a second pool, {@code TwoAccountDatabase}'s {@code ownerJdbc()});
+ * anything run on the physical connection behind an observed one, which {@code unwrap} hands out as it must
+ * (PgJDBC's {@code CopyManager}, so a {@code COPY}), or reached past the proxy ({@code DatabaseMetaData.getConnection()},
+ * {@code ResultSet.getStatement()}); a change made through an updatable result set ({@code ResultSet.deleteRow()},
+ * {@code updateRow()}, {@code insertRow()}), which issues no statement through the observed objects;
  * statements run inside the database (a function's own statements, triggers, referential actions); and values written
  * as literals into SQL text, which it records as text (hence {@link #assertNoText}). A test that needs one of these
  * proves it another way.

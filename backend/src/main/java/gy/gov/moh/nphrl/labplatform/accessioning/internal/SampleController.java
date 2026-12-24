@@ -125,12 +125,12 @@ class SampleController {
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.VALIDATION_PROBLEM)))
     @ApiResponse(
             responseCode = "403",
-            description = "No permission to read results in the sample's department",
+            description = "No permission to read results in any department",
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
     @ApiResponse(
             responseCode = "404",
-            description = "No such sample in your departments (the same answer whether or not another department"
-                    + " has it)",
+            description = "No such sample in a department where you may read results (the same answer whether or not"
+                    + " another department has it)",
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
     @io.swagger.v3.oas.annotations.parameters.RequestBody(
             required = true,
@@ -154,11 +154,12 @@ class SampleController {
     @ApiResponse(responseCode = "200", description = "The sample")
     @ApiResponse(
             responseCode = "403",
-            description = "No permission to read results in the sample's department",
+            description = "No permission to read results in any department",
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
     @ApiResponse(
             responseCode = "404",
-            description = "No such sample in your departments (the same answer whether or not it exists elsewhere)",
+            description = "No such sample in a department where you may read results (the same answer whether or not"
+                    + " it exists elsewhere)",
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
     SampleResponse getSample(
             @Parameter(description = "Sample id", schema = @Schema(type = "string", format = "uuid")) @PathVariable

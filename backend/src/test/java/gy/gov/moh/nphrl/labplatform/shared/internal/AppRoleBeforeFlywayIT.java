@@ -46,6 +46,10 @@ class AppRoleBeforeFlywayIT {
 
     private static final AtomicInteger DATABASES = new AtomicInteger();
 
+    /** The migration's fixed refusal of an app_role that names the migrating account or the schema's owner. */
+    private static final String MIGRATING_ACCOUNT_REFUSED =
+            "app_role names the account that runs the migration or owns the schema";
+
     private static PostgreSQLContainer container;
 
     @BeforeAll
@@ -165,6 +169,39 @@ class AppRoleBeforeFlywayIT {
         assertNothingMigrated(database);
     }
 
+    /**
+     * Round 3, note 2: a configured key named like Flyway's own {@code flyway:defaultSchema} meets it in the same
+     * case-blind map and could supply the schema name pasted into the migration; refused before any statement runs.
+     */
+    @Test
+    void aPlaceholderKeyNamedLikeAFlywayBuiltInIsRefusedBeforeAnyMigrationStatementRuns() {
+        String database = newDatabase();
+        runner(database, GROUP)
+                .withPropertyValues("spring.flyway.placeholders[FLYWAY:DEFAULTSCHEMA]=" + QUOTED)
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .rootCause()
+                            .hasMessage(DatabaseAccountsConfiguration.BUILT_IN_KEY_REFUSED);
+                });
+        assertNothingMigrated(database);
+    }
+
+    /** Round 3, note 2: another placeholder syntax is refused before any statement runs. */
+    @Test
+    void anotherPlaceholderSeparatorIsRefusedBeforeAnyMigrationStatementRuns() {
+        String database = newDatabase();
+        runner(database, GROUP)
+                .withPropertyValues("spring.flyway.placeholder-separator=.")
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .rootCause()
+                            .hasMessage(DatabaseAccountsConfiguration.PLACEHOLDER_SYNTAX_REFUSED);
+                });
+        assertNothingMigrated(database);
+    }
+
     /** {@code ${flyway:defaultSchema}} is pasted into the migration as text too: a schema that is not plain is refused. */
     @Test
     void aDefaultSchemaThatIsNotAPlainNameIsRefusedBeforeAnyMigrationStatementRuns() {
@@ -213,6 +250,47 @@ class AppRoleBeforeFlywayIT {
     }
 
     /**
+     * The migration refuses {@code app_role} naming the account that runs it (code review round 2, suggestion 11): its
+     * revokes would take the owner's own rights on the audit tables. The audit log's migration rolls back whole (no
+     * table, no trigger function, no purge function), and the error names no role.
+     */
+    @Test
+    void theMigrationRefusesAnAppRoleThatNamesTheMigratingAccount() {
+        String database = newDatabase();
+        String migrating = container.getUsername();
+        Throwable refused = catchThrowable(() -> Flyway.configure()
+                .dataSource(url(database), migrating, container.getPassword())
+                .locations("classpath:db/migration")
+                .placeholders(Map.of(DatabaseAccountsConfiguration.APP_ROLE_PLACEHOLDER, migrating))
+                .outputQueryResults(false)
+                .load()
+                .migrate());
+        assertThat(refused).hasStackTraceContaining(MIGRATING_ACCOUNT_REFUSED);
+        StringBuilder messages = new StringBuilder();
+        for (Throwable cause = refused; cause != null; cause = cause.getCause()) {
+            messages.append(cause.getMessage()).append('\n');
+        }
+        assertThat(messages.toString().lines().filter(line -> line.contains(MIGRATING_ACCOUNT_REFUSED)))
+                .as("the refusal's lines name no role")
+                .isNotEmpty()
+                .noneMatch(line -> line.contains(migrating));
+        JdbcClient jdbc = superuser(database);
+        assertThat(jdbc.sql("""
+                        SELECT to_regclass('public.audit_read_action') IS NULL
+                           AND to_regprocedure('public.labplatform_refuse_change()') IS NULL
+                           AND to_regprocedure('public.labplatform_audit_purge(text, timestamptz, uuid, uuid)') IS NULL
+                        """).query(Boolean.class).single())
+                .as("the audit log's migration rolled back whole")
+                .isTrue();
+        assertThat(jdbc.sql("SELECT count(*) FROM pg_trigger WHERE tgrelid = 'public.audit_event'::regclass"
+                                + " AND NOT tgisinternal")
+                        .query(Long.class)
+                        .single())
+                .as("no trigger left on audit_event")
+                .isZero();
+    }
+
+    /**
      * What PostgreSQL does with the names, which is why they are refused (the review read it from the grammar): a
      * {@code GRANT} to the quoted name {@code "public"} is a grant to PUBLIC, every role; {@code "none"} is refused as
      * reserved; a predefined {@code pg_} role takes the grant.
@@ -257,11 +335,12 @@ class AppRoleBeforeFlywayIT {
 
     /** No table at all in the database: not even Flyway's history, so no migration statement ran. */
     private static void assertNothingMigrated(String database) {
-        List<String> tables = superuser(database)
-                .sql(
-                        "SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')")
-                .query(String.class)
-                .list();
+        // In every schema, not only public (round 3, note 5): with a default schema set, Flyway would migrate there.
+        List<String> tables = superuser(database).sql("""
+                        SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                         WHERE c.relkind IN ('r', 'p')
+                           AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%'
+                        """).query(String.class).list();
         assertThat(tables).as("tables after the refused start").isEmpty();
     }
 

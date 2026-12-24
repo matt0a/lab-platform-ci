@@ -92,13 +92,17 @@ class AccessContextHolderTest {
                         .isInstanceOf(AccessDeniedException.class);
             }
         });
+        // Main-application plan M3.4: also never user administration, the identity store or the identified view.
         assertThat(Permission.DEPARTMENT_LEVEL)
                 .doesNotContain(
                         Permission.AUDIT_READ,
                         Permission.HUB_READ,
                         Permission.AI_ASK,
-                        Permission.RESTRICTED_DEPARTMENT_ACCESS)
-                .hasSize(Permission.values().length - 4);
+                        Permission.RESTRICTED_DEPARTMENT_ACCESS,
+                        Permission.USER_ADMIN,
+                        Permission.IDENTITY_STORE_READ,
+                        Permission.IDENTIFIED_VIEW)
+                .hasSize(Permission.values().length - 7);
     }
 
     @Test

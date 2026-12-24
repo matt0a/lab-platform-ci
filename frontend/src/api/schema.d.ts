@@ -4103,7 +4103,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No permission to read QC in the action's department */
+            /** @description No permission to read QC in any department */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4112,7 +4112,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No such corrective action in your departments (the same answer whether or not it exists elsewhere) */
+            /** @description No such corrective action in a department where you may read QC (the same answer whether or not it exists elsewhere) */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -4177,7 +4177,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No permission to read QC in the lot's department */
+            /** @description No permission to read QC in any department */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4186,7 +4186,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No such lot in your departments (the same answer whether or not it exists elsewhere) */
+            /** @description No such lot in a department where you may read QC (the same answer whether or not it exists elsewhere) */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -4412,7 +4412,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The test is not one of the department's, a lot is not one of yours, a key that is someone else's, or a save no longer available to you */
+            /** @description The test is not one of the department's, a lot is not in a department where you may read or enter QC (the same answer whether or not it exists elsewhere), a key that is someone else's, or a save no longer available to you */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -4471,7 +4471,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No permission to read QC in the run's department */
+            /** @description No permission to read QC in any department */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4480,7 +4480,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No such run in your departments (the same answer whether or not it exists elsewhere) */
+            /** @description No such run in a department where you may read QC (the same answer whether or not it exists elsewhere) */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -4557,7 +4557,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No such run in your departments (the same answer whether or not it exists elsewhere), a key that is someone else's, or a save no longer available to you */
+            /** @description No such run in a department where you may read QC or record corrective actions (the same answer whether or not it exists elsewhere), a key that is someone else's, or a save no longer available to you */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -4641,7 +4641,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No such run or lot in your departments (the same answer whether or not it exists elsewhere), a key that is someone else's, or a save no longer available to you */
+            /** @description No such run or lot in a department where you may read or enter QC (the same answer whether or not it exists elsewhere), a key that is someone else's, or a save no longer available to you */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -4856,7 +4856,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No permission to read results in the result's department */
+            /** @description No permission to read results in any department */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4865,7 +4865,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No such result in your departments (the same answer whether or not it exists elsewhere) */
+            /** @description No such result in a department where you may read results (the same answer whether or not it exists elsewhere) */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -4999,7 +4999,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No permission to read results in the sample's department */
+            /** @description No permission to read results in any department */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5008,7 +5008,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No such sample in your departments (the same answer whether or not another department has it) */
+            /** @description No such sample in a department where you may read results (the same answer whether or not another department has it) */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -5049,7 +5049,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No permission to read results in the sample's department */
+            /** @description No permission to read results in any department */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5058,7 +5058,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No such sample in your departments (the same answer whether or not it exists elsewhere) */
+            /** @description No such sample in a department where you may read results (the same answer whether or not it exists elsewhere) */
             404: {
                 headers: {
                     [name: string]: unknown;

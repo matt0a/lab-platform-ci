@@ -55,15 +55,26 @@ final class AppendOnlyAuditDatabase implements AutoCloseable {
                 .withCommand("postgres", "-c", "fsync=off", "-c", "log_error_verbosity=terse");
         container.start();
         AppendOnlyAuditDatabase database = new AppendOnlyAuditDatabase(container);
-        try (Connection superuser = database.superuser()) {
-            execute(superuser, "CREATE ROLE " + OWNER + " LOGIN NOSUPERUSER PASSWORD '" + database.password + "'");
-            execute(superuser, "GRANT CREATE ON SCHEMA public TO " + OWNER);
-            execute(superuser, "CREATE ROLE " + RUNTIME_GROUP + " NOLOGIN");
-            execute(superuser, "CREATE ROLE " + RUNTIME + " LOGIN NOSUPERUSER PASSWORD '" + database.password + "'");
-            execute(superuser, "GRANT " + RUNTIME_GROUP + " TO " + RUNTIME + " WITH INHERIT TRUE");
-            execute(superuser, "CREATE ROLE " + DELETER + " LOGIN NOSUPERUSER PASSWORD '" + database.password + "'");
+        // A step after the start that fails stops the container here (code review round 2, suggestion 12): the caller
+        // never gets the handle, so its @AfterAll could not.
+        try {
+            try (Connection superuser = database.superuser()) {
+                execute(superuser, "CREATE ROLE " + OWNER + " LOGIN NOSUPERUSER PASSWORD '" + database.password + "'");
+                execute(superuser, "GRANT CREATE ON SCHEMA public TO " + OWNER);
+                execute(superuser, "CREATE ROLE " + RUNTIME_GROUP + " NOLOGIN");
+                execute(
+                        superuser,
+                        "CREATE ROLE " + RUNTIME + " LOGIN NOSUPERUSER PASSWORD '" + database.password + "'");
+                execute(superuser, "GRANT " + RUNTIME_GROUP + " TO " + RUNTIME + " WITH INHERIT TRUE");
+                execute(
+                        superuser,
+                        "CREATE ROLE " + DELETER + " LOGIN NOSUPERUSER PASSWORD '" + database.password + "'");
+            }
+            migrate(database.url("test"), OWNER, database.password, RUNTIME_GROUP);
+        } catch (SQLException | RuntimeException failure) {
+            container.stop();
+            throw failure;
         }
-        migrate(database.url("test"), OWNER, database.password, RUNTIME_GROUP);
         return database;
     }
 

@@ -10,6 +10,7 @@ import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.configuration.FluentConfiguration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.flyway.autoconfigure.FlywayConfigurationCustomizer;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -46,6 +47,40 @@ class DatabaseAccountsConfigurationTest {
                 .doesNotThrowAnyException();
     }
 
+    /** Round 3, note 2: a key named like one of Flyway's own placeholders meets it in the same case-blind map. */
+    @ParameterizedTest
+    @ValueSource(strings = {"flyway:defaultSchema", "FLYWAY:DEFAULTSCHEMA", "Flyway_user", "flyway"})
+    void aKeyThatStartsWithFlywayIsRefused(String key) {
+        assertThatThrownBy(() -> DatabaseAccountsConfiguration.refuseBuiltInKeys(ordered("app_role", "", key, "x'y")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage(DatabaseAccountsConfiguration.BUILT_IN_KEY_REFUSED);
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+            delimiter = '|',
+            value = {"#{|}|:", "${|]|:", "${|}|."})
+    void aPlaceholderPrefixSuffixOrSeparatorOtherThanFlywaysDefaultsIsRefused(
+            String prefix, String suffix, String separator) {
+        assertThatThrownBy(() -> DatabaseAccountsConfiguration.refusePlaceholderSyntax(prefix, suffix, separator))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage(DatabaseAccountsConfiguration.PLACEHOLDER_SYNTAX_REFUSED);
+    }
+
+    @Test
+    void flywaysDefaultSyntaxAndKeysNotStartingWithFlywayPass() {
+        FluentConfiguration defaults = Flyway.configure();
+        assertThatCode(() -> DatabaseAccountsConfiguration.refusePlaceholderSyntax(
+                        defaults.getPlaceholderPrefix(),
+                        defaults.getPlaceholderSuffix(),
+                        defaults.getPlaceholderSeparator()))
+                .as("Flyway's own defaults are the ones the check expects")
+                .doesNotThrowAnyException();
+        assertThatCode(() -> DatabaseAccountsConfiguration.refuseBuiltInKeys(
+                        ordered("app_role", "", "myflyway", "1", "fly", "2", "other", "3")))
+                .doesNotThrowAnyException();
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"Public", "x'y", "s\"; DROP", "sch-ema", "1schema"})
     void aSchemaThatIsNotAPlainNameIsRefusedAsDefaultOrInTheList(String schema) {
@@ -68,9 +103,9 @@ class DatabaseAccountsConfigurationTest {
                 .doesNotThrowAnyException();
     }
 
-    /** The customizer itself makes both checks, before it touches the placeholders. */
+    /** The customizer itself makes all four checks, before it touches the placeholders. */
     @Test
-    void theCustomizerRefusesACaseVariantAndAnUnplainSchema() {
+    void theCustomizerRefusesACaseVariantAnUnplainSchemaABuiltInKeyAndAnotherSyntax() {
         new ApplicationContextRunner()
                 .withUserConfiguration(DatabaseAccountsConfiguration.class)
                 .withPropertyValues("labplatform.db.app-role=labplatform_runtime")
@@ -82,6 +117,13 @@ class DatabaseAccountsConfigurationTest {
                     FluentConfiguration schema = Flyway.configure().defaultSchema("x'y");
                     assertThatThrownBy(() -> customizer.customize(schema))
                             .hasMessage(DatabaseAccountsConfiguration.SCHEMA_REFUSED);
+                    FluentConfiguration builtIn =
+                            Flyway.configure().placeholders(ordered("FLYWAY:DEFAULTSCHEMA", "x'y"));
+                    assertThatThrownBy(() -> customizer.customize(builtIn))
+                            .hasMessage(DatabaseAccountsConfiguration.BUILT_IN_KEY_REFUSED);
+                    FluentConfiguration syntax = Flyway.configure().placeholderSeparator(".");
+                    assertThatThrownBy(() -> customizer.customize(syntax))
+                            .hasMessage(DatabaseAccountsConfiguration.PLACEHOLDER_SYNTAX_REFUSED);
                 });
     }
 

@@ -65,8 +65,30 @@ class StatementObserverTest {
     }
 
     @AfterEach
-    void noIdentifierInAnyCapture() {
-        observer.assertNoText(PATIENT_CODE, ACCESSION_NUMBER);
+    void noIdentifierInAnyCaptureThenCloseThePools() {
+        try {
+            observer.assertNoText(PATIENT_CODE, ACCESSION_NUMBER);
+        } finally {
+            // The pools this case took from the shared container (code review round 1, suggestion 4).
+            TwoAccountDatabase.closeSharedPools();
+        }
+    }
+
+    /** The shared handle tracks the pools it hands out and closes them (code review round 1, suggestion 4). */
+    @Test
+    void theSharedHandleClosesThePoolsItHandedOut() throws Exception {
+        DataSource observed = TwoAccountDatabase.observedRuntimeDataSource(observer);
+        HikariDataSource pool = observed.unwrap(HikariDataSource.class);
+        assertThat(JdbcClient.create(observed)
+                        .sql("SELECT 1")
+                        .query(Integer.class)
+                        .single())
+                .isEqualTo(1);
+        assertThat(pool.isClosed()).isFalse();
+
+        TwoAccountDatabase.closeSharedPools();
+
+        assertThat(pool.isClosed()).isTrue();
     }
 
     @Test

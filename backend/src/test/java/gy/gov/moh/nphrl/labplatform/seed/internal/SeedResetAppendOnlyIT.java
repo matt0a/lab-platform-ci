@@ -15,6 +15,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -27,14 +28,18 @@ import java.util.function.Function;
 import java.util.regex.Pattern;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.core.annotation.Order;
@@ -50,15 +55,19 @@ import org.springframework.transaction.support.TransactionTemplate;
  * seed enabled in the {@code ci} profile, a pool of one connection, and {@link StatementObserver} on the application's
  * data source.
  *
- * <p>The injected class B list is {@link AppendOnlyTables#classB()} followed by two test-only {@code seeded} tables,
+ * <p>The injected class B list is {@link AppendOnlyTables#classB()} followed by three test-only {@code seeded} tables,
  * never the fixtures alone: {@code fixture_history_entry}, with a {@code RESTRICT} foreign key to {@code result} and
- * synthetic rows on seeded results, and {@code fixture_orphan_entry}, with no foreign key (a history row whose record
- * was deleted earlier, found by its own flag), which also holds one non-synthetic row. Every assertion over the list
- * runs over all its seeded entries, real ones included (none on this base).
+ * synthetic rows on seeded results; {@code fixture_orphan_entry}, with no foreign key (a history row whose record was
+ * deleted earlier, found by its own flag), which also holds one non-synthetic row; and {@code fixture_linked_entry},
+ * whose primary key is not named {@code id}, with a {@code RESTRICT} foreign key to the ordinary test table
+ * {@code fixture_parent_entry} (key {@code parent_key}), which a test-only component deletes and reseeds, so after a
+ * reset its history rows point at parents the new seed wrote. Every assertion over the list runs over all its seeded
+ * entries, real ones included (none on this base), reading keys and foreign keys from the catalogue.
  *
- * <p>No database statement log is used (it would hold bound values); the capture holds statement texts only, and every
- * case that captures checks that it holds no patient code or accession number.
+ * <p>No database statement log is used (it would hold bound values); the capture holds statement texts only, and after
+ * every case an {@code @AfterEach} checks that it holds no patient code or accession number.
  */
+@ExtendWith(OutputCaptureExtension.class)
 class SeedResetAppendOnlyIT {
 
     private static final LocalDate ANCHOR = LocalDate.of(2026, 11, 16);
@@ -66,6 +75,8 @@ class SeedResetAppendOnlyIT {
 
     private static final String HISTORY_TABLE = "fixture_history_entry";
     private static final String ORPHAN_TABLE = "fixture_orphan_entry";
+    private static final String LINKED_TABLE = "fixture_linked_entry";
+    private static final String PARENT_TABLE = "fixture_parent_entry";
 
     /** The seed's formats, searched without their anchors (as {@code ClinicalSeedIT} pins them). */
     private static final Pattern PATIENT_CODE = Pattern.compile("P-[2-9A-HJKMNP-Z]{6}");
@@ -74,6 +85,13 @@ class SeedResetAppendOnlyIT {
     private static final Pattern DESTRUCTIVE = Pattern.compile("(?is)^\\s*(DELETE|UPDATE|TRUNCATE)\\b.*");
     private static final Pattern SET_OWNER = Pattern.compile("(?i)^SET LOCAL ROLE (?!NONE$)\\S+$");
     private static final Pattern SET_NONE = Pattern.compile("(?i)^SET LOCAL ROLE NONE$");
+
+    /** The entry kinds the capture's rule reads (only PREPARE is skipped). */
+    private static final Set<StatementObserver.Kind> READ_KINDS = Set.of(
+            StatementObserver.Kind.EXECUTE, StatementObserver.Kind.BATCH_ADD, StatementObserver.Kind.BATCH_EXECUTE);
+
+    /** The seed's advisory lock, as the driver receives it (SeedJdbc.lock: a named parameter becomes a ?). */
+    private static final String SEED_LOCK = "SELECT pg_advisory_xact_lock(?)";
 
     private static TwoAccountDatabase.Handle database;
     private static ConfigurableApplicationContext context;
@@ -108,7 +126,15 @@ class SeedResetAppendOnlyIT {
                 .update();
         owner.sql("CREATE TABLE " + ORPHAN_TABLE + " (id uuid PRIMARY KEY, is_synthetic boolean NOT NULL)")
                 .update();
-        for (String table : List.of(HISTORY_TABLE, ORPHAN_TABLE)) {
+        // An ordinary table (on neither list) that a test-only component deletes and reseeds, and a class B table
+        // whose key is not named id and which refers to it.
+        owner.sql("CREATE TABLE " + PARENT_TABLE + " (parent_key uuid PRIMARY KEY, is_synthetic boolean NOT NULL)")
+                .update();
+        owner.sql("CREATE TABLE " + LINKED_TABLE + " (link_key uuid PRIMARY KEY,"
+                        + " parent_key uuid NOT NULL REFERENCES " + PARENT_TABLE
+                        + " (parent_key) ON DELETE RESTRICT ON UPDATE NO ACTION, is_synthetic boolean NOT NULL)")
+                .update();
+        for (String table : List.of(HISTORY_TABLE, ORPHAN_TABLE, LINKED_TABLE)) {
             owner.sql("COMMENT ON TABLE " + table + " IS '" + AppendOnlyTables.MARKER + " test-only fixture.'")
                     .update();
             owner.sql("REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON " + table + " FROM "
@@ -135,6 +161,12 @@ class SeedResetAppendOnlyIT {
         Fixtures.FAIL_AFTER_DELETES.set(false);
         Fixtures.PROBE.set(null);
         Fixtures.LAST.set(null);
+        owner.sql("INSERT INTO " + PARENT_TABLE + " (parent_key, is_synthetic)"
+                        + " SELECT gen_random_uuid(), true FROM generate_series(1, 2)")
+                .update();
+        owner.sql("INSERT INTO " + LINKED_TABLE + " (link_key, parent_key, is_synthetic)"
+                        + " SELECT gen_random_uuid(), parent_key, true FROM " + PARENT_TABLE + " WHERE is_synthetic")
+                .update();
         owner.sql("INSERT INTO " + HISTORY_TABLE + " (id, result_id, is_synthetic)"
                         + " SELECT gen_random_uuid(), id, true FROM result WHERE is_synthetic ORDER BY id LIMIT 5")
                 .update();
@@ -144,6 +176,12 @@ class SeedResetAppendOnlyIT {
         observer.clear();
     }
 
+    /** Every case's capture holds no patient code or accession number (code review round 2, suggestion 4). */
+    @AfterEach
+    void noIdentifierInTheCapture() {
+        observer.assertNoText(PATIENT_CODE, ACCESSION_NUMBER);
+    }
+
     @Test
     void theInjectedListStartsWithTheRealOneInItsOrder() {
         List<ClassB> injected = context.getBean(ClassBList.class).entries();
@@ -151,7 +189,7 @@ class SeedResetAppendOnlyIT {
         assertThat(injected.subList(0, real.size())).isEqualTo(real);
         assertThat(injected.subList(real.size(), injected.size()))
                 .extracting(ClassB::table)
-                .containsExactly(HISTORY_TABLE, ORPHAN_TABLE);
+                .containsExactly(HISTORY_TABLE, ORPHAN_TABLE, LINKED_TABLE);
     }
 
     // ---- reset and reseed ----
@@ -160,7 +198,8 @@ class SeedResetAppendOnlyIT {
     void aResetClearsTheClassBTablesFirstAsTheOwnerAndReseeds() {
         List<ClassB> seeded = seededEntries();
         Map<String, Long> before = syntheticCounts(seeded);
-        Map<String, List<UUID>> keysBefore = syntheticKeys(seeded);
+        Map<String, Set<String>> keysBefore = syntheticKeys(seeded);
+        BeforeReset beforeReset = beforeReset(seeded);
         int pid = backendPid();
         assertThat(before.get(HISTORY_TABLE)).isEqualTo(5);
         assertThat(before.get(ORPHAN_TABLE)).isGreaterThanOrEqualTo(3);
@@ -185,24 +224,31 @@ class SeedResetAppendOnlyIT {
                 .containsSubsequence("qc", SyntheticSeeder.HISTORY);
         assertThat(report.summary())
                 .endsWith("; history: deleted " + before.get(HISTORY_TABLE) + " " + HISTORY_TABLE + " rows, "
-                        + before.get(ORPHAN_TABLE) + " " + ORPHAN_TABLE + " rows");
-        // After the completed reset: the fixtures (nothing reseeds them) hold no synthetic row and keep their other
-        // row;
-        // in every seeded entry, no row from before the reset is left.
+                        + before.get(ORPHAN_TABLE) + " " + ORPHAN_TABLE + " rows, " + before.get(LINKED_TABLE) + " "
+                        + LINKED_TABLE + " rows");
+        // After the completed reset: the two fixtures nothing reseeds hold no synthetic row and keep their other row;
+        // the reseeded one holds the new seed's rows.
         assertThat(syntheticCount(HISTORY_TABLE)).isZero();
         assertThat(syntheticCount(ORPHAN_TABLE)).isZero();
         assertThat(count("SELECT count(*) FROM " + ORPHAN_TABLE + " WHERE NOT is_synthetic"))
                 .isEqualTo(1);
+        assertThat(syntheticCount(LINKED_TABLE))
+                .as("the reseeded fixture's new rows")
+                .isEqualTo(2);
+        // In every seeded entry, no row from before the reset is left (keys read from the catalogue, not assumed to be
+        // id).
         for (ClassB entry : seeded) {
-            for (UUID key : keysBefore.get(entry.table())) {
-                assertThat(owner.sql("SELECT count(*) FROM public." + entry.table() + " WHERE id = :id")
-                                .param("id", key)
-                                .query(Long.class)
-                                .single())
-                        .as("a row of " + entry.table() + " from before the reset")
-                        .isZero();
-            }
+            assertThat(allKeys(entry.table()))
+                    .as("rows of " + entry.table() + " from before the reset")
+                    .doesNotContainAnyElementsOf(keysBefore.get(entry.table()));
         }
+        // Plan 5d (d) part 5, the real entries: every row present is synthetic (the non-synthetic counts are those of
+        // before) and refers to a parent the new seed wrote. Not vacuous here: the reseeded fixture's key was checked.
+        Map<String, Long> checked = assertRealEntriesAfterReset(seeded, beforeReset);
+        assertThat(checked)
+                .as("foreign keys checked, with the rows joined")
+                .containsKey(LINKED_TABLE + "_parent_key_fkey");
+        assertThat(checked.get(LINKED_TABLE + "_parent_key_fkey")).isEqualTo(2);
         assertThat(count("SELECT count(*) FROM result WHERE is_synthetic")).isPositive();
         assertThat(count("SELECT count(*) FROM pg_constraint WHERE conrelid = 'public." + HISTORY_TABLE
                         + "'::regclass AND contype = 'f' AND convalidated"))
@@ -245,9 +291,11 @@ class SeedResetAppendOnlyIT {
     }
 
     @Test
-    void theRuntimeLoginWithoutTheSetGrantIsRefusedWithTheFixedLine() {
+    void theRuntimeLoginWithoutTheSetGrantIsRefusedWithTheFixedLine(CapturedOutput output) {
         long history = syntheticCount(HISTORY_TABLE);
         long orphans = syntheticCount(ORPHAN_TABLE);
+        long linked = syntheticCount(LINKED_TABLE);
+        int start = output.getAll().length();
         JdbcClient superuser = database.superuserJdbc();
         superuser
                 .sql("REVOKE " + TwoAccountDatabase.OWNER + " FROM " + TwoAccountDatabase.RUNTIME)
@@ -265,7 +313,12 @@ class SeedResetAppendOnlyIT {
         }
         assertThat(syntheticCount(HISTORY_TABLE)).isEqualTo(history);
         assertThat(syntheticCount(ORPHAN_TABLE)).isEqualTo(orphans);
-        observer.assertNoText(PATIENT_CODE, ACCESSION_NUMBER);
+        assertThat(syntheticCount(LINKED_TABLE)).isEqualTo(linked);
+        // Plan (d) part 3: exactly one fixed line (code review round 2, suggestion 5).
+        String written = output.getAll().substring(start);
+        assertThat(written.split(Pattern.quote(SyntheticSeeder.CLASS_B_REFUSED), -1).length - 1)
+                .as("lines holding the fixed refusal")
+                .isEqualTo(1);
     }
 
     /**
@@ -290,6 +343,18 @@ class SeedResetAppendOnlyIT {
                     .update();
         }
         assertThat(syntheticCount(HISTORY_TABLE)).isEqualTo(history);
+        // In-case evidence that the capture saw the seed's connection (code review round 1, suggestion 3): its
+        // advisory-lock statement, then a rollback on the same backend process.
+        Entry lock = observer.entries().stream()
+                .filter(entry -> entry.kind() == StatementObserver.Kind.EXECUTE
+                        && SEED_LOCK.equals(
+                                entry.sql() == null ? null : entry.sql().strip()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("the seed's advisory-lock statement was not captured"));
+        assertThat(observer.forBackend(lock.backendPid()))
+                .as("a rollback on the seed's connection after its lock")
+                .anyMatch(
+                        entry -> entry.kind() == StatementObserver.Kind.ROLLBACK && entry.sequence() > lock.sequence());
         assertThat(observer.entries())
                 .as("no role switch to the owner on any connection")
                 .noneMatch(entry -> entry.sql() != null
@@ -412,15 +477,27 @@ class SeedResetAppendOnlyIT {
      * patient code or accession number anywhere in the capture.
      */
     private static void assertTheCapture() {
+        assertThat(captureRule(observer.entries(), protectedTables()))
+                .as("exactly one role pair")
+                .isEqualTo(1);
+        observer.assertNoText(PATIENT_CODE, ACCESSION_NUMBER);
+    }
+
+    /**
+     * The capture's rule over {@code entries}; returns the number of role pairs. Executions and batches are read
+     * (code review round 1, suggestion 2): {@code EXECUTE}, {@code BATCH_ADD} and {@code BATCH_EXECUTE}, a destructive
+     * {@code BATCH_ADD} exactly like an {@code EXECUTE}. Only {@code PREPARE} is skipped (its {@code EXECUTE} repeats
+     * the text), and entries with no text (transaction ends, a plain batch's execution).
+     */
+    static int captureRule(List<Entry> entries, Set<String> protectedTables) {
         boolean inside = false;
         int pairs = 0;
         int insidePid = -1;
-        // Executions only: a prepared statement is recorded twice (PREPARE, then EXECUTE with the same text).
-        for (Entry entry : observer.entries()) {
-            if (entry.kind() != StatementObserver.Kind.EXECUTE) {
+        for (Entry entry : entries) {
+            if (!READ_KINDS.contains(entry.kind()) || entry.sql() == null) {
                 continue;
             }
-            String sql = entry.sql() == null ? "" : entry.sql().strip();
+            String sql = entry.sql().strip();
             if (SET_OWNER.matcher(sql).matches()) {
                 assertThat(inside).as("no nested role switch").isFalse();
                 inside = true;
@@ -429,9 +506,10 @@ class SeedResetAppendOnlyIT {
             } else if (SET_NONE.matcher(sql).matches()) {
                 assertThat(inside).as("SET LOCAL ROLE NONE closes an open pair").isTrue();
                 inside = false;
-            } else if (isProtectedDestructive(sql)) {
+            } else if (isProtectedDestructive(sql, protectedTables)) {
                 assertThat(inside)
-                        .as("a destructive statement on an append-only table outside the role pair")
+                        .as("a destructive statement on an append-only table outside the role pair (" + entry.kind()
+                                + ")")
                         .isTrue();
                 assertThat(entry.backendPid()).isEqualTo(insidePid);
                 assertThat(AppendOnlyTables.CLASS_A).doesNotContain(targetOf(sql));
@@ -442,13 +520,39 @@ class SeedResetAppendOnlyIT {
             }
         }
         assertThat(inside).as("the pair was closed").isFalse();
-        assertThat(pairs).as("exactly one role pair").isEqualTo(1);
-        observer.assertNoText(PATIENT_CODE, ACCESSION_NUMBER);
+        return pairs;
+    }
+
+    /**
+     * The rule reads batches (suggestion 2): a class B delete sent as a batch outside the role pair is refused, and the
+     * same inside the pair is accepted. Entries built by hand; no database.
+     */
+    @Test
+    void theCaptureRuleReadsBatchedStatements() {
+        Set<String> protectedTables = Set.of(ORPHAN_TABLE);
+        String delete = "DELETE FROM public." + ORPHAN_TABLE + " WHERE is_synthetic";
+        List<Entry> outside = List.of(
+                new Entry(1, 7, delete, StatementObserver.Kind.PREPARE, 0),
+                new Entry(2, 7, delete, StatementObserver.Kind.BATCH_ADD, 0),
+                new Entry(3, 7, delete, StatementObserver.Kind.BATCH_EXECUTE, 0));
+        assertThatThrownBy(() -> captureRule(outside, protectedTables))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("outside the role pair (BATCH_ADD)");
+        List<Entry> inside = List.of(
+                new Entry(1, 7, "SET LOCAL ROLE labplatform_owner", StatementObserver.Kind.EXECUTE, 0),
+                new Entry(2, 7, delete, StatementObserver.Kind.BATCH_ADD, 0),
+                new Entry(3, 7, delete, StatementObserver.Kind.BATCH_EXECUTE, 0),
+                new Entry(4, 7, "SET LOCAL ROLE NONE", StatementObserver.Kind.EXECUTE, 0));
+        assertThat(captureRule(inside, protectedTables)).isEqualTo(1);
     }
 
     private static boolean isProtectedDestructive(String sql) {
+        return isProtectedDestructive(sql, protectedTables());
+    }
+
+    private static boolean isProtectedDestructive(String sql, Set<String> protectedTables) {
         String strip = sql.strip();
-        return DESTRUCTIVE.matcher(strip).matches() && protectedTables().contains(targetOf(strip));
+        return DESTRUCTIVE.matcher(strip).matches() && protectedTables.contains(targetOf(strip));
     }
 
     /** The table a DELETE, UPDATE or TRUNCATE names, without its schema. */
@@ -482,16 +586,175 @@ class SeedResetAppendOnlyIT {
         return counts;
     }
 
-    private static Map<String, List<UUID>> syntheticKeys(List<ClassB> entries) {
-        Map<String, List<UUID>> keys = new LinkedHashMap<>();
+    /** The primary keys of each entry's synthetic rows, as row texts of the columns {@code pg_index} names. */
+    private static Map<String, Set<String>> syntheticKeys(List<ClassB> entries) {
+        Map<String, Set<String>> keys = new LinkedHashMap<>();
         for (ClassB entry : entries) {
             keys.put(
                     entry.table(),
-                    owner.sql("SELECT id FROM public." + entry.table() + " WHERE is_synthetic")
-                            .query(UUID.class)
-                            .list());
+                    new HashSet<>(owner.sql("SELECT ROW(" + String.join(", ", primaryKey(entry.table()))
+                                    + ")::text FROM public." + entry.table() + " WHERE is_synthetic")
+                            .query(String.class)
+                            .list()));
         }
         return keys;
+    }
+
+    /** The primary keys of every row of {@code table} now, as row texts. */
+    private static List<String> allKeys(String table) {
+        return owner.sql("SELECT ROW(" + String.join(", ", primaryKey(table)) + ")::text FROM public." + table)
+                .query(String.class)
+                .list();
+    }
+
+    /** The primary-key columns of {@code table}, quoted, in key order, read from {@code pg_index} (never assumed). */
+    static List<String> primaryKey(String table) {
+        List<String> columns =
+                owner.sql("""
+                        SELECT quote_ident(a.attname)
+                          FROM pg_index i
+                         CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, position)
+                          JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+                         WHERE i.indrelid = to_regclass(:t) AND i.indisprimary
+                         ORDER BY k.position
+                        """).param("t", "public." + table).query(String.class).list();
+        assertThat(columns).as("the primary key of " + table).isNotEmpty();
+        return columns;
+    }
+
+    /** One foreign key of a class B table: its parent and the paired columns, quoted, read from {@code pg_constraint}. */
+    record ForeignKey(String name, String parent, List<String> columns, List<String> parentColumns) {
+
+        /** The join of the entry's rows {@code c} to the parent's rows {@code p} on this key. */
+        String on() {
+            List<String> pairs = new ArrayList<>();
+            for (int i = 0; i < columns.size(); i++) {
+                pairs.add("p." + parentColumns.get(i) + " = c." + columns.get(i));
+            }
+            return String.join(" AND ", pairs);
+        }
+
+        String parentKeyText() {
+            return "ROW("
+                    + String.join(
+                            ", ",
+                            parentColumns.stream().map(column -> "p." + column).toList()) + ")::text";
+        }
+    }
+
+    /**
+     * The foreign keys {@code table} holds. The parent is carried as its schema-qualified name from
+     * {@code confrelid} (code review round 2, suggestion 3), and a parent outside {@code public} fails here rather than
+     * being skipped or read from a same-named table.
+     */
+    static List<ForeignKey> foreignKeys(String table) {
+        List<String> outside =
+                owner.sql("""
+                        SELECT k.conname FROM pg_constraint k JOIN pg_class p ON p.oid = k.confrelid
+                         WHERE k.contype = 'f' AND k.conrelid = to_regclass(:t)
+                           AND p.relnamespace <> 'public'::regnamespace
+                        """).param("t", "public." + table).query(String.class).list();
+        assertThat(outside)
+                .as("foreign keys of " + table + " to a parent outside public")
+                .isEmpty();
+        return owner.sql("""
+                        SELECT k.conname, quote_ident(n.nspname) || '.' || quote_ident(p.relname),
+                               (SELECT string_agg(quote_ident(a.attname), ',' ORDER BY u.position)
+                                  FROM unnest(k.conkey) WITH ORDINALITY AS u(attnum, position)
+                                  JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = u.attnum),
+                               (SELECT string_agg(quote_ident(a.attname), ',' ORDER BY u.position)
+                                  FROM unnest(k.confkey) WITH ORDINALITY AS u(attnum, position)
+                                  JOIN pg_attribute a ON a.attrelid = k.confrelid AND a.attnum = u.attnum)
+                          FROM pg_constraint k JOIN pg_class p ON p.oid = k.confrelid
+                          JOIN pg_namespace n ON n.oid = p.relnamespace
+                         WHERE k.contype = 'f' AND k.conrelid = to_regclass(:t)
+                         ORDER BY k.conname
+                        """)
+                .param("t", "public." + table)
+                .query((rows, number) -> new ForeignKey(
+                        rows.getString(1),
+                        rows.getString(2),
+                        List.of(rows.getString(3).split(",")),
+                        List.of(rows.getString(4).split(","))))
+                .list();
+    }
+
+    /**
+     * Whether {@code qualifiedTable} (schema-qualified, as {@link #foreignKeys} gives it) carries the seed's
+     * {@code is_synthetic} flag (reference data does not). A name that resolves to no table fails, never "no flag".
+     */
+    private static boolean hasSyntheticFlag(String qualifiedTable) {
+        assertThat(owner.sql("SELECT to_regclass(:t) IS NOT NULL")
+                        .param("t", qualifiedTable)
+                        .query(Boolean.class)
+                        .single())
+                .as("the parent " + qualifiedTable + " resolves")
+                .isTrue();
+        return owner.sql("""
+                        SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass(:t)
+                                        AND attname = 'is_synthetic' AND NOT attisdropped)
+                        """).param("t", qualifiedTable).query(Boolean.class).single();
+    }
+
+    /** What the check on real entries reads before a reset: non-synthetic counts, and each parent's synthetic keys. */
+    record BeforeReset(Map<String, Long> nonSynthetic, Map<String, Set<String>> parentKeys) {}
+
+    private static BeforeReset beforeReset(List<ClassB> seeded) {
+        Map<String, Long> nonSynthetic = new LinkedHashMap<>();
+        Map<String, Set<String>> parentKeys = new HashMap<>();
+        for (ClassB entry : seeded) {
+            nonSynthetic.put(
+                    entry.table(), count("SELECT count(*) FROM public." + entry.table() + " WHERE NOT is_synthetic"));
+            for (ForeignKey key : foreignKeys(entry.table())) {
+                if (hasSyntheticFlag(key.parent())) {
+                    parentKeys.put(
+                            key.name(),
+                            new HashSet<>(owner.sql("SELECT " + key.parentKeyText() + " FROM " + key.parent()
+                                            + " p WHERE p.is_synthetic")
+                                    .query(String.class)
+                                    .list()));
+                }
+            }
+        }
+        return new BeforeReset(nonSynthetic, parentKeys);
+    }
+
+    /**
+     * Plan 5d (d) part 5, the bullet on real entries (code review round 1, finding 1), over the injected list so that
+     * it needs no change when a real table is added: for every seeded entry, after the completed reset, its rows that
+     * are not synthetic are exactly as many as before (only a planted one survives), and through each of its foreign
+     * keys to a table the seed writes (one with {@code is_synthetic}; reference data such as {@code department} is
+     * not written by the seed and is skipped), every parent its rows point at is synthetic and none is a parent row
+     * from before the reset.
+     *
+     * @return per foreign key checked, the number of the entry's rows joined to a parent (for non-vacuity)
+     */
+    private static Map<String, Long> assertRealEntriesAfterReset(List<ClassB> seeded, BeforeReset before) {
+        Map<String, Long> checked = new LinkedHashMap<>();
+        for (ClassB entry : seeded) {
+            assertThat(count("SELECT count(*) FROM public." + entry.table() + " WHERE NOT is_synthetic"))
+                    .as("rows of " + entry.table() + " that are not synthetic, against before the reset")
+                    .isEqualTo(before.nonSynthetic().get(entry.table()));
+            for (ForeignKey key : foreignKeys(entry.table())) {
+                if (!before.parentKeys().containsKey(key.name())) {
+                    continue;
+                }
+                String join = " FROM public." + entry.table() + " c JOIN " + key.parent() + " p ON " + key.on();
+                assertThat(count("SELECT count(*)" + join + " WHERE NOT p.is_synthetic"))
+                        .as("rows of " + entry.table() + " pointing at a parent that is not synthetic (" + key.name()
+                                + ")")
+                        .isZero();
+                List<String> parents = owner.sql("SELECT " + key.parentKeyText() + join)
+                        .query(String.class)
+                        .list();
+                assertThat(parents)
+                        .as("rows of " + entry.table() + " pointing at a parent from before the reset (" + key.name()
+                                + ")")
+                        .doesNotContainAnyElementsOf(before.parentKeys().get(key.name()));
+                checked.put(key.name(), (long) parents.size());
+            }
+        }
+        return checked;
     }
 
     private static long syntheticCount(String table) {
@@ -528,13 +791,82 @@ class SeedResetAppendOnlyIT {
         static final AtomicReference<Function<JdbcClient, Map<String, Long>>> PROBE = new AtomicReference<>();
         static final AtomicReference<Probe> LAST = new AtomicReference<>();
 
-        /** {@code classB()} followed by the two fixtures, never the fixtures alone. */
+        /** {@code classB()} followed by the three fixtures, never the fixtures alone. */
         @Bean
         ClassBList fixtureClassBList() {
             List<ClassB> entries = new ArrayList<>(AppendOnlyTables.classB().entries());
             entries.add(new ClassB(HISTORY_TABLE, true));
             entries.add(new ClassB(ORPHAN_TABLE, true));
+            entries.add(new ClassB(LINKED_TABLE, true));
             return new ClassBList(entries);
+        }
+
+        /**
+         * Deletes the synthetic parents of {@code fixture_linked_entry} on a reset (after the class B phase cleared the
+         * linked rows) and seeds two new parents with one linked row each, as a stage's component would reseed a real
+         * class B table and its parents. A no-op while the fixture tables do not exist (the start's own seed runs
+         * before they are created).
+         */
+        @Bean
+        @Order(20)
+        static SeedComponent linkedReseeder(ObjectProvider<JdbcClient> jdbc) {
+            return new SeedComponent() {
+                @Override
+                public String name() {
+                    return "fixture-linked";
+                }
+
+                @Override
+                public Map<String, Long> counts() {
+                    if (!fixturesExist(jdbc.getObject())) {
+                        return Map.of("linked", 0L);
+                    }
+                    return Map.of(
+                            "linked",
+                            jdbc.getObject()
+                                    .sql("SELECT count(*) FROM public." + LINKED_TABLE + " WHERE is_synthetic")
+                                    .query(Long.class)
+                                    .single());
+                }
+
+                @Override
+                public Map<String, Long> seed(SeedContext seedContext) {
+                    JdbcClient client = jdbc.getObject();
+                    if (!fixturesExist(client)) {
+                        return Map.of();
+                    }
+                    for (int i = 0; i < 2; i++) {
+                        UUID parent = UUID.randomUUID();
+                        client.sql("INSERT INTO public." + PARENT_TABLE
+                                        + " (parent_key, is_synthetic) VALUES (:k, true)")
+                                .param("k", parent)
+                                .update();
+                        client.sql("INSERT INTO public." + LINKED_TABLE
+                                        + " (link_key, parent_key, is_synthetic) VALUES (:k, :p, true)")
+                                .param("k", UUID.randomUUID())
+                                .param("p", parent)
+                                .update();
+                    }
+                    return Map.of("parents", 2L, "linked", 2L);
+                }
+
+                @Override
+                public Map<String, Long> deleteSynthetic() {
+                    JdbcClient client = jdbc.getObject();
+                    if (!fixturesExist(client)) {
+                        return Map.of();
+                    }
+                    return Map.of(
+                            "parents", (long) client.sql("DELETE FROM public." + PARENT_TABLE + " WHERE is_synthetic")
+                                    .update());
+                }
+            };
+        }
+
+        private static boolean fixturesExist(JdbcClient client) {
+            return client.sql("SELECT to_regclass('public." + LINKED_TABLE + "') IS NOT NULL")
+                    .query(Boolean.class)
+                    .single();
         }
 
         /** Seeded first and reset last (the lowest order); fails on request, after every other component deleted. */

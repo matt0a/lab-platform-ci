@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
 import { DIRECTOR_WITH_MICRO, MICRO_HEAD } from '@/test/amrBackend'
-import { ME_FIXTURES, MICRO_ENTRY, MIXED_GRANT, SEEDED_LOGINS } from '@/test/meFixtures'
+import {
+  ME_FIXTURES,
+  MICRO_ENTRY,
+  MIXED_GRANT,
+  SEEDED_LOGINS,
+  VIEWER_AND_ENTRY,
+  VIEWER_HAEM,
+  VIEWER_TWO_DEPARTMENTS,
+} from '@/test/meFixtures'
 
 import {
   canInDepartment,
@@ -181,6 +189,39 @@ describe('navigationFor', () => {
     },
   )
 
+  describe('the Viewer (main-application plan M3.4; code review of unit M3-U2, finding 2)', () => {
+    const labels = (me: Parameters<typeof navigationFor>[0]) =>
+      navigationFor(me, '/').map((group) => [group.label, group.items.map((item) => item.label)])
+
+    it('lists only the dashboard in a department where the account is Viewer', () => {
+      expect(labels(VIEWER_HAEM)).toEqual([['Haematology/Chemistry', ['Dashboard']]])
+      expect(canInDepartment(VIEWER_HAEM, 'haem-chem', 'RESULT_READ')).toBe(false)
+    })
+
+    it('lists results only where a mixed grant reads them', () => {
+      expect(labels(VIEWER_AND_ENTRY)).toEqual([
+        ['Overview', ['Departments']],
+        ['Haematology/Chemistry', ['Dashboard']],
+        [
+          'Serology',
+          ['Dashboard', 'Results', 'Quality control', 'Register sample', 'Enter result'],
+        ],
+      ])
+    })
+
+    it('lists only the dashboards for a Viewer of two departments', () => {
+      expect(labels(VIEWER_TWO_DEPARTMENTS)).toEqual([
+        ['Overview', ['Departments']],
+        ['Haematology/Chemistry', ['Dashboard']],
+        ['Serology', ['Dashboard']],
+      ])
+    })
+
+    it('still sends a Viewer home to its dashboard', () => {
+      expect(homePathFor(VIEWER_HAEM)).toBe('/d/haem-chem')
+    })
+  })
+
   it('keeps the Overview group, with the index only, for several departments without HUB_READ', () => {
     expect(navigationFor(MIXED_GRANT, '/')[0]!.items.map((item) => item.label)).toEqual([
       'Departments',
@@ -355,9 +396,11 @@ describe('entry links by department permission (S1.13b)', () => {
         (item) => item.label,
       ),
     ).toEqual(['Results', 'Enter result'])
+    // Results too only with RESULT_READ there (code review of unit M3-U2, finding 2): it was
+    // listed without it before, the fault the review found.
     expect(
       navigationFor(withPermissions(['SAMPLE_REGISTER']), '/')[0]!.items.map((item) => item.label),
-    ).toEqual(['Results', 'Register sample'])
+    ).toEqual(['Register sample'])
   })
 
   it('uses each department’s own permissions, never the union (mixed grants)', () => {
@@ -425,6 +468,17 @@ describe('shellUserFor and roleName', () => {
     const me = { ...ME_FIXTURES['serology.entry'], role: 'AUDITOR', departments: [] }
     expect(roleName(me)).toBe('Serology data entry')
     expect(shellUserFor(me).departmentLabel).toBe('no departments')
+  })
+
+  it.each([
+    ['SENIOR_SCIENTIST', 'Senior scientist'],
+    ['VIEWER', 'Viewer'],
+  ] as const)('names the role %s added by main-application plan M3.4 as %s', (role, name) => {
+    // No seeded login holds these roles yet; the display name differs, so the
+    // name shown can only come from the role.
+    const me = { ...ME_FIXTURES['serology.entry'], role, displayName: 'Synthetic test login' }
+    expect(roleName(me)).toBe(name)
+    expect(shellUserFor(me).roleName).toBe(name)
   })
 })
 

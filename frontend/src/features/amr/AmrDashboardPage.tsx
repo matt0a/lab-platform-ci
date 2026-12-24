@@ -170,7 +170,10 @@ export function AmrDashboardPage({
     () => new Map((facilitiesQuery.data ?? []).map((entry) => [entry.code, entry.name])),
     [facilitiesQuery.data],
   )
-  const testsQuery = useDepartmentTests(code)
+  // RESULT_READ in this department: the results link and the department's tests (their API
+  // needs it). A Viewer (main-application plan M3.4) reads the figures only.
+  const canReadResults = canInDepartment(me, code, 'RESULT_READ')
+  const testsQuery = useDepartmentTests(code, canReadResults)
   const today = guyanaToday(now ?? new Date())
 
   const canEnter =
@@ -210,14 +213,16 @@ export function AmrDashboardPage({
           now={now}
         />
       ) : null}
-      <Link
-        to="/d/$dept/results"
-        params={{ dept: code }}
-        search={toDashboardSearch(search)}
-        className={buttonVariants({ variant: 'secondary' })}
-      >
-        View results
-      </Link>
+      {canReadResults ? (
+        <Link
+          to="/d/$dept/results"
+          params={{ dept: code }}
+          search={toDashboardSearch(search)}
+          className={buttonVariants({ variant: 'secondary' })}
+        >
+          View results
+        </Link>
+      ) : null}
       {canEnter ? (
         <Link
           to="/d/$dept/results/new"
@@ -255,7 +260,7 @@ export function AmrDashboardPage({
       !!dashboard &&
       !dashboardQuery.isPlaceholderData &&
       Object.is(facility, requested) &&
-      testsQuery.isSuccess &&
+      (testsQuery.isSuccess || !canReadResults) &&
       chartsSettled &&
       referenceSettled,
   )
@@ -330,6 +335,7 @@ export function AmrDashboardPage({
         updatedAt={dashboardQuery.dataUpdatedAt}
         facilityNames={facilityNames}
         today={today}
+        canReadResults={canReadResults}
         charts={
           <AmrCharts
             month={monthQuery}
@@ -411,6 +417,8 @@ interface AmrFiguresProps {
   charts: ReactNode
   /** The antibiogram, the last section of the page (S3b.13). */
   antibiogram: ReactNode
+  /** RESULT_READ in this department: only then does the empty state point at "View results" (M3-U2). */
+  canReadResults: boolean
 }
 
 function AmrFigures({
@@ -424,13 +432,19 @@ function AmrFigures({
   today,
   charts,
   antibiogram,
+  canReadResults,
 }: AmrFiguresProps) {
   const { cultures, resistance } = amrTiles(dashboard, reference)
   if (cultures.length === 0 && resistance.length === 0) {
     return (
       <EmptyState
         title={`No dashboard is set up for ${departmentName} yet.`}
-        description="Use View results to see the department's results."
+        // A caller without RESULT_READ has no "View results" (M3-U2): no instruction for a button it lacks.
+        description={
+          canReadResults
+            ? "Use View results to see the department's results."
+            : 'Its figures will appear here once a dashboard is set up.'
+        }
       />
     )
   }

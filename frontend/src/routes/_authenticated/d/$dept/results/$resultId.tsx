@@ -2,7 +2,7 @@ import { useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute, notFound, useLocation } from '@tanstack/react-router'
 
 import { meQueryOptions } from '@/api/auth'
-import { canReadAlerts } from '@/features/auth/access'
+import { canInDepartment, canReadAlerts } from '@/features/auth/access'
 import { chartOriginOf } from '@/features/qc/qcSearch'
 import { ResultDetailPage } from '@/features/results/ResultDetailPage'
 import { resultsSearchSchema } from '@/features/results/resultsSearch'
@@ -14,10 +14,13 @@ const RESULT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 // The only identifier in the address is the result's internal id. The table's
 // search params come along so "Back to results" returns to the same view. A
 // result opened from an alert offers "Back to alerts" instead, the origin kept
-// in the history state as the QC chart keeps it (S3.6).
+// in the history state as the QC chart keeps it (S3.6). Without RESULT_READ in
+// the department (a Viewer, main-application plan M3.4) the address gives
+// "Page not found", as an unknown one does, before anything is asked of the API.
 export const Route = createFileRoute('/_authenticated/d/$dept/results/$resultId')({
   validateSearch: resultsSearchSchema,
-  beforeLoad: ({ params }) => {
+  beforeLoad: ({ context, params }) => {
+    if (!canInDepartment(context.me, params.dept, 'RESULT_READ')) throw notFound()
     if (!RESULT_ID.test(params.resultId)) throw notFound()
   },
   component: ResultDetailRoute,

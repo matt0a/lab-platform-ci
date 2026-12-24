@@ -1,7 +1,6 @@
 package gy.gov.moh.nphrl.labplatform.testsupport;
 
 import com.zaxxer.hikari.HikariDataSource;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -113,10 +112,26 @@ public final class TwoAccountDatabase {
         return shared().runtimeJdbc();
     }
 
-    /** A pool of one connection to the shared container as the runtime login, observed by {@code observer}. */
+    /**
+     * A pool of one connection to the shared container as the runtime login, observed by {@code observer}. The shared
+     * handle tracks it with the class that called this method: {@link #closeSharedPools()}, called from that class,
+     * closes it (a test class that takes these calls that in {@code @AfterEach}), and the handle closes whatever is left
+     * when the JVM ends. A shared pool must not outlive the test that took it: do not keep one in a cached Spring
+     * context or a field of another class.
+     */
     public static DataSource observedRuntimeDataSource(StatementObserver observer) {
-        return shared().observedRuntimeDataSource(observer);
+        return shared().observedRuntimeDataSource(observer, CALLER.getCallerClass());
     }
+
+    /**
+     * Closes the pools the shared handle handed out to the calling class (code review round 2, suggestion 6), so one
+     * class's clean-up never closes a pool another class still holds. Each holds one connection and a Hikari thread.
+     */
+    public static void closeSharedPools() {
+        shared().closePoolsOf(CALLER.getCallerClass());
+    }
+
+    private static final StackWalker CALLER = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
 
     private static PostgreSQLContainer newContainer() {
         PostgreSQLContainer container = new PostgreSQLContainer(DockerImageName.parse(IMAGE))
@@ -134,6 +149,8 @@ public final class TwoAccountDatabase {
         private static Handle startAndMigrate() {
             Handle handle = new Handle(newContainer(), true);
             handle.migrate();
+            // The shared handle is never closed by a test: what it handed out and nobody closed ends with the JVM.
+            Runtime.getRuntime().addShutdownHook(new Thread(handle::closePools, "two-account-database-pools"));
             return handle;
         }
     }
@@ -143,7 +160,8 @@ public final class TwoAccountDatabase {
 
         private final PostgreSQLContainer container;
         private final boolean shared;
-        private final List<HikariDataSource> pools = new ArrayList<>();
+        /** The pools handed out, each with the class that took it (null when taken through the handle directly). */
+        private final Map<HikariDataSource, Class<?>> pools = new LinkedHashMap<>();
 
         private Handle(PostgreSQLContainer container, boolean shared) {
             this.container = container;
@@ -165,8 +183,16 @@ public final class TwoAccountDatabase {
             return JdbcClient.create(new DriverManagerDataSource(url(), RUNTIME, RUNTIME_PASSWORD));
         }
 
-        /** A pool of one connection as the runtime login, observed by {@code observer}; closed with the handle. */
+        /**
+         * A pool of one connection as the runtime login, observed by {@code observer}. The handle tracks it and closes it
+         * in {@link #closePools()}, on {@link #close()} for a container of a test's own. (The shared container's pools
+         * are taken through {@link TwoAccountDatabase#observedRuntimeDataSource}, which records the taker.)
+         */
         public DataSource observedRuntimeDataSource(StatementObserver observer) {
+            return observedRuntimeDataSource(observer, null);
+        }
+
+        private DataSource observedRuntimeDataSource(StatementObserver observer, Class<?> taker) {
             HikariDataSource pool = new HikariDataSource();
             pool.setJdbcUrl(url());
             pool.setUsername(RUNTIME);
@@ -174,7 +200,7 @@ public final class TwoAccountDatabase {
             pool.setMaximumPoolSize(1);
             pool.setPoolName("two-account-observed");
             synchronized (pools) {
-                pools.add(pool);
+                pools.put(pool, taker);
             }
             return observer.wrap(pool);
         }
@@ -229,13 +255,31 @@ public final class TwoAccountDatabase {
                     new DriverManagerDataSource(url(), container.getUsername(), container.getPassword()));
         }
 
+        /** Closes every pool this handle has handed out so far, whoever took it; later calls hand out new ones. */
+        public void closePools() {
+            synchronized (pools) {
+                pools.keySet().forEach(HikariDataSource::close);
+                pools.clear();
+            }
+        }
+
+        /** Closes the pools this handle handed out to {@code taker} (code review round 2, suggestion 6). */
+        void closePoolsOf(Class<?> taker) {
+            synchronized (pools) {
+                pools.entrySet().removeIf(pool -> {
+                    if (pool.getValue() == taker) {
+                        pool.getKey().close();
+                        return true;
+                    }
+                    return false;
+                });
+            }
+        }
+
         /** Stops a container of a test's own and its pools; the shared container is left to the end of the JVM. */
         @Override
         public void close() {
-            synchronized (pools) {
-                pools.forEach(HikariDataSource::close);
-                pools.clear();
-            }
+            closePools();
             if (!shared) {
                 container.stop();
             }
