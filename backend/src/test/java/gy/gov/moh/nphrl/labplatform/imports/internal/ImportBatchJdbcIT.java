@@ -121,6 +121,9 @@ class ImportBatchJdbcIT extends DepartmentIsolationIT {
         assertThat(row.createdAt()).isEqualTo(CREATED);
         assertThat(row.version()).isZero();
         assertThat(row.synthetic()).isTrue();
+        // The file's hash is never printed (E64; privacy review of S5-U2, N8), as no staged row prints its values.
+        assertThat(batch.toString()).doesNotContain(SHA).contains(batch.id().toString());
+        assertThat(row.toString()).doesNotContain(SHA).contains(batch.id().toString());
     }
 
     @Test
@@ -460,7 +463,12 @@ class ImportBatchJdbcIT extends DepartmentIsolationIT {
                         .param("accessionNo", "XNAME-0001")
                         .update())
                 .isInstanceOf(DataIntegrityViolationException.class)
-                .hasMessageContaining("import_row_accession_no_format_check");
+                .hasMessageContaining("import_row_accession_no_format_check")
+                // The failing row is not in the message because the JDBC driver is set to leave the server's detail
+                // out (logServerErrorDetail: false, application.yaml). That says nothing of the database server's own
+                // log, which writes "Failing row contains (...)" unless log_error_verbosity is terse: a hosting item on
+                // the deferred register (privacy review of S5-U2, N4).
+                .hasMessageNotContaining("XNAME-0001");
         assertThatThrownBy(() -> jdbc.sql(insert)
                         .param("batch", batch.id())
                         .param("department", HAEM_CHEM)

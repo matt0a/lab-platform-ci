@@ -816,7 +816,7 @@ class SyntheticFilesTest {
         assertThat(records.getFirst().cells())
                 .isEqualTo(CorpusChecks.specs().get("hiv_rapid").header())
                 .isNotEqualTo(CorpusChecks.specs().get("dengue_igm").header());
-        Pattern marker = Pattern.compile("X(NAME|ADDR|PHONE|NOTE|DOB|DOCTOR|STAFF)[- ][0-9]{4}|90000001");
+        Pattern marker = HostileFiles.MARKERS;
         List<String> cells = records.subList(1, records.size()).stream()
                 .flatMap(record -> record.cells().stream())
                 .toList();

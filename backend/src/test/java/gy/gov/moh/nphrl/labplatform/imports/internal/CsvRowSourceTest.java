@@ -410,6 +410,24 @@ class CsvRowSourceTest {
                 .isEqualTo(Result.read(0));
     }
 
+    /**
+     * The reader enforces the body's hard bound that E55's one-copy proof rests on (privacy review of S5-U2, N3): a body
+     * of exactly 10 MiB is taken, one byte more is refused when the reader is made, with a fixed message.
+     */
+    @Test
+    void aBodyOverTheHardBoundIsRefusedWhenTheReaderIsMade() {
+        byte[] atTheBound = new byte[Limits.MAX_BODY_BYTES];
+        byte[] overIt = new byte[Limits.MAX_BODY_BYTES + 1];
+        java.util.Arrays.fill(overIt, (byte) 'X');
+
+        assertThat(Limits.MAX_BODY_BYTES).isEqualTo(10 * 1024 * 1024);
+        assertThat(new CsvRowSource(atTheBound, profile("glucose"), Limits.DEFAULTS))
+                .isNotNull();
+        assertThatThrownBy(() -> new CsvRowSource(overIt, profile("glucose"), Limits.DEFAULTS))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("the body is over the hard bound of the body limit");
+    }
+
     @Test
     void aDuplicateOrEmptyHeaderNameIsRefusedAndNoHeaderTextReachesTheResult(CapturedOutput output) {
         for (String name : List.of("header/duplicate-name.csv", "header/empty-name.csv")) {
@@ -595,8 +613,8 @@ class CsvRowSourceTest {
         corpus().forEach(file -> read(file, HARD_ROWS));
 
         assertThat(output.getAll())
-                .doesNotContain(HostileFiles.MARKER)
-                .doesNotContain(HostileFiles.MARKER_WITH_A_SPACE)
+                // Every marker family of (k), the four of the wrong-profile file included (privacy review, N5).
+                .doesNotContainPattern(HostileFiles.MARKERS)
                 .doesNotContain("NPHRL-")
                 .doesNotContain("glucose.value")
                 .doesNotContain("released_at")

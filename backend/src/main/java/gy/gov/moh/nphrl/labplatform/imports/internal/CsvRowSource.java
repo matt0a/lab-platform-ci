@@ -75,6 +75,10 @@ import org.apache.commons.csv.CSVRecord;
  * file: the caller discards the rows it was handed ({@link Result#refusal()}). Nothing of a cell, a header or the file
  * reaches an exception, a log line or a result: refusals and problems are {@link ReadCode}s, problems name a profile
  * field or none.
+ *
+ * <p><b>The body's hard bound.</b> The constructor refuses a body over {@link Limits#MAX_BODY_BYTES} (10 MiB), with a
+ * fixed message. E55's proof that the decoded buffer is the only copy rests on it: the decoder sizes its buffer as
+ * {@code (int)(bytes × 1.0f)}, exact only up to 2^24 bytes, and E6's memory bound counts at most the hard bound.
  */
 final class CsvRowSource {
 
@@ -100,6 +104,11 @@ final class CsvRowSource {
     /** With a test seam that observes the measurements (record lengths, reads, the count at a refusal). */
     CsvRowSource(byte[] body, ImportProfile profile, Limits limits, Probe probe) {
         this.body = Objects.requireNonNull(body, "body");
+        // Fail closed (privacy review of S5-U2, N3): E55's one-copy proof and E6's memory bound hold only for a body
+        // within the hard bound. The endpoint refuses a larger body first (413, S5.10); this is the reader's own guard.
+        if (body.length > Limits.MAX_BODY_BYTES) {
+            throw new IllegalArgumentException("the body is over the hard bound of the body limit");
+        }
         this.profile = Objects.requireNonNull(profile, "profile");
         this.limits = Objects.requireNonNull(limits, "limits");
         this.probe = Objects.requireNonNull(probe, "probe");
@@ -338,11 +347,16 @@ final class CsvRowSource {
 
     /**
      * The limits of plan 5c (c)'s table: data rows (default 10,000, at most 20,000), one cell (default 1,000
-     * characters, at most 32,767) and one record (default 64 KiB = 65,536 characters, at most 1 MiB).
+     * characters, at most 32,767) and one record (default 64 KiB = 65,536 characters, at most 1 MiB); and the body's
+     * hard bound (10 MiB, the table's; its default of 5 MiB is the endpoint's, S5.10), which the reader's constructor
+     * enforces.
      */
     record Limits(int maxRows, int maxCellChars, int maxRecordChars) {
 
         static final Limits DEFAULTS = new Limits(10_000, 1_000, 65_536);
+
+        /** The body's hard bound in bytes (plan 5c (c), the limits table: 10 MiB). */
+        static final int MAX_BODY_BYTES = 10 * 1024 * 1024;
 
         static final int MAX_ROWS = 20_000;
         static final int MAX_CELL_CHARS = 32_767;

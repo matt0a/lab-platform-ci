@@ -33,9 +33,93 @@ public final class CsvReaderRuleFixtures {
     }
 
     /** Wrong (Erratum 2, E55): two whole copies of the decoded text, as the first reader made them. */
+    @SuppressWarnings("unused")
     public static final class TextCopier {
-        String copy(java.nio.CharBuffer decoded) {
-            return decoded.toString().substring(1);
+        // One method per kind of copy the rule denies (privacy review of S5-U2, N1), and two that it must tell apart.
+        Object toStringCopy(java.nio.CharBuffer buf) {
+            return buf.toString();
+        }
+
+        Object substringCopy(String text) {
+            return text.substring(1);
+        }
+
+        Object valueOfObject(java.nio.CharBuffer buf) {
+            return String.valueOf((Object) buf);
+        }
+
+        Object valueOfChars(char[] chars) {
+            return String.valueOf(chars);
+        }
+
+        Object stringFromChars(char[] chars) {
+            return new String(chars);
+        }
+
+        Object builderFromSequence(java.nio.CharBuffer buf) {
+            return new StringBuilder(buf);
+        }
+
+        Object bufferFromString(String text) {
+            return new StringBuffer(text);
+        }
+
+        Object appendSequence(StringBuilder builder, java.nio.CharBuffer buf) {
+            return builder.append((CharSequence) buf);
+        }
+
+        Object appendObject(StringBuilder builder, java.nio.CharBuffer buf) {
+            return builder.append((Object) buf);
+        }
+
+        Object appendChars(StringBuilder builder, char[] chars) {
+            return builder.append(chars);
+        }
+
+        Object array(java.nio.CharBuffer buf) {
+            return buf.array();
+        }
+
+        Object subSequence(java.nio.CharBuffer buf) {
+            return buf.subSequence(0, 1);
+        }
+
+        Object chars(java.nio.CharBuffer buf) {
+            return buf.chars();
+        }
+
+        Object duplicate(java.nio.CharBuffer buf) {
+            return buf.duplicate();
+        }
+
+        Object slice(java.nio.CharBuffer buf) {
+            return buf.slice();
+        }
+
+        Object copyOf(char[] chars) {
+            return java.util.Arrays.copyOf(chars, chars.length);
+        }
+
+        Object copyOfRange(char[] chars) {
+            return java.util.Arrays.copyOfRange(chars, 0, 1);
+        }
+
+        Object stringReader(String text) {
+            return new java.io.StringReader(text);
+        }
+
+        Object charArrayReader(char[] chars) {
+            return new java.io.CharArrayReader(chars);
+        }
+
+        /** String concatenation with a non-constant operand: an invokedynamic call ArchUnit does not show. */
+        Object concatenates(java.nio.CharBuffer buf) {
+            return "" + buf;
+        }
+
+        /** Reading the buffer in place, as the counting reader does: no copy. */
+        int readsInPlace(java.nio.CharBuffer buf) {
+            return buf.get(buf.position()) + buf.remaining();
         }
     }
 

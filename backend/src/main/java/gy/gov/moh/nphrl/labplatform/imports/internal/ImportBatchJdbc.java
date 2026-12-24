@@ -225,6 +225,13 @@ class ImportBatchJdbc {
             Objects.requireNonNull(createdBy, "createdBy");
             Objects.requireNonNull(createdAt, "createdAt");
         }
+
+        /** Leaves out the file's hash (plan 5c (k), Erratum 2 E64: never logged; privacy review of S5-U2, N8). */
+        @Override
+        public String toString() {
+            return "NewBatch[id=" + id + ", departmentId=" + departmentId + ", batchNo=" + batchNo + ", status="
+                    + status + "]";
+        }
     }
 
     /** A load as stored (the columns S5.3 reads; later steps add the accept and reverse columns they need). */
@@ -251,5 +258,13 @@ class ImportBatchJdbc {
             UUID createdBy,
             Instant createdAt,
             int version,
-            boolean synthetic) {}
+            boolean synthetic) {
+
+        /** Leaves out the file's hash (plan 5c (k), Erratum 2 E64: never logged; privacy review of S5-U2, N8). */
+        @Override
+        public String toString() {
+            return "BatchRow[id=" + id + ", departmentId=" + departmentId + ", batchNo=" + batchNo + ", status="
+                    + status + ", version=" + version + "]";
+        }
+    }
 }
