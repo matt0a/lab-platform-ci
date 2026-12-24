@@ -3,9 +3,12 @@ package gy.gov.moh.nphrl.labplatform.identity.internal;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import gy.gov.moh.nphrl.labplatform.config.SeededDepartments;
+import gy.gov.moh.nphrl.labplatform.identity.Permission;
+import gy.gov.moh.nphrl.labplatform.identity.SeparationOfDutiesTest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -40,8 +43,14 @@ class MeEndpointIT extends SeededUsersIntegrationTest {
     /** Shown only at the top level, never per department (M3.4 adds USER_ADMIN). */
     private static final Set<String> GLOBAL_ONLY = Set.of("AUDIT_READ", "RESTRICTED_DEPARTMENT_ACCESS", "USER_ADMIN");
 
-    private static final Set<String> LAB_DATA_WRITES =
-            Set.of("SAMPLE_REGISTER", "RESULT_ENTER", "QC_ENTER", "QC_CORRECTIVE_ACTION", "RESULT_VERIFY");
+    /**
+     * D36's laboratory-data writes, by name, from the plan list the partition test forces every new permission into
+     * or out of ({@code SeparationOfDutiesTest}), so a new write is checked here too (code review of unit M3-U2, round
+     * 2: no private copy of that list).
+     */
+    private static final Set<String> LAB_DATA_WRITES = SeparationOfDutiesTest.PLANNED_LAB_DATA_WRITES.stream()
+            .map(Permission::name)
+            .collect(Collectors.toUnmodifiableSet());
     /** S3b.1 (V24): the Director also holds RESTRICTED_DEPARTMENT_ACCESS and (D55) AUDIT_READ. */
     private static final Set<String> DIRECTOR = Set.of(
             "RESULT_READ",

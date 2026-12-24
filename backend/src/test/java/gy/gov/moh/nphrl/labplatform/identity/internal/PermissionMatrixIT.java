@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import gy.gov.moh.nphrl.labplatform.MigrationVersions;
 import gy.gov.moh.nphrl.labplatform.TestcontainersConfiguration;
 import gy.gov.moh.nphrl.labplatform.config.SeededDepartments;
+import gy.gov.moh.nphrl.labplatform.identity.Permission;
+import gy.gov.moh.nphrl.labplatform.identity.SeparationOfDutiesTest;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -53,9 +55,15 @@ class PermissionMatrixIT {
             "IDENTIFIED_VIEW",
             "IDENTITY_STORE_READ");
 
-    /** D36 (V10, M3.4): Admin is read-only for laboratory data; these five are never Admin's. */
-    private static final Set<String> LAB_DATA_WRITES =
-            Set.of("SAMPLE_REGISTER", "RESULT_ENTER", "QC_ENTER", "QC_CORRECTIVE_ACTION", "RESULT_VERIFY");
+    /**
+     * D36 (V10, M3.4): the laboratory-data writes, never the Admin's, by name. Taken from
+     * {@link SeparationOfDutiesTest#PLANNED_LAB_DATA_WRITES}, the hand-written plan list that the partition test forces
+     * every new {@link Permission} into or out of, so a write added there reaches this file's invariant and spot check
+     * without anyone editing it (code review of unit M3-U2, round 2, finding 1). Never the code's own list.
+     */
+    private static final Set<String> LAB_DATA_WRITES = SeparationOfDutiesTest.PLANNED_LAB_DATA_WRITES.stream()
+            .map(Permission::name)
+            .collect(Collectors.toUnmodifiableSet());
 
     /** Plan §2.4 and M3.4, column by column. */
     private static final Map<String, Set<String>> EXPECTED = Map.of(
@@ -191,7 +199,8 @@ class PermissionMatrixIT {
      * write paths answer 404 unless the caller holds the read OR the path's own write in the record's department
      * ({@code QcEntryService.enteringRun}, {@code QcReviewService.correctingRun}, {@code QcEntryService.newReading}); a
      * role holding the write without the read would be told a record exists that it may not read, so that rule is only
-     * as safe as this invariant. Pairs:
+     * as safe as this invariant. The writes must be exactly {@link #LAB_DATA_WRITES}, which comes from the plan list
+     * the partition test forces every new permission into or out of. Pairs:
      *
      * <ul>
      *   <li>{@code QC_ENTER} and {@code QC_CORRECTIVE_ACTION} need {@code QC_READ}: the QC write paths above.
@@ -217,8 +226,9 @@ class PermissionMatrixIT {
     @Test
     void everyRoleHoldingALabDataWriteAlsoHoldsItsRead() {
         assertThat(WRITE_NEEDS_READ.keySet())
-                .as("every laboratory-data write (D36) has its read pair here")
-                .isEqualTo(LAB_DATA_WRITES);
+                .as("every laboratory-data write in SeparationOfDutiesTest.PLANNED_LAB_DATA_WRITES (D36) needs its read"
+                        + " pair in WRITE_NEEDS_READ: decide which read a holder of the new write must also hold")
+                .containsExactlyInAnyOrderElementsOf(LAB_DATA_WRITES);
 
         List<String> violations = new ArrayList<>();
         sorted(seededMatrix())

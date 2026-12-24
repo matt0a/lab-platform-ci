@@ -1475,6 +1475,31 @@ describe('/d/$dept dashboard', () => {
           name: 'No dashboard is set up for Haematology/Chemistry yet.',
         }),
       ).toBeVisible()
+      expect(screen.getByText("Use View results to see the department's results.")).toBeVisible()
+    })
+
+    it('gives a Viewer the empty state without an instruction for the results it cannot read', async () => {
+      // Code review of unit M3-U2, round 2, suggestion 2.
+      asMe(VIEWER_HAEM, {
+        dashboard: () => {
+          const { range, previousRange } = periods({ range: '30d' }, NOW)
+          return jsonResponse(200, {
+            ...dashboardFixture('haem-chem', range, previousRange, defaultFigures(30)),
+            kpis: [],
+            charts: [],
+          })
+        },
+      })
+      await openDashboard('/d/haem-chem')
+      expect(
+        await screen.findByRole('heading', {
+          name: 'No dashboard is set up for Haematology/Chemistry yet.',
+        }),
+      ).toBeVisible()
+      expect(
+        screen.getByText('Its figures will appear here once a dashboard is set up.'),
+      ).toBeVisible()
+      expect(screen.queryByText(/View results/)).toBeNull()
     })
   })
 

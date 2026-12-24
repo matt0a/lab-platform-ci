@@ -335,6 +335,7 @@ export function AmrDashboardPage({
         updatedAt={dashboardQuery.dataUpdatedAt}
         facilityNames={facilityNames}
         today={today}
+        canReadResults={canReadResults}
         charts={
           <AmrCharts
             month={monthQuery}
@@ -416,6 +417,8 @@ interface AmrFiguresProps {
   charts: ReactNode
   /** The antibiogram, the last section of the page (S3b.13). */
   antibiogram: ReactNode
+  /** RESULT_READ in this department: only then does the empty state point at "View results" (M3-U2). */
+  canReadResults: boolean
 }
 
 function AmrFigures({
@@ -429,13 +432,19 @@ function AmrFigures({
   today,
   charts,
   antibiogram,
+  canReadResults,
 }: AmrFiguresProps) {
   const { cultures, resistance } = amrTiles(dashboard, reference)
   if (cultures.length === 0 && resistance.length === 0) {
     return (
       <EmptyState
         title={`No dashboard is set up for ${departmentName} yet.`}
-        description="Use View results to see the department's results."
+        // A caller without RESULT_READ has no "View results" (M3-U2): no instruction for a button it lacks.
+        description={
+          canReadResults
+            ? "Use View results to see the department's results."
+            : 'Its figures will appear here once a dashboard is set up.'
+        }
       />
     )
   }

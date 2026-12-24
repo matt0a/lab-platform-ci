@@ -141,6 +141,36 @@ class PermissionMatrixTest {
         assertThat(Permission.fromCode(null)).isEmpty();
     }
 
+    /**
+     * The three scoping sets of {@link Permission}, written out from the plan (S3b.1, D55, M3.4): several tests build
+     * their expectations from {@code Permission.GLOBAL_ONLY} (the {@code inDepartment} helpers here and in
+     * {@code RestrictedDepartmentSupport}, {@code EffectivePermissionsTest}), which would follow a change to the code
+     * unseen. This pins them, and makes a new permission's place in {@code DEPARTMENT_LEVEL} (the complement of a list,
+     * so a new constant falls in it by default) a decision (code review of unit M3-U2, round 2).
+     */
+    @Test
+    void theScopingSetsAreThePlanSets() {
+        assertThat(Permission.GLOBAL_ONLY)
+                .as("only an all-departments grant gives these")
+                .containsExactlyInAnyOrder(AUDIT_READ, RESTRICTED_DEPARTMENT_ACCESS, USER_ADMIN);
+        assertThat(Permission.DEPARTMENT_ONLY)
+                .as("only a department grant gives these")
+                .containsExactlyInAnyOrder(IDENTIFIED_VIEW);
+        assertThat(Permission.DEPARTMENT_LEVEL)
+                .as("the most a department task scope may hold")
+                .containsExactlyInAnyOrder(
+                        SAMPLE_REGISTER,
+                        RESULT_ENTER,
+                        RESULT_READ,
+                        DASHBOARD_READ,
+                        QC_ENTER,
+                        QC_READ,
+                        QC_CORRECTIVE_ACTION,
+                        EXPORT,
+                        ALERT_READ,
+                        RESULT_VERIFY);
+    }
+
     /** D55 (S3b.1): the Director reads the audit log, but still enters nothing. */
     @Test
     void directorReadsTheAuditLogButLacksResultEntryAnywhere() {

@@ -228,7 +228,12 @@ function DashboardFigures({
     return (
       <EmptyState
         title={`No dashboard is set up for ${departmentName} yet.`}
-        description="Use View results to see the department's results."
+        // A caller without RESULT_READ has no "View results" (M3-U2): no instruction for a button it lacks.
+        description={
+          canReadResults
+            ? "Use View results to see the department's results."
+            : 'Its figures will appear here once a dashboard is set up.'
+        }
       />
     )
   }
