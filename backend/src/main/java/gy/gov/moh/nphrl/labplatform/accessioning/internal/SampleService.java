@@ -289,6 +289,10 @@ class SampleService {
      * {@code found:false} row and answers {@link #sampleNotFound()} for all of them, without depending on what was
      * thrown, so unknown and refused take the same audit path.
      *
+     * <p><b>A limit, accepted:</b> the refused-but-existing path (a department the caller sees but may not read results
+     * in) costs one entity load more than the unknown path; no extra query. The answers are the same; the time to
+     * give them may differ by that load.
+     *
      * @return the sample, or empty for every refusal
      */
     @Transactional(readOnly = true)

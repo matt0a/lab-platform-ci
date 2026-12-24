@@ -291,9 +291,11 @@ class ReadAuditApiIT extends SamplesAndResultsApiSupport {
         identifiers.add(micro);
         String unknown = "NPHRL-970105-" + String.format(Locale.ROOT, "%04d", nextSequence());
         identifiers.add(unknown);
+        String impossibleDate = "NPHRL-261399-0001";
+        identifiers.add(impossibleDate);
         Map<String, String> refusals = new java.util.LinkedHashMap<>();
         refusals.put("unknown", unknown);
-        refusals.put("impossible date", "NPHRL-261399-0001");
+        refusals.put("impossible date", impossibleDate);
         refusals.put("not visible", micro);
         refusals.put("not readable", haem.get("accessionNo").asString());
 

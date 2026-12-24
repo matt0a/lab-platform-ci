@@ -123,7 +123,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
  *       {@code Problems.notFound}, {@code conflict} or {@code invalid}, or a message in a {@code Problems.FieldError},
  *       could carry an identifier into a 404, 409 or 400 with no audit record; rule 5 limits who builds a problem and
  *       which properties it carries, not the words (privacy review, round 2, note 1: a rule on those arguments was not
- *       built, see M4.6's evidence, section 9).
+ *       built, see M4.6's evidence, section 9; the open work is register item 119 in {@code docs/DEFERRED.md}).
  *       <b>Generic overrides.</b> "A declaration it overrides" is matched by name and erased parameter types: an override
  *       of a generic declaration ({@code C.save(Foo)} over {@code B<T>.save(T)}) is not linked to it, so its own
  *       narrowed return is not walked; the generic declaration is, and its type variable is refused.
