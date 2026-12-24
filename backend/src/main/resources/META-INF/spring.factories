@@ -1,0 +1,32 @@
+# Startup failure reports for the lab platform's own configuration checks, and for a failed Flyway validation (plan
+# M2.6c: no logger keeps an exception's message, so the validation's text is reported here; a failed migration is not).
+# Amendment 22 (M2.6q, M2.6r): the reports of a failed configuration load, which deliberately disclose metadata (file
+# names, line and column, property names, locations, origins), never a value; their lines come first. One analyzer
+# per line, so that adding one is one line. The order of the lines decides nothing on its own: Spring loads every
+# spring.factories on the class path, keeps their order, then sorts by @Order or Ordered (none: last), and the first
+# analyzer whose cause type is anywhere in the failure's chain answers. Amendment 26 (M2.6w): the application's specific
+# analyzers carry FailureAnalyzerOrder.SPECIFIC, the two refused-setting analyzers FailureAnalyzerOrder.REFUSED_SETTING,
+# so they answer ahead of Spring Boot's unordered ones (BindFailureAnalyzer among them) whatever the class-path order.
+org.springframework.boot.diagnostics.FailureAnalyzer=\
+gy.gov.moh.nphrl.labplatform.shared.internal.SecretsDirectoryFailureAnalyzer,\
+gy.gov.moh.nphrl.labplatform.shared.internal.YamlSyntaxFailureAnalyzer,\
+gy.gov.moh.nphrl.labplatform.shared.internal.ConfigDataPropertyFailureAnalyzer,\
+gy.gov.moh.nphrl.labplatform.shared.internal.RefusedSettingFailureAnalyzer,\
+gy.gov.moh.nphrl.labplatform.shared.internal.RefusedSettingValueFailureAnalyzer,\
+gy.gov.moh.nphrl.labplatform.identity.internal.InvalidJwtSecretFailureAnalyzer,\
+gy.gov.moh.nphrl.labplatform.identity.internal.InvalidSeedPasswordFailureAnalyzer,\
+gy.gov.moh.nphrl.labplatform.config.internal.ConfigLoadFailureAnalyzer,\
+gy.gov.moh.nphrl.labplatform.jobs.internal.PurgeSwitchRefusedFailureAnalyzer,\
+gy.gov.moh.nphrl.labplatform.shared.internal.FlywayValidationFailureAnalyzer,\
+gy.gov.moh.nphrl.labplatform.files.internal.FilesRootRefusedFailureAnalyzer
+
+# The secrets directory holds only the files backend/ENVIRONMENT.md names (M2-U1 review, note N1). The key Spring
+# Boot 4.1.4 loads environment post-processors from.
+org.springframework.boot.EnvironmentPostProcessor=\
+gy.gov.moh.nphrl.labplatform.shared.internal.SecretsDirectoryGuard
+
+# The first line of the same check: every configtree: location is resolved here first, and its file names are checked
+# before Spring Boot reads anything from it (M2-U1 review, Codex round 2, finding 2). Ordered first; it hands over to
+# Spring Boot's own config tree resolver and loader.
+org.springframework.boot.context.config.ConfigDataLocationResolver=\
+gy.gov.moh.nphrl.labplatform.shared.internal.SecretsDirectoryResolver

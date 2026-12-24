@@ -1,0 +1,1 @@
+-- Test fixture of MigrationNumbersContiguousTest: never applied (not a Flyway location).

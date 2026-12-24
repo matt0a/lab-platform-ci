@@ -1,0 +1,182 @@
+package gy.gov.moh.nphrl.labplatform.config.internal;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import gy.gov.moh.nphrl.labplatform.config.ReferenceKind;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The words of the fixed messages of the release reader and the ordered path, pinned once (main-application plan, stage
+ * 6, 5e (a), "The fixed messages", added by Erratum 1 to 5e, E5; step M6.1). Every other test asserts which refusal
+ * fired through the same message methods, so this class is the only place where a changed word turns red (planted fault
+ * 8). Each expected text is the table's text filled with E5's fixed arguments and written out as a literal: kind
+ * {@code MARKERS}, k 2, N 3, S 1, held {1, 3}, code {@code ESBL}, label {@code Resistance marker}, path and current path
+ * {@code reference/markers.json}.
+ *
+ * <p>The cross-kind row ("Release k of stem names code in field, which is not a code of target list") is added with its
+ * method by step M6.4b, which builds that check (Erratum 1, E22).
+ */
+class ReferenceReleaseMessagesTest {
+
+    private static final ReferenceKind KIND = ReferenceKind.MARKERS;
+    private static final String PATH = "reference/markers.json";
+    private static final String CODE = "ESBL";
+    private static final String LABEL = "Resistance marker";
+
+    // ---- the reader ----
+
+    @Test
+    void aFileWithoutTheHeader() {
+        assertThat(ReferenceReleaseReader.headerMissing(PATH))
+                .isEqualTo("A release file of a reference list needs an \"x-release\" header: reference/markers.json.");
+    }
+
+    @Test
+    void aHeaderOfTheWrongShape() {
+        assertThat(ReferenceReleaseReader.headerShape(PATH))
+                .isEqualTo("The \"x-release\" header needs exactly number (a whole number from 1), approvedByRole,"
+                        + " approvedOn (a date, YYYY-MM-DD), confirmed (true or false) and note (text):"
+                        + " reference/markers.json.");
+    }
+
+    @Test
+    void aRoleOutsideTheClosedList() {
+        assertThat(ReferenceReleaseReader.roleUnknown(PATH))
+                .isEqualTo("The \"x-release\" approvedByRole must be HEAD_OF_MICROBIOLOGY, DIRECTOR or"
+                        + " BIOINFORMATICS_OFFICER: reference/markers.json.");
+    }
+
+    @Test
+    void aNoteOver500Characters() {
+        assertThat(ReferenceReleaseReader.noteTooLong(PATH))
+                .isEqualTo("The \"x-release\" note must be at most 500 characters: reference/markers.json.");
+    }
+
+    @Test
+    void aNewKindsFileWithoutTheIllustrativeNote() {
+        assertThat(ReferenceReleaseReader.illustrative(PATH))
+                .isEqualTo("A release file of a reference list needs \"x-illustrative\", a text that contains"
+                        + " \"Decision D12\": reference/markers.json.");
+    }
+
+    @Test
+    void aFileOfNoKind() {
+        assertThat(ReferenceReleaseReader.unknownFile(PATH))
+                .isEqualTo("Not a release file of any reference list: reference/markers.json.");
+    }
+
+    @Test
+    void aHistoryCopyWhoseNumberIsNotItsNames() {
+        assertThat(ReferenceReleaseReader.historyNumber(PATH))
+                .isEqualTo("The \"x-release\" number of a history copy must equal the number in its name:"
+                        + " reference/markers.json.");
+    }
+
+    @Test
+    void historyCopiesWithoutACurrentFile() {
+        assertThat(ReferenceReleaseReader.currentMissing(KIND))
+                .isEqualTo("The current file of markers is missing (reference/markers.json), but history copies of"
+                        + " it exist.");
+    }
+
+    @Test
+    void aHistoryCopyAtOrAboveTheCurrentFile() {
+        assertThat(ReferenceReleaseReader.historyAbove(KIND, 2, 3))
+                .isEqualTo("Release 2 of markers is a history copy, but the current file (reference/markers.json)"
+                        + " holds release 3: the current file holds the highest release.");
+    }
+
+    @Test
+    void aGapInTheFilesNumbers() {
+        assertThat(ReferenceReleaseReader.missing(KIND, 2, Set.of(3, 1)))
+                .isEqualTo("Release 2 of markers is missing: the files hold releases 1, 3.");
+    }
+
+    @Test
+    void aMarkersFileOfTheWrongShape() {
+        assertThat(ReferenceReleaseReader.markersShape(PATH))
+                .isEqualTo("A markers release needs a \"markers\" array of entries, each with exactly code, label,"
+                        + " standardName, eligibleGroups and active (and only x-illustrative and x-release beside the"
+                        + " array): reference/markers.json.");
+    }
+
+    @Test
+    void aMarkerCodeTwice() {
+        assertThat(ReferenceReleaseReader.markerTwice(CODE, PATH))
+                .isEqualTo("Marker code listed twice: ESBL in reference/markers.json.");
+    }
+
+    // ---- the ordered path ----
+
+    @Test
+    void aStoredReleaseWhoseFileNowDiffers() {
+        assertThat(ReferenceReleaseLoader.differs(KIND, 2))
+                .isEqualTo("Release 2 of markers is stored but its file now differs. A published release is never"
+                        + " changed: make a new release instead.");
+    }
+
+    @Test
+    void aStoredReleaseWhoseFileIsGone() {
+        assertThat(ReferenceReleaseLoader.gone(KIND, 2))
+                .isEqualTo("Release 2 of markers is stored but its file is gone. Published releases stay on disk"
+                        + " (config/reference/history/).");
+    }
+
+    @Test
+    void aGapInTheStoredReleases() {
+        assertThat(ReferenceReleaseLoader.storedGap(KIND, 2))
+                .isEqualTo("Release 2 of markers is missing from the database, but a later release of it is stored.");
+    }
+
+    /**
+     * The release argument is k (2), which differs from N (3) and S (1), so the pinned text shows which number reached
+     * the method (Erratum 2 to 5e, E32, New (6); it passed 3 until M6.4).
+     */
+    @Test
+    void aStableRowOfANewKindMissingFromTheReleaseItWasCheckedAgainst() {
+        assertThat(ReferenceReleaseLoader.missingFromRelease(LABEL, CODE, KIND, 2))
+                .isEqualTo("Resistance marker code ESBL is in the database but missing from release 2 of markers.");
+    }
+
+    /**
+     * The same message with each label M6.4 adds (organism group, organism, resistance marker), the release argument k
+     * (2) as above. Which release reaches the method is the projections' part: with none stored and two release files,
+     * release 1 (the main session's ruling on Erratum 2's open point O4, 24 Dec 2026, about 10:10), proven by
+     * {@code ConfigLoaderStartupIT.aRowInRelease2OnlyIsRefusedNamingRelease1WhenNoReleaseIsStored}.
+     */
+    @Test
+    void eachLabelOfTheNewKindsFillsTheMessageOfARowMissingFromTheReleaseItWasCheckedAgainst() {
+        assertThat(ReferenceReleaseLoader.missingFromRelease(
+                        OrganismProjection.GROUP_LABEL, "TST_GROUP", ReferenceKind.ORGANISMS, 2))
+                .isEqualTo("Organism group code TST_GROUP is in the database but missing from release 2 of organisms.");
+        assertThat(ReferenceReleaseLoader.missingFromRelease(
+                        OrganismProjection.ORGANISM_LABEL, "TST_ORGANISM", ReferenceKind.ORGANISMS, 2))
+                .isEqualTo("Organism code TST_ORGANISM is in the database but missing from release 2 of organisms.");
+        assertThat(ReferenceReleaseLoader.missingFromRelease(
+                        MarkerProjection.MARKER_LABEL, "TST_MARKER", ReferenceKind.MARKERS, 2))
+                .isEqualTo(
+                        "Resistance marker code TST_MARKER is in the database but missing from release 2 of markers.");
+    }
+
+    @Test
+    void aStableRowMissingFromTheLastStoredReleaseWhenUnseenReleasesFollow() {
+        assertThat(ReferenceReleaseLoader.missingFromLastStored(LABEL, CODE, KIND, 1))
+                .isEqualTo("Resistance marker ESBL is in the database but missing from release 1 of markers, the last"
+                        + " stored release.");
+    }
+
+    @Test
+    void membershipRowsThatDifferFromTheFile() {
+        assertThat(ReferenceReleaseLoader.membershipDiffers(KIND, 1))
+                .isEqualTo("The membership rows of release 1 of markers differ from its file; they are written only by"
+                        + " the loader.");
+    }
+
+    @Test
+    void aReleaseThatLeavesOutACode() {
+        assertThat(ReferenceReleaseLoader.leavesOut(KIND, 3, CODE))
+                .isEqualTo("Release 3 of markers leaves out ESBL, which release 2 holds. A code is never dropped: set"
+                        + " \"active\": false in a new release instead.");
+    }
+}
