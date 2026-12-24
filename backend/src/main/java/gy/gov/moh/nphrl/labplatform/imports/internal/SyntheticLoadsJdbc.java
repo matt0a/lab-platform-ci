@@ -33,7 +33,21 @@ class SyntheticLoadsJdbc implements SyntheticLoads {
              WHERE b.id = r.batch_id AND b.department_id = r.department_id AND b.is_synthetic
             """;
 
-    private static final String DELETE_BATCHES = "DELETE FROM import_batch WHERE is_synthetic";
+    /**
+     * Only the synthetic loads left with no staged row. An upload (dev or ci) that commits a new synthetic load with
+     * its rows between the two statements would otherwise make this one fail on {@code import_row_batch_fk}
+     * (RESTRICT) and roll the whole reset back (code review of S5-U2, round 1, B10). Under READ COMMITTED this
+     * statement sees that load's committed rows and leaves the load rather than failing here. The failure is narrowed,
+     * not removed: if the load's rows name samples (every well-formed row does), the clinical component's delete of the
+     * synthetic samples still fails on {@code import_row_sample_fk} and the whole reset rolls back, nothing lost (dev
+     * and ci only). Only a load whose rows name no sample is really left for the next reset (code review round 2,
+     * suggestion 2).
+     */
+    private static final String DELETE_BATCHES = """
+            DELETE FROM import_batch b
+             WHERE b.is_synthetic
+               AND NOT EXISTS (SELECT 1 FROM import_row r WHERE r.batch_id = b.id)
+            """;
 
     private final JdbcClient jdbc;
     private final Environment environment;

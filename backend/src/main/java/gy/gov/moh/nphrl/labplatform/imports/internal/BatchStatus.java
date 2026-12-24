@@ -51,7 +51,7 @@ enum BatchStatus {
         KEEP,
         /** Set to now: a request that starts a job. */
         NOW,
-        /** Set to null: a refusal or recovery that ends the operation. */
+        /** Set to null: ends the operation (a success, a refusal or a recovery). */
         CLEAR
     }
 
@@ -66,14 +66,16 @@ enum BatchStatus {
      * Every move of plan 5c (d), with the columns it sets besides {@code status} and {@code version} (which every
      * move raises by one). The plan's rules: a request that starts a job raises the generation and sets the start; a
      * refusal or a recovery raises the generation and clears the start; entering a final state or {@code ACCEPTED} sets
-     * {@code finished_at}. A success (accepted, reversed) and a person's or the expiry's discard are none of these for
-     * the generation and the start, which they keep.
+     * {@code finished_at}. A success (accepted, reversed) keeps the generation and clears the start, because the column
+     * is "set when the current operation … was requested; null otherwise" (plan (d); the table's
+     * {@code import_batch_operation_started_check}; code review of S5-U2, round 1). A person's or the expiry's discard
+     * keeps both (a staged load has no start).
      */
     enum Move {
         /** A person requests the accept (S5.13). */
         ACCEPT_REQUESTED(STAGED, ACCEPTING, Generation.RAISE, OperationStart.NOW, Finish.KEEP),
         /** The accept job inserted the new rows (S5.13a). */
-        ACCEPT_SUCCEEDED(ACCEPTING, ACCEPTED, Generation.KEEP, OperationStart.KEEP, Finish.NOW),
+        ACCEPT_SUCCEEDED(ACCEPTING, ACCEPTED, Generation.KEEP, OperationStart.CLEAR, Finish.NOW),
         /** The accept job refused: no longer permitted, or changed since the preview (S5.13a, S5.13b). */
         ACCEPT_REFUSED(ACCEPTING, STAGED, Generation.RAISE, OperationStart.CLEAR, Finish.KEEP),
         /** The sweep returned a stuck accept (S5.15). */
@@ -85,7 +87,7 @@ enum BatchStatus {
         /** A person requests the reverse (S5.14). */
         REVERSE_REQUESTED(ACCEPTED, REVERSING, Generation.RAISE, OperationStart.NOW, Finish.KEEP),
         /** The reverse job deleted what the load inserted (S5.14a). */
-        REVERSE_SUCCEEDED(REVERSING, REVERSED, Generation.KEEP, OperationStart.KEEP, Finish.NOW),
+        REVERSE_SUCCEEDED(REVERSING, REVERSED, Generation.KEEP, OperationStart.CLEAR, Finish.NOW),
         /** The reverse job refused: no longer permitted, or changed since the load (S5.14, S5.14a). */
         REVERSE_REFUSED(REVERSING, ACCEPTED, Generation.RAISE, OperationStart.CLEAR, Finish.NOW),
         /** The sweep returned a stuck reverse (S5.15). */

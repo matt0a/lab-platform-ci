@@ -259,7 +259,9 @@ final class CsvRowSource {
             if (deadlinePassed.getAsBoolean()) {
                 return Optional.of(ReadCode.FILE_TOO_SLOW_TO_READ);
             }
-            rows.accept(row(dataRows, cells));
+            // The row a spreadsheet shows for this record (D292): the header is row 1 and blank records count. The
+            // row limit above still counts data rows.
+            rows.accept(row(Math.toIntExact(index + 1), cells));
             handedOut++;
             return Optional.empty();
         }

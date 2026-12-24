@@ -117,14 +117,9 @@ class BatchStatusTest {
                             Move.REVERSE_RECOVERED),
                     Generation.RAISE,
                     OperationStart.CLEAR),
-            new Kind(
-                    EnumSet.of(
-                            Move.ACCEPT_SUCCEEDED,
-                            Move.REVERSE_SUCCEEDED,
-                            Move.DISCARDED_BY_PERSON,
-                            Move.STAGING_EXPIRED),
-                    Generation.KEEP,
-                    OperationStart.KEEP));
+            // A success keeps the generation and clears the start: "null otherwise" (code review of S5-U2, round 1).
+            new Kind(EnumSet.of(Move.ACCEPT_SUCCEEDED, Move.REVERSE_SUCCEEDED), Generation.KEEP, OperationStart.CLEAR),
+            new Kind(EnumSet.of(Move.DISCARDED_BY_PERSON, Move.STAGING_EXPIRED), Generation.KEEP, OperationStart.KEEP));
 
     @Test
     void everyMoveIsOfExactlyOneKind() {
@@ -132,6 +127,24 @@ class BatchStatusTest {
             assertThat(KINDS.stream().filter(kind -> kind.moves().contains(move)))
                     .as("%s", move)
                     .hasSize(1);
+        }
+    }
+
+    /**
+     * The table's {@code import_batch_operation_started_check}, walked over every move: starting from a load whose
+     * start is set exactly while an accept or reverse runs, every move leaves it so (plan (d): "null otherwise").
+     */
+    @Test
+    void everyMoveKeepsTheStartSetExactlyWhileAnOperationRuns() {
+        Set<BatchStatus> running = EnumSet.of(BatchStatus.ACCEPTING, BatchStatus.REVERSING);
+        for (Move move : Move.values()) {
+            boolean startBefore = running.contains(move.from());
+            boolean startAfter = switch (move.operationStart()) {
+                case NOW -> true;
+                case CLEAR -> false;
+                case KEEP -> startBefore;
+            };
+            assertThat(startAfter).as("%s", move).isEqualTo(running.contains(move.to()));
         }
     }
 }

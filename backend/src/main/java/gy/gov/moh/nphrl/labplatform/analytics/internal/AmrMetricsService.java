@@ -286,7 +286,7 @@ class AmrMetricsService {
     /**
      * {@code amr.antibiogram} for validated parameters; call inside a REPEATABLE READ transaction (the SQL refuses
      * otherwise). Authorisation runs first, then the department's culture tests, then the facility (404 for an unknown
-     * or inactive one), then the one statement ({@code AmrMetricsJdbc.ANTIBIOGRAM}); the figures are
+     * or inactive one), then the one statement ({@code AmrSql.ANTIBIOGRAM}); the figures are
      * {@link AmrFigures#antibiogram}, with names and AWaRe groups from the antibiotic reference list.
      *
      * @param facilityCode an active facility's code, or null for every facility (national)

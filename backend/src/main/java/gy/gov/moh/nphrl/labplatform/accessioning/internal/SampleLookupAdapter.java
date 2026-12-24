@@ -21,6 +21,12 @@ class SampleLookupAdapter implements SampleLookup {
         this.samples = samples;
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>The {@code canSeeDepartment} test below is only the filter's own answer made explicit, not the caller's
+     * permission check: see the interface.
+     */
     @Override
     @Transactional(readOnly = true)
     public Optional<SampleRef> findInDepartment(UUID departmentId, String accessionNo) {

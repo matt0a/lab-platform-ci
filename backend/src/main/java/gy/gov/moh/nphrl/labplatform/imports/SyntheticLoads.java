@@ -18,8 +18,9 @@ public interface SyntheticLoads {
     String RESET_PROFILES = "(dev | ci) & !demo & !prod";
 
     /**
-     * Deletes the staged rows of every synthetic load, then the synthetic loads, in the caller's transaction. A load
-     * with {@code is_synthetic = false} and its rows are never touched (the seed refuses such a database anyway).
+     * Deletes the staged rows of every synthetic load, then the synthetic loads left with no staged row (a load that
+     * gained rows between the two statements stays), in the caller's transaction. A load with
+     * {@code is_synthetic = false} and its rows are never touched (the seed refuses such a database anyway).
      *
      * @return how many rows and loads were deleted
      * @throws IllegalStateException outside the seed's scope, transaction or reset rule

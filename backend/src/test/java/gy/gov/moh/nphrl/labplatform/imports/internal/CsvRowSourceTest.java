@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntUnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
@@ -75,6 +76,18 @@ class CsvRowSourceTest {
         if (expected.refusal().isEmpty() || OVERRIDES.containsKey(file.name())) {
             assertThat(read.problems()).as("problems of %s", file.name()).isEqualTo(expected.problems());
         }
+        // The rows handed out (code review of S5-U2, round 1, B3): for a file the reader takes, exactly the oracle's
+        // data rows, each once and in order, numbered as a spreadsheet numbers them (D292).
+        if (read.result().refusal().isEmpty()) {
+            List<Integer> rows = CorpusChecks.dataRowNumbers(file);
+            assertThat(read.result().rows())
+                    .as("rows handed out of %s", file.name())
+                    .isEqualTo(rows.size());
+            assertThat(read.rows())
+                    .extracting(CsvRow::rowNo)
+                    .as("row numbers of %s", file.name())
+                    .isEqualTo(rows);
+        }
     }
 
     /**
@@ -98,10 +111,13 @@ class CsvRowSourceTest {
                 "row 1 glucose.value: INVENTED",
                 "row 1 accession_no: INVENTED",
                 "row 1: INVENTED",
-                "row 1 dengue_ns1.days_since_onset: NOT_AN_INTEGER"
+                "row 1 dengue_ns1.days_since_onset: NOT_AN_INTEGER",
+                // A validation code in a form the oracle never gives it (code review of S5-U2, round 1, A4).
+                "row 1 glucose.value: ACCESSION_FORMAT",
+                "row 1: NOT_AN_ALLOWED_VALUE"
             })
     void aCheckTheComparisonDoesNotNameFailsIt(String check) {
-        assertThatThrownBy(() -> mapped(List.of(check)))
+        assertThatThrownBy(() -> mapped(List.of(check), IntUnaryOperator.identity()))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage(UNMAPPED);
     }
@@ -131,7 +147,7 @@ class CsvRowSourceTest {
         assertThat(read.result()).isEqualTo(Result.read(3));
         assertThat(read.rows().getFirst().values()).containsEntry("days_since_onset", new BigDecimal("1.5"));
         assertThat(read.problems())
-                .containsExactly("row 2 days_since_onset: NOT_A_NUMBER", "row 3 days_since_onset: NOT_A_NUMBER");
+                .containsExactly("row 3 days_since_onset: NOT_A_NUMBER", "row 4 days_since_onset: NOT_A_NUMBER");
     }
 
     // ==== (c)'s Excel table, row by row ====
@@ -178,9 +194,9 @@ class CsvRowSourceTest {
             assertThat(read.problems())
                     .as(name)
                     .containsExactly(
-                            "row 1 released_at: DATE_NOT_YEAR_MONTH_DAY",
                             "row 2 released_at: DATE_NOT_YEAR_MONTH_DAY",
-                            "row 3 released_at: DATE_NOT_YEAR_MONTH_DAY");
+                            "row 3 released_at: DATE_NOT_YEAR_MONTH_DAY",
+                            "row 4 released_at: DATE_NOT_YEAR_MONTH_DAY");
             assertThat(read.rows()).allSatisfy(row -> assertThat(row.values()).doesNotContainKey("released_at"));
         }
         assertThat(ReadCode.DATE_NOT_YEAR_MONTH_DAY.sentence())
@@ -191,9 +207,9 @@ class CsvRowSourceTest {
     @Test
     void scientificNotationIsRefusedInAKitLotAndInANumber() {
         assertThat(read(file("excel/scientific-kit-lot.csv"), Limits.DEFAULTS).problems())
-                .containsExactly("row 1 kit_lot: pattern");
+                .containsExactly("row 2 kit_lot: pattern");
         assertThat(read(file("excel/scientific-number.csv"), Limits.DEFAULTS).problems())
-                .containsExactly("row 1 value: NOT_A_NUMBER");
+                .containsExactly("row 2 value: NOT_A_NUMBER");
         assertThat(ReadCode.NOT_A_NUMBER.sentence()).isEqualTo("Write numbers as plain decimals.");
     }
 
@@ -204,15 +220,15 @@ class CsvRowSourceTest {
         assertThat(read.rows())
                 .extracting(row -> row.values().get("control_passed"))
                 .containsExactly(true, false, true, false, null);
-        assertThat(read.problems()).containsExactly("row 5 control_passed: NOT_TRUE_OR_FALSE");
+        assertThat(read.problems()).containsExactly("row 6 control_passed: NOT_TRUE_OR_FALSE");
     }
 
     @Test
     void aCodeTurnedIntoADateAndAThousandsSeparatorAreRefused() {
         assertThat(read(file("excel/code-as-date.csv"), Limits.DEFAULTS).problems())
-                .containsExactly("row 1 kit_lot: pattern");
+                .containsExactly("row 2 kit_lot: pattern");
         assertThat(read(file("excel/thousands-separator.csv"), Limits.DEFAULTS).problems())
-                .containsExactly("row 1 value: NOT_A_NUMBER");
+                .containsExactly("row 2 value: NOT_A_NUMBER");
     }
 
     @Test
@@ -225,7 +241,7 @@ class CsvRowSourceTest {
         assertThat(crlf.rows().getFirst().values().get("value")).isEqualTo(new BigDecimal("5.4"));
         Read quoted = read(file("excel/quoted-comma.csv"), Limits.DEFAULTS);
         assertThat(quoted.result()).isEqualTo(Result.read(2));
-        assertThat(quoted.problems()).containsExactly("row 2 kit_lot: pattern");
+        assertThat(quoted.problems()).containsExactly("row 3 kit_lot: pattern");
     }
 
     /**
@@ -323,7 +339,7 @@ class CsvRowSourceTest {
         Read read = read(text.getBytes(StandardCharsets.UTF_8), profile("glucose"), Limits.DEFAULTS);
 
         assertThat(read.result()).isEqualTo(Result.read(1));
-        assertThat(read.problems()).containsExactly("row 1 value: NOT_A_NUMBER");
+        assertThat(read.problems()).containsExactly("row 2 value: NOT_A_NUMBER");
     }
 
     /**
@@ -426,6 +442,140 @@ class CsvRowSourceTest {
         assertThatThrownBy(() -> new CsvRowSource(overIt, profile("glucose"), Limits.DEFAULTS))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("the body is over the hard bound of the body limit");
+    }
+
+    // ==== code review of S5-U2, round 1 ====
+
+    /**
+     * B2: an accession-number cell and an enum cell reach {@code values} exactly as Commons CSV gives them (E52 (5)),
+     * spaces and letter case included: the format check and the enum match are S5.7's.
+     */
+    @Test
+    void anAccessionNumberAndAnEnumCellAreHandedOnExactlyAsGiven() {
+        String text = "accession_no,dengue_igm.result,dengue_igm.od_value,dengue_igm.kit_lot,dengue_igm.released_at\r\n"
+                + "\" NPHRL-261123-0001 \",positive ,0.5,DIGM-2611,2026-11-23 11:30\r\n";
+
+        Read read = read(text.getBytes(StandardCharsets.UTF_8), profile("dengue_igm"), Limits.DEFAULTS);
+
+        assertThat(read.result()).isEqualTo(Result.read(1));
+        assertThat(read.rows().getFirst().values())
+                .containsEntry("accession_no", " NPHRL-261123-0001 ")
+                .containsEntry("result", "positive ");
+    }
+
+    /**
+     * B4 (a): a quote inside an unquoted cell, or after leading spaces, is taken literally by Commons CSV, so the cell
+     * fails its grammar; the oracle calls such a file {@code NOT_CSV}. A known difference (E53), pinned here.
+     */
+    @Test
+    void aQuoteInsideAnUnquotedCellIsTakenLiterally() {
+        String text = header() + "NPHRL-261123-0001,5\"4,2026-11-23 11:30\r\n"
+                + "NPHRL-261123-0002, \"5.4\",2026-11-23 11:45\r\n";
+
+        Read read = read(text.getBytes(StandardCharsets.UTF_8), profile("glucose"), Limits.DEFAULTS);
+
+        assertThat(read.result()).isEqualTo(Result.read(2));
+        assertThat(read.problems()).containsExactly("row 2 value: NOT_A_NUMBER", "row 3 value: NOT_A_NUMBER");
+    }
+
+    /**
+     * B4 (b): white space between a closing quote and the next separator is skipped by Commons CSV 1.14.1's lexer, so
+     * the cell is its quoted content without the spaces; the oracle calls such a file {@code NOT_CSV}. A known
+     * difference (E53), pinned here (confirmed by running, as the reviewer asked).
+     */
+    @Test
+    void spacesBetweenAClosingQuoteAndTheSeparatorAreSkipped() {
+        String text = header() + "\"NPHRL-261123-0001\"  ,5.4,2026-11-23 11:30\r\n";
+
+        Read read = read(text.getBytes(StandardCharsets.UTF_8), profile("glucose"), Limits.DEFAULTS);
+
+        assertThat(read.result()).isEqualTo(Result.read(1));
+        assertThat(read.rows().getFirst().values()).containsEntry("accession_no", "NPHRL-261123-0001");
+    }
+
+    /** A2, B11: the three hard bounds of {@code Limits}, each accepted at the bound and refused one past it. */
+    @Test
+    void theLimitsTakeEachHardBoundAndRefuseOnePastIt() {
+        assertThat(new Limits(Limits.MAX_ROWS, Limits.MAX_CELL_CHARS, Limits.MAX_RECORD_CHARS))
+                .isNotNull();
+        assertThat(Limits.MAX_ROWS).isEqualTo(20_000);
+        assertThat(Limits.MAX_CELL_CHARS).isEqualTo(32_767);
+        assertThat(Limits.MAX_RECORD_CHARS).isEqualTo(1_048_576);
+        assertThatThrownBy(() -> new Limits(Limits.MAX_ROWS + 1, 1_000, 65_536))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Limits(10_000, Limits.MAX_CELL_CHARS + 1, 65_536))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Limits(10_000, 1_000, Limits.MAX_RECORD_CHARS + 1))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Limits(0, 1_000, 65_536)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Limits(10_000, 0, 65_536)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Limits(10_000, 1_000, 0)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /** A2, B11: a cell at the hard cell bound is taken and one past it is too long, under limits set at that bound. */
+    @Test
+    void aCellAtTheHardCellBoundIsTakenAndOnePastItIsTooLong() {
+        Limits atTheBound = new Limits(10_000, Limits.MAX_CELL_CHARS, 65_536);
+
+        assertThat(read(file("cell/cell-32767.csv"), atTheBound).problems())
+                .noneMatch(problem -> problem.endsWith("CELL_TOO_LONG"));
+        assertThat(read(file("cell/cell-32768.csv"), atTheBound).problems())
+                .anyMatch(problem -> problem.endsWith("CELL_TOO_LONG"));
+    }
+
+    /** A2, B11: a record of exactly 1 MiB is taken and one of 1 MiB + 1 is refused, under limits set at that bound. */
+    @Test
+    void aRecordAtTheHardRecordBoundIsTakenAndOnePastItIsRefused() {
+        Limits atTheBound = new Limits(10_000, 1_000, Limits.MAX_RECORD_CHARS);
+        byte[] atIt = (header() + record(Limits.MAX_RECORD_CHARS, "\r\n")).getBytes(StandardCharsets.UTF_8);
+        byte[] pastIt = (header() + record(Limits.MAX_RECORD_CHARS + 1, "\r\n")).getBytes(StandardCharsets.UTF_8);
+
+        assertThat(read(atIt, profile("glucose"), atTheBound).result().refusal())
+                .isEmpty();
+        assertThat(read(pastIt, profile("glucose"), atTheBound).result().refusal())
+                .contains(ReadCode.RECORD_TOO_LONG);
+    }
+
+    /** B11: the date grammar takes a real {@code YYYY-MM-DD} only. */
+    @Test
+    void theDateGrammarTakesARealDateInOneFormOnly() {
+        assertThat(CellGrammar.date("2027-02-30").ok()).isFalse();
+        assertThat(CellGrammar.date("2027-1-4").ok()).isFalse();
+        assertThat(CellGrammar.date("2027-01-04 10:30").ok()).isFalse();
+        assertThat(CellGrammar.date("2028-02-29").value()).isEqualTo(java.time.LocalDate.of(2028, 2, 29));
+    }
+
+    /** A3: a template whose records end with a lone CR is read, each record one character shorter than with CRLF. */
+    @Test
+    void aTemplateWithLoneCrLineEndingsIsRead() {
+        String crlf = SyntheticFiles.templateText("glucose");
+        String cr = crlf.replace("\r\n", "\r");
+
+        Lengths withCr = lengths(cr);
+        Lengths withCrlf = lengths(crlf);
+
+        assertThat(withCr.result()).isEqualTo(Result.read(5));
+        assertThat(withCr.lengths()).hasSameSizeAs(withCrlf.lengths());
+        for (int i = 0; i < withCr.lengths().size(); i++) {
+            assertThat(withCr.lengths().get(i)).isEqualTo(withCrlf.lengths().get(i) - 1);
+        }
+        // D292: a lone CR ends a record, so the five data rows are spreadsheet rows 2 to 6 (code review round 2,
+        // suggestion 4).
+        Read read = read(cr.getBytes(StandardCharsets.UTF_8), profile("glucose"), Limits.DEFAULTS);
+        assertThat(read.result()).isEqualTo(Result.read(5));
+        assertThat(read.rows()).extracting(CsvRow::rowNo).containsExactly(2, 3, 4, 5, 6);
+    }
+
+    /** A3: the header alone, with and without a final line ending, is a file with no row. */
+    @Test
+    void theHeaderAloneIsAFileWithNoRow() {
+        byte[] withEnding = header().getBytes(StandardCharsets.UTF_8);
+        byte[] withoutEnding = header().replace("\r\n", "").getBytes(StandardCharsets.UTF_8);
+
+        assertThat(read(withEnding, profile("glucose"), Limits.DEFAULTS).result())
+                .isEqualTo(Result.read(0));
+        assertThat(read(withoutEnding, profile("glucose"), Limits.DEFAULTS).result())
+                .isEqualTo(Result.read(0));
     }
 
     @Test
@@ -549,7 +699,7 @@ class CsvRowSourceTest {
 
         Read read = read(text.getBytes(StandardCharsets.UTF_8), profile("glucose"), Limits.DEFAULTS);
 
-        assertThat(read.problems()).containsExactly("row 1 value: CELL_TOO_LONG", "row 1 null: EXTRA_CELL");
+        assertThat(read.problems()).containsExactly("row 2 value: CELL_TOO_LONG", "row 2 null: EXTRA_CELL");
         assertThat(read.rows().getFirst().values()).containsOnlyKeys("accession_no", "released_at");
         assertThat(read.rows().getFirst().toString()).doesNotContain("XNAME").doesNotContain("NPHRL-");
     }
@@ -747,10 +897,12 @@ class CsvRowSourceTest {
             "CELL_TOO_LONG", "CELL_TOO_LONG",
             "EXTRA_CELL", "EXTRA_CELL");
 
-    /** The row codes left out as the validation's (S5.7), not the reader's (E53). */
+    /** The validation's codes (S5.7, E53) the oracle gives without a field: {@code row <n>: <CODE>}. */
+    private static final Set<String> FIELDLESS_VALIDATION_CODES =
+            Set.of("ACCESSION_FORMAT", "SAMPLE_UNKNOWN", "DUPLICATE_IDENTITY");
+
+    /** The validation's codes (S5.7, E53) the oracle gives on a field: {@code row <n> <test>.<field>: <CODE>}. */
     private static final Set<String> VALIDATION_CODES = Set.of(
-            "ACCESSION_FORMAT",
-            "SAMPLE_UNKNOWN",
             "REQUIRED",
             "NUMBER_BOUND",
             "BELOW_MINIMUM",
@@ -759,8 +911,7 @@ class CsvRowSourceTest {
             "REQUIRED_BY_RULE",
             "FORBIDDEN_BY_RULE",
             "BEFORE_RECEIPT",
-            "AFTER_LATEST",
-            "DUPLICATE_IDENTITY");
+            "AFTER_LATEST");
 
     /** The failure of a check the comparison does not name: a new check of the corpus forces a decision (E53). */
     static final String UNMAPPED = "an unmapped check";
@@ -777,7 +928,7 @@ class CsvRowSourceTest {
             new Expected(
                     Optional.empty(),
                     IntStream.rangeClosed(1, 9_000)
-                            .mapToObj(n -> "row " + n + " null: EXTRA_CELL")
+                            .mapToObj(n -> "row " + (n + 1) + " null: EXTRA_CELL")
                             .toList()),
             "excel/semicolon.csv",
             new Expected(Optional.of(ReadCode.WRONG_SEPARATOR), List.of()));
@@ -785,11 +936,26 @@ class CsvRowSourceTest {
     /** What the reader must give for {@code file}: its named override, or the oracle's checks mapped. */
     private static Expected expected(CorpusFile file) {
         Expected override = OVERRIDES.get(file.name());
-        return override != null ? override : mapped(CorpusChecks.problems(file));
+        if (override != null) {
+            return override;
+        }
+        List<String> checks = CorpusChecks.problems(file);
+        if (!checks.isEmpty()
+                && (checks.getFirst().startsWith("file: ") || checks.getFirst().startsWith("header: "))) {
+            return mapped(checks, IntUnaryOperator.identity());
+        }
+        List<Integer> rows = CorpusChecks.dataRowNumbers(file);
+        return mapped(checks, n -> rows.get(n - 1));
     }
 
-    /** The oracle's checks in the reader's terms (E53); fails with {@link #UNMAPPED} on any value it does not name. */
-    static Expected mapped(List<String> checks) {
+    /**
+     * The oracle's checks in the reader's terms (E53); fails with {@link #UNMAPPED} on any value it does not name.
+     *
+     * @param row the one place where the two meanings of a row number meet (D292): the oracle numbers its data rows
+     *     1, 2, … and skips blank records; the reader gives the row a spreadsheet shows, taken from the oracle's own
+     *     parse ({@link CorpusChecks#dataRowNumbers})
+     */
+    static Expected mapped(List<String> checks, IntUnaryOperator row) {
         if (!checks.isEmpty()
                 && (checks.getFirst().startsWith("file: ") || checks.getFirst().startsWith("header: "))) {
             ReadCode code = FILE_CHECKS.get(checks.getFirst());
@@ -807,7 +973,11 @@ class CsvRowSourceTest {
             String where = matcher.group(2);
             String code = matcher.group(3);
             String field = where == null ? "null" : where.substring(where.indexOf('.') + 1);
-            if (VALIDATION_CODES.contains(code)) {
+            // The validation's codes, each pinned to the one form the oracle gives it (A4).
+            if (FIELDLESS_VALIDATION_CODES.contains(code) && where == null) {
+                continue;
+            }
+            if (VALIDATION_CODES.contains(code) && where != null && where.contains(".")) {
                 continue;
             }
             if (code.equals("CELL_TOO_LONG") && where == null) {
@@ -819,7 +989,7 @@ class CsvRowSourceTest {
             if (written == null || fieldless != (where == null)) {
                 throw new IllegalStateException(UNMAPPED);
             }
-            problems.add("row " + matcher.group(1) + " " + field + ": " + written);
+            problems.add("row " + row.applyAsInt(Integer.parseInt(matcher.group(1))) + " " + field + ": " + written);
         }
         return new Expected(Optional.empty(), problems);
     }

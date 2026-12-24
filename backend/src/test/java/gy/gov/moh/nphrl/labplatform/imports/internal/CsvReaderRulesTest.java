@@ -72,15 +72,24 @@ class CsvReaderRulesTest {
             .because("the reader decodes the whole buffer strictly before any row (E6)");
 
     /**
-     * E55: the decoded buffer is the only copy of the text. Denied by default in the reader (with its nested classes),
-     * every call that can copy it (privacy review of S5-U2, N1): {@code String.valueOf} of an object or a
-     * {@code char[]}; a {@code String}, {@code StringBuilder} or {@code StringBuffer} built from a {@code char[]} or a
-     * {@code CharSequence}; {@code append} of a {@code CharSequence}, an object or a {@code char[]}; the
-     * {@code CharBuffer} methods {@code array}, {@code toString}, {@code subSequence}, {@code chars}, {@code duplicate}
-     * and {@code slice}; {@code Arrays.copyOf}/{@code copyOfRange} of a {@code char[]}; {@code String.substring}; any
-     * {@code StringReader} or {@code CharArrayReader}. String concatenation with a non-constant operand is compiled to
-     * an {@code invokedynamic} call ArchUnit does not show, so it is read from the class files ({@link #concatenations}).
-     * Stated limit: a copy made in another class the reader calls is that class's to show.
+     * E55: the decoded buffer is the only copy of the text. <b>A closed list of known copying calls</b>, refused in the
+     * reader and its nested classes; it is not "deny by default", and a copy made some way not on the list is left to
+     * code review, as E55 says (privacy review of S5-U2, N1; code review round 1, A1 and B5). The list:
+     * {@code String.valueOf} of an object or a {@code char[]}, {@code String.copyValueOf}, {@code String.substring},
+     * {@code String.join}, {@code String.format}, {@code Objects.toString}; a {@code String}, {@code StringBuilder} or
+     * {@code StringBuffer} built from a {@code char[]} or a {@code CharSequence}; {@code append} or {@code insert} of a
+     * {@code CharSequence}, an object or a {@code char[]}; the {@code CharBuffer} methods {@code array},
+     * {@code toString}, {@code subSequence}, {@code chars}, {@code codePoints}, {@code duplicate}, {@code slice} and
+     * {@code put}; any {@code CharBuffer.get} overload with a {@code char[]} parameter (the relative and the absolute
+     * bulk forms) anywhere but {@code CountingReader.read(char[], int, int)}, which fills the array its own caller passed
+     * in; {@code CharBuffer.read(CharBuffer)}; {@code toString} called through an {@code Object}, {@code CharSequence} or
+     * {@code Buffer}; {@code Arrays.copyOf}/{@code copyOfRange} of a {@code char[]}; any {@code StringReader} or
+     * {@code CharArrayReader}. String concatenation with a non-constant operand is compiled to an
+     * {@code invokedynamic} call ArchUnit does not show, so it is read from the class files ({@link #concatenations}).
+     * Stated limits: a character-by-character copy (one {@code get()} or {@code get(int)} per character into an array,
+     * or an {@code append(char)} per character) is not on the list and is left to code review; so are
+     * {@code Writer.append} and {@code CharArrayWriter}; and a copy made in another class the reader calls is that
+     * class's to show.
      */
     static final DescribedPredicate<JavaMethodCall> COPY_CALLS =
             DescribedPredicate.describe("a call that can copy the decoded text", (JavaMethodCall call) -> copies(call));
@@ -89,13 +98,25 @@ class CsvReaderRulesTest {
             "a constructor that can copy the decoded text", (JavaConstructorCall call) -> copies(call));
 
     private static final Set<String> CHAR_BUFFER_COPIES =
-            Set.of("array", "toString", "subSequence", "chars", "duplicate", "slice");
+            Set.of("array", "toString", "subSequence", "chars", "codePoints", "duplicate", "slice", "put");
 
     private static boolean copies(JavaMethodCall call) {
         String name = call.getName();
         List<JavaClass> parameters = call.getTarget().getRawParameterTypes();
+        if (name.equals("toString")
+                && (call.getTargetOwner().isEquivalentTo(Object.class)
+                        || call.getTargetOwner().isEquivalentTo(CharSequence.class)
+                        || call.getTargetOwner().isEquivalentTo(java.nio.Buffer.class))) {
+            return true;
+        }
+        if (call.getTargetOwner().isEquivalentTo(java.util.Objects.class)) {
+            return name.equals("toString");
+        }
         if (call.getTargetOwner().isEquivalentTo(String.class)) {
             return name.equals("substring")
+                    || name.equals("join")
+                    || name.equals("format")
+                    || name.equals("formatted")
                     || (name.equals("valueOf")
                             && !parameters.isEmpty()
                             && (parameters.getFirst().isEquivalentTo(Object.class)
@@ -103,7 +124,12 @@ class CsvReaderRulesTest {
                     || (name.equals("copyValueOf"));
         }
         if (call.getTargetOwner().isAssignableTo(java.nio.CharBuffer.class)) {
-            return CHAR_BUFFER_COPIES.contains(name);
+            boolean intoAnArray = name.equals("get")
+                    && parameters.stream().anyMatch(parameter -> parameter.isEquivalentTo(char[].class));
+            boolean intoABuffer = name.equals("read")
+                    && parameters.size() == 1
+                    && parameters.getFirst().isAssignableTo(java.nio.CharBuffer.class);
+            return CHAR_BUFFER_COPIES.contains(name) || intoABuffer || (intoAnArray && !inTheCountingReadersRead(call));
         }
         if (call.getTargetOwner().isEquivalentTo(StringBuilder.class)
                 || call.getTargetOwner().isEquivalentTo(StringBuffer.class)) {
@@ -115,6 +141,17 @@ class CsvReaderRulesTest {
                     && parameters.getFirst().isEquivalentTo(char[].class);
         }
         return false;
+    }
+
+    /** The one exemption: a call made in {@code CountingReader.read(char[], int, int)}, and in no other method. */
+    private static boolean inTheCountingReadersRead(JavaMethodCall call) {
+        List<JavaClass> parameters = call.getOrigin().getRawParameterTypes();
+        return call.getOriginOwner().getName().equals(CsvRowSource.CountingReader.class.getName())
+                && call.getOrigin().getName().equals("read")
+                && parameters.size() == 3
+                && parameters.get(0).isEquivalentTo(char[].class)
+                && parameters.get(1).isEquivalentTo(int.class)
+                && parameters.get(2).isEquivalentTo(int.class);
     }
 
     private static boolean copies(JavaConstructorCall call) {
@@ -148,15 +185,18 @@ class CsvReaderRulesTest {
 
     /**
      * The string concatenations of {@code type} that have a non-constant operand: the recipes of its
-     * {@code makeConcatWithConstants} call sites, held in its class file as string constants with one {@code \u0001} per
-     * operand (JDK {@code java.lang.invoke.StringConcatFactory}). A concatenation of constants only is folded by the
-     * compiler and has no recipe.
+     * {@code makeConcatWithConstants} call sites, held in its class file as string constants with the character U+0001
+     * (the recipe's tag for an operand) once per operand (JDK {@code java.lang.invoke.StringConcatFactory}). A
+     * concatenation of constants only is folded by the compiler and has no recipe.
      */
     static List<String> concatenations(Class<?> type) {
         return ClassFileStrings.literals(type).stream()
-                .filter(literal -> literal.indexOf('\u0001') >= 0)
+                .filter(literal -> literal.indexOf(RECIPE_OPERAND_TAG) >= 0)
                 .toList();
     }
+
+    /** The character U+0001, the tag of an operand in a concatenation recipe (a number here, not an escape). */
+    private static final int RECIPE_OPERAND_TAG = 1;
 
     /** The reader and its nested classes, as loaded classes. */
     private static List<Class<?>> readerClasses() {
@@ -239,7 +279,7 @@ class CsvReaderRulesTest {
                 planted.add(method.getName());
             }
         }
-        assertThat(planted).as("one planted method per kind of copy").hasSize(19);
+        assertThat(planted).as("one planted method per kind of copy").hasSize(30);
         assertThat(concatenations(CsvReaderRuleFixtures.TextCopier.class))
                 .as("the planted concatenation")
                 .isNotEmpty();

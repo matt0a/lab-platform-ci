@@ -1740,6 +1740,60 @@ describe('/d/micro AMR dashboard', () => {
           name: 'No dashboard is set up for Microbiology yet.',
         }),
       ).toBeVisible()
+      expect(screen.getByText("Use View results to see the department's results.")).toBeVisible()
+    })
+  })
+
+  describe('a Viewer in Microbiology: RESULT_READ per department (main-application plan M3.4)', () => {
+    // Code review of unit M3-U2, round 2, suggestions 2 and 3: DASHBOARD_READ only, written out.
+    const VIEWER_MICRO: Me = {
+      username: 'probe.viewer.micro',
+      displayName: 'Synthetic test login',
+      role: 'VIEWER',
+      permissions: ['DASHBOARD_READ'],
+      allDepartments: false,
+      departments: [{ code: 'micro', name: 'Microbiology', permissions: ['DASHBOARD_READ'] }],
+    }
+    const resultRequests = (backend: Parameters<typeof sentRequests>[0]) =>
+      sentRequests(backend)
+        .map((request) => new URL(request.url).pathname)
+        .filter((path) => path.startsWith('/api/v1/results') || path.endsWith('/tests'))
+
+    it('shows a Viewer the figures, with no results link and no results request, and the page becomes ready', async () => {
+      // Date moves on, as in the page-ready tests: ECharts reports "finished" only then.
+      vi.useRealTimers()
+      vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true })
+      vi.setSystemTime(NOW)
+      const backend = asMe(VIEWER_MICRO)
+      await openDashboard('/d/micro')
+      expect(await tile('Cultures received')).toHaveTextContent('420')
+      expect(screen.queryByRole('link', { name: 'View results' })).toBeNull()
+      const main = document.getElementById('main-content')!
+      await waitFor(() => expect(main).toHaveAttribute('data-ready', 'true'), { timeout: 15_000 })
+      expect(resultRequests(backend)).toEqual([])
+      // The test's own limit above the wait's, so a page that never becomes ready fails at the wait.
+    }, 30_000)
+
+    it('gives a Viewer the empty state without an instruction for the results it cannot read', async () => {
+      asMe(VIEWER_MICRO, {
+        dashboard: () => {
+          const { range, previousRange } = periods({ range: '30d' }, NOW)
+          return jsonResponse(200, {
+            ...amrDashboardFixture(range, previousRange, null, NATIONAL_FIGURES),
+            kpis: [],
+          })
+        },
+      })
+      await openDashboard('/d/micro')
+      expect(
+        await screen.findByRole('heading', {
+          name: 'No dashboard is set up for Microbiology yet.',
+        }),
+      ).toBeVisible()
+      expect(
+        screen.getByText('Its figures will appear here once a dashboard is set up.'),
+      ).toBeVisible()
+      expect(screen.queryByText(/View results/)).toBeNull()
     })
   })
 

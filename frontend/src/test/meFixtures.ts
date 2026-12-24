@@ -18,6 +18,8 @@ const ADMIN = [
   'ALERT_READ',
   'AUDIT_READ',
   'AI_ASK',
+  // Main-application plan M3.4: user administration, global only.
+  'USER_ADMIN',
 ]
 // D55 and S3b.1 (V24): the Director also reads the audit log and covers
 // restricted departments (RESTRICTED_DEPARTMENT_ACCESS).
@@ -33,10 +35,11 @@ const DIRECTOR = [
   'RESTRICTED_DEPARTMENT_ACCESS',
 ]
 /**
- * Global-only permissions (AUDIT_READ, RESTRICTED_DEPARTMENT_ACCESS) belong to
- * no department: `/me` lists them at the top level only (S3b.1).
+ * Global-only permissions (AUDIT_READ, RESTRICTED_DEPARTMENT_ACCESS, and from
+ * main-application plan M3.4 USER_ADMIN) belong to no department: `/me` lists
+ * them at the top level only (S3b.1).
  */
-const GLOBAL_ONLY = ['AUDIT_READ', 'RESTRICTED_DEPARTMENT_ACCESS']
+const GLOBAL_ONLY = ['AUDIT_READ', 'RESTRICTED_DEPARTMENT_ACCESS', 'USER_ADMIN']
 const inDepartment = (permissions: string[]) =>
   permissions.filter((permission) => !GLOBAL_ONLY.includes(permission))
 const LAB_HEAD = [
@@ -50,6 +53,9 @@ const LAB_HEAD = [
   'EXPORT',
   'ALERT_READ',
   'AI_ASK',
+  // Main-application plan M3.4: the lab head verifies results. Its
+  // IDENTIFIED_VIEW is never effective until M3.8, so `/me` does not list it.
+  'RESULT_VERIFY',
   // Stage 5, S5.3: a lab head loads files and accepts or reverses loads.
   'IMPORT_LOAD',
   'IMPORT_ACCEPT',
@@ -155,4 +161,47 @@ export const MICRO_ENTRY: Me = {
   permissions: DATA_ENTRY,
   allDepartments: false,
   departments: [{ code: 'micro', name: 'Microbiology', permissions: DATA_ENTRY }],
+}
+
+/**
+ * The Viewer (main-application plan M3.4): a department's dashboards only,
+ * written out here, never derived from another role's list (code review of
+ * unit M3-U2, round 1, finding 2). No seeded login holds the role.
+ */
+const VIEWER = ['DASHBOARD_READ']
+
+/** Viewer in Haem/Chem and nothing else. */
+export const VIEWER_HAEM: Me = {
+  username: 'probe.viewer',
+  displayName: 'Synthetic test login',
+  role: 'VIEWER',
+  permissions: VIEWER,
+  allDepartments: false,
+  departments: [{ ...HAEM_CHEM, permissions: VIEWER }],
+}
+
+/** Viewer in Haem/Chem and Data entry in Serology: the union holds the entry permissions. */
+export const VIEWER_AND_ENTRY: Me = {
+  username: 'probe.viewer.entry',
+  displayName: 'Synthetic test login',
+  role: 'DATA_ENTRY',
+  permissions: DATA_ENTRY,
+  allDepartments: false,
+  departments: [
+    { ...HAEM_CHEM, permissions: VIEWER },
+    { ...SEROLOGY, permissions: DATA_ENTRY },
+  ],
+}
+
+/** Viewer in two departments. */
+export const VIEWER_TWO_DEPARTMENTS: Me = {
+  username: 'probe.viewer.two',
+  displayName: 'Synthetic test login',
+  role: 'VIEWER',
+  permissions: VIEWER,
+  allDepartments: false,
+  departments: [
+    { ...HAEM_CHEM, permissions: VIEWER },
+    { ...SEROLOGY, permissions: VIEWER },
+  ],
 }

@@ -112,6 +112,61 @@ public final class CsvReaderRuleFixtures {
             return new java.io.CharArrayReader(chars);
         }
 
+        // Added by the code review of S5-U2, round 1 (A1, B5).
+        Object getIntoItsOwnArray(java.nio.CharBuffer buf) {
+            char[] all = new char[buf.remaining()];
+            buf.get(all);
+            return all;
+        }
+
+        // Added by the code review of S5-U2, round 2 (suggestion 3): the absolute bulk form, and read into a buffer.
+        Object getAbsoluteIntoItsOwnArray(java.nio.CharBuffer buf) {
+            char[] all = new char[buf.remaining()];
+            buf.get(buf.position(), all);
+            return all;
+        }
+
+        Object readIntoAnotherBuffer(java.nio.CharBuffer buf) throws java.io.IOException {
+            java.nio.CharBuffer other = java.nio.CharBuffer.allocate(buf.remaining());
+            buf.read(other);
+            return other;
+        }
+
+        Object put(java.nio.CharBuffer buf) {
+            return java.nio.CharBuffer.allocate(buf.remaining()).put(buf);
+        }
+
+        Object codePoints(java.nio.CharBuffer buf) {
+            return buf.codePoints();
+        }
+
+        Object objectsToString(java.nio.CharBuffer buf) {
+            return java.util.Objects.toString(buf);
+        }
+
+        Object stringJoin(java.nio.CharBuffer buf) {
+            return String.join(",", buf);
+        }
+
+        Object stringFormat(java.nio.CharBuffer buf) {
+            return String.format("%s", buf);
+        }
+
+        Object toStringThroughObject(java.nio.CharBuffer buf) {
+            Object text = buf;
+            return text.toString();
+        }
+
+        Object toStringThroughCharSequence(java.nio.CharBuffer buf) {
+            CharSequence text = buf;
+            return text.toString();
+        }
+
+        Object toStringThroughBuffer(java.nio.CharBuffer buf) {
+            java.nio.Buffer text = buf;
+            return text.toString();
+        }
+
         /** String concatenation with a non-constant operand: an invokedynamic call ArchUnit does not show. */
         Object concatenates(java.nio.CharBuffer buf) {
             return "" + buf;

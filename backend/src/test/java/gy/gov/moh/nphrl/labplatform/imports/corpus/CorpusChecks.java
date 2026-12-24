@@ -440,6 +440,28 @@ public final class CorpusChecks {
      * is a valid upload under the default limits.
      */
     public static List<String> problems(CorpusFile file) {
+        return problemsOf(file);
+    }
+
+    /**
+     * The data rows these checks number {@code row 1}, {@code row 2} and so on in {@link #problems}, each given as the
+     * row a spreadsheet shows for its record (plan decision D292: the header is row 1, blank records count, a quoted
+     * cell with a line break stays one row): so the n-th entry is the spreadsheet row of {@code row n}. Read with these
+     * checks' own parser, never the reader's. For a file whose bytes and header pass ({@link #problems} gives no
+     * {@code file:} or {@code header:} check).
+     */
+    public static List<Integer> dataRowNumbers(CorpusFile file) {
+        List<Rec> records = parse(text(file.bytes()), ',');
+        List<Integer> numbers = new ArrayList<>();
+        for (int index = 1; index < records.size(); index++) {
+            if (records.get(index).cells().stream().anyMatch(cell -> !cell.isEmpty())) {
+                numbers.add(index + 1);
+            }
+        }
+        return numbers;
+    }
+
+    private static List<String> problemsOf(CorpusFile file) {
         TestSpec spec = specs().get(file.test());
         if (spec == null) {
             throw new IllegalStateException("no test " + file.test());
@@ -466,9 +488,9 @@ public final class CorpusChecks {
                 return List.of("file: RECORD_TOO_LONG");
             }
         }
-        // The header is the first record, blank or not: approved (a), "a blank header row" refuses the file. These
-        // checks
-        // used to skip blank records before choosing the header (DEFERRED 88; Erratum 2 to section 5c, E53).
+        // The header is the first record, blank or not: approved (a), "a blank header row" refuses the file.
+        // These checks used to skip blank records before choosing the header (DEFERRED 88; Erratum 2 to
+        // section 5c, E53).
         if (!records.isEmpty() && records.getFirst().cells().stream().allMatch(String::isEmpty)) {
             return List.of("header: NOT_THE_TEMPLATE");
         }

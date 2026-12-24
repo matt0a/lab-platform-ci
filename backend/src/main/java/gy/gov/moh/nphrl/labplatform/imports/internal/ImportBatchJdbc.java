@@ -97,6 +97,10 @@ class ImportBatchJdbc {
         if (batch.outcomeCode() != null && !CODE.matcher(batch.outcomeCode()).matches()) {
             throw new IllegalArgumentException("an outcome is a short code");
         }
+        if (batch.status() == BatchStatus.REFUSED && batch.outcomeCode() == null) {
+            // A refused file records why (Erratum 2, E56); the table refuses it too.
+            throw new IllegalArgumentException("a refused load records its code");
+        }
         int inserted = jdbc.sql(INSERT)
                 .param("id", batch.id())
                 .param("department", batch.departmentId())

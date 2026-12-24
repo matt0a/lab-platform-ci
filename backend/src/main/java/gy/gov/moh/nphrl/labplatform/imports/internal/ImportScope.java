@@ -13,6 +13,10 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * bypasses the department filter, so each statement runs only in a transaction, in a user scope that can see the
  * department or a department task scope of exactly it, and carries that one department as {@code :allowed}. A system
  * scope is refused: the seed's deletes of synthetic loads have their own check ({@link SyntheticLoadsJdbc}).
+ *
+ * <p><b>This is not a permission check:</b> any user scope that can see the department passes it (a Viewer, the
+ * Director, the Admin), so every caller checks {@code IMPORT_LOAD} or {@code IMPORT_ACCEPT} in the department first
+ * (Erratum 2 to section 5c, E61).
  */
 final class ImportScope {
 

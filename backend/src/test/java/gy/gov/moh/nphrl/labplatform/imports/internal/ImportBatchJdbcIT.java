@@ -196,7 +196,8 @@ class ImportBatchJdbcIT extends DepartmentIsolationIT {
                          WHERE id = :id
                         """)
                 .param("status", move.from().name())
-                .param("started", OffsetDateTime.ofInstant(earlierStart, ZoneOffset.UTC))
+                // The start is set exactly while an operation runs (import_batch_operation_started_check).
+                .param("started", running(move.from()) ? OffsetDateTime.ofInstant(earlierStart, ZoneOffset.UTC) : null)
                 .param(
                         "finished",
                         move.from().unfinished() ? null : OffsetDateTime.ofInstant(earlierEnd, ZoneOffset.UTC))
@@ -215,9 +216,12 @@ class ImportBatchJdbcIT extends DepartmentIsolationIT {
         Instant expectedStart = switch (move.operationStart()) {
             case NOW -> LATER;
             case CLEAR -> null;
-            case KEEP -> earlierStart;
+            case KEEP -> running(move.from()) ? earlierStart : null;
         };
         assertThat(row.operationStartedAt()).isEqualTo(expectedStart);
+        assertThat(row.operationStartedAt() != null)
+                .as("set exactly while an operation runs")
+                .isEqualTo(running(move.to()));
         Instant expectedEnd =
                 move.finish() == BatchStatus.Finish.NOW ? LATER : (move.from().unfinished() ? null : earlierEnd);
         assertThat(row.finishedAt()).isEqualTo(expectedEnd);
@@ -266,6 +270,30 @@ class ImportBatchJdbcIT extends DepartmentIsolationIT {
         }
         assertThat(statements).as("insert, find and move").isEqualTo(3);
         assertThat(updates).containsExactly("MOVE");
+        // Every literal of the class file, not only its static fields (code review of S5-U2, round 1, B9): an inline
+        // statement, an INSERT ... ON CONFLICT DO UPDATE or any assignment to a controlled column outside MOVE fails.
+        // It sees text blocks, folded constant concatenations, compile-time constants inlined from other classes,
+        // concatenation recipes and constant format patterns. Its limits (code review of S5-U2, round 2, suggestion 5):
+        // it does not see a statement built at run time from pieces, a non-constant static field of another class, SQL
+        // read from a resource, or a write to the five columns from another allow-listed class (ImportRowJdbc or any
+        // other); the plan asks this of this class only. And a later read filter such as "AND status = :s" in FIND
+        // would fail it falsely: the pattern matches any "status =", not only a SET.
+        Field moveField;
+        try {
+            moveField = ImportBatchJdbc.class.getDeclaredField("MOVE");
+        } catch (NoSuchFieldException e) {
+            throw new IllegalStateException(e);
+        }
+        moveField.setAccessible(true);
+        String move = (String) moveField.get(null);
+        java.util.regex.Pattern writes = java.util.regex.Pattern.compile("(?is)\\bUPDATE\\b|\\bON\\s+CONFLICT\\b"
+                + "|\\b(status|version|operation_generation|operation_started_at|finished_at)\\s*=");
+        List<String> writing = gy.gov.moh.nphrl.labplatform.ClassFileStrings.literals(ImportBatchJdbc.class).stream()
+                .filter(literal -> writes.matcher(literal).find())
+                .toList();
+        assertThat(writing)
+                .as("the class's literals that write a controlled column")
+                .containsExactly(move);
     }
 
     // ---- department isolation ----
@@ -336,9 +364,9 @@ class ImportBatchJdbcIT extends DepartmentIsolationIT {
         NewBatch batch = newBatch(HAEM_CHEM, BatchStatus.STAGED, true);
         inHead(HAEM_CHEM, () -> batches.insert(batch));
         StagedRow named = new StagedRow(
-                1, haem.sampleId(), accessionNo, "{\"value\": 5.4}", RowClass.NEW, "[]", List.of(), null, null);
+                2, haem.sampleId(), accessionNo, "{\"value\": 5.4}", RowClass.NEW, "[]", List.of(), null, null);
         StagedRow invalid = new StagedRow(
-                2,
+                3,
                 null,
                 null,
                 "{}",
@@ -352,7 +380,7 @@ class ImportBatchJdbcIT extends DepartmentIsolationIT {
                 .isEqualTo(2);
         List<StagedRow> stored = inHead(HAEM_CHEM, () -> rows.rows(HAEM_CHEM, batch.id()));
 
-        assertThat(stored).extracting(StagedRow::rowNo).containsExactly(1, 2);
+        assertThat(stored).extracting(StagedRow::rowNo).containsExactly(2, 3);
         assertThat(stored.get(0).sampleId()).isEqualTo(haem.sampleId());
         assertThat(stored.get(0).accessionNo()).isEqualTo(accessionNo);
         assertThat(stored.get(0).rowClass()).isEqualTo(RowClass.NEW);
@@ -371,7 +399,7 @@ class ImportBatchJdbcIT extends DepartmentIsolationIT {
     void theSeedsDeleteRemovesSyntheticLoadsAndTheirRowsOnly() {
         NewBatch synthetic = newBatch(HAEM_CHEM, BatchStatus.STAGED, true);
         NewBatch real = newBatch(HAEM_CHEM, BatchStatus.STAGED, false);
-        StagedRow row = new StagedRow(1, null, null, "{}", RowClass.INVALID, "[]", List.of(), null, null);
+        StagedRow row = new StagedRow(2, null, null, "{}", RowClass.INVALID, "[]", List.of(), null, null);
         inHead(HAEM_CHEM, () -> {
             batches.insert(synthetic);
             batches.insert(real);
@@ -387,6 +415,31 @@ class ImportBatchJdbcIT extends DepartmentIsolationIT {
                 .containsExactly(real.id());
         assertThat(jdbc.sql("SELECT batch_id FROM import_row").query(UUID.class).list())
                 .containsExactly(real.id());
+    }
+
+    /**
+     * B10 (code review of S5-U2, round 1): a synthetic load whose rows were committed after the reset deleted the rows
+     * (an upload between the reset's two statements) is left for the next reset, not a foreign-key failure that rolls
+     * the reset back. The interleaving is played by running the second statement alone.
+     */
+    @Test
+    void theSeedsLoadDeleteLeavesALoadThatGainedRowsInsteadOfFailing() throws ReflectiveOperationException {
+        NewBatch withRows = newBatch(HAEM_CHEM, BatchStatus.STAGED, true);
+        NewBatch withoutRows = newBatch(HAEM_CHEM, BatchStatus.STAGED, true);
+        StagedRow row = new StagedRow(2, null, null, "{}", RowClass.INVALID, "[]", List.of(), null, null);
+        inHead(HAEM_CHEM, () -> {
+            batches.insert(withRows);
+            batches.insert(withoutRows);
+            return rows.insert(HAEM_CHEM, withRows.id(), List.of(row));
+        });
+        Field deleteBatches = SyntheticLoadsJdbc.class.getDeclaredField("DELETE_BATCHES");
+        deleteBatches.setAccessible(true);
+
+        int deleted = jdbc.sql((String) deleteBatches.get(null)).update();
+
+        assertThat(deleted).isEqualTo(1);
+        assertThat(jdbc.sql("SELECT id FROM import_batch").query(UUID.class).list())
+                .containsExactly(withRows.id());
     }
 
     @Test
@@ -427,6 +480,47 @@ class ImportBatchJdbcIT extends DepartmentIsolationIT {
                 .as("an accepted load has an end")
                 .isInstanceOf(DataIntegrityViolationException.class)
                 .hasMessageContaining("import_batch_finished_when_settled_check");
+        assertThatThrownBy(() -> jdbc.sql("UPDATE import_batch SET operation_started_at = now() WHERE id = :id")
+                        .param("id", batch.id())
+                        .update())
+                .as("a staged load runs no operation, so it has no start")
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("import_batch_operation_started_check");
+        assertThatThrownBy(() -> jdbc.sql("UPDATE import_batch SET status = 'ACCEPTING' WHERE id = :id")
+                        .param("id", batch.id())
+                        .update())
+                .as("an accept that runs has its start")
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("import_batch_operation_started_check");
+        assertThatThrownBy(
+                        () -> jdbc.sql("UPDATE import_batch SET status = 'REFUSED', finished_at = now() WHERE id = :id")
+                                .param("id", batch.id())
+                                .update())
+                .as("a refused load records its code")
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("import_batch_refused_has_code_check");
+        NewBatch refusedWithoutCode = new NewBatch(
+                UuidV7.next(),
+                HAEM_CHEM,
+                nextBatchNo++,
+                "glucose",
+                1,
+                BatchStatus.REFUSED,
+                null,
+                SHA,
+                1,
+                0,
+                0,
+                0,
+                0,
+                null,
+                null,
+                userId(HAEM_CHEM_HEAD),
+                CREATED,
+                true);
+        assertThatThrownBy(() -> inHead(HAEM_CHEM, () -> batches.insert(refusedWithoutCode)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("a refused load records its code");
         assertThatThrownBy(() -> jdbc.sql("""
                                 INSERT INTO import_batch (id, department_id, batch_no, test_code, profile_version,
                                     status, file_sha256, file_bytes, new_rows, same_rows, different_rows, invalid_rows,
@@ -442,6 +536,29 @@ class ImportBatchJdbcIT extends DepartmentIsolationIT {
                 .as("is_synthetic has no default")
                 .isInstanceOf(DataIntegrityViolationException.class)
                 .hasMessageContaining("is_synthetic");
+
+        // D292: a row's number is its spreadsheet row; the header is row 1, so the first data row is 2 (code review
+        // round 2, suggestion 4).
+        String row = """
+                INSERT INTO import_row (batch_id, department_id, row_no, sample_id, accession_no, "values", class,
+                                        problems, different_fields)
+                VALUES (:batch, :department, :rowNo, NULL, NULL, '{}', 'INVALID', '[]', '{}')
+                """;
+        assertThatThrownBy(() -> jdbc.sql(row)
+                        .param("batch", batch.id())
+                        .param("department", HAEM_CHEM)
+                        .param("rowNo", 1)
+                        .update())
+                .as("row 1 is the header, never a staged row")
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("import_row_row_no_check");
+        assertThat(jdbc.sql(row)
+                        .param("batch", batch.id())
+                        .param("department", HAEM_CHEM)
+                        .param("rowNo", 2)
+                        .update())
+                .as("positive control: the first data row")
+                .isOne();
     }
 
     @Test
@@ -458,7 +575,7 @@ class ImportBatchJdbcIT extends DepartmentIsolationIT {
         assertThatThrownBy(() -> jdbc.sql(insert)
                         .param("batch", batch.id())
                         .param("department", HAEM_CHEM)
-                        .param("rowNo", 1)
+                        .param("rowNo", 2)
                         .param("sample", haem.sampleId())
                         .param("accessionNo", "XNAME-0001")
                         .update())
@@ -472,7 +589,7 @@ class ImportBatchJdbcIT extends DepartmentIsolationIT {
         assertThatThrownBy(() -> jdbc.sql(insert)
                         .param("batch", batch.id())
                         .param("department", HAEM_CHEM)
-                        .param("rowNo", 2)
+                        .param("rowNo", 3)
                         .param("sample", null)
                         .param("accessionNo", accessionNoOf(haem.sampleId()))
                         .update())
@@ -482,6 +599,11 @@ class ImportBatchJdbcIT extends DepartmentIsolationIT {
     }
 
     // ---- helpers ----
+
+    /** An accept or reverse runs: the states in which {@code operation_started_at} is set. */
+    private static boolean running(BatchStatus status) {
+        return status == BatchStatus.ACCEPTING || status == BatchStatus.REVERSING;
+    }
 
     private NewBatch newBatch(UUID department, BatchStatus status, boolean synthetic) {
         return new NewBatch(

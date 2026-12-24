@@ -16,6 +16,11 @@
 --    Admin and the Director get neither (D36). The ids start a block of their own (...0251) so that they cannot meet
 --    the ids other tracks give to their permissions.
 --
+-- A role's permissions change here, so the version of every user who holds LAB_HEAD or DATA_ENTRY is raised by one in
+-- the same migration (plan section 5a, errata, G7: a migration that changes role_permission raises the version of
+-- every holder of the role, so a grants cache checked against the account's version reloads). No other role changes,
+-- and nothing else about those users changes. On an empty database no user exists yet and nothing is raised.
+--
 -- Both tables are written only by the allow-listed native SQL of imports.internal, with department_id = :department
 -- and department_id = ANY(:allowed) in every statement (DataAccessArchitectureTest). The runtime account's rights come
 -- from stage 4's default privileges (unit M4-C1a, merged before this unit); this migration grants nothing itself.
@@ -79,6 +84,12 @@ CREATE TABLE import_batch (
     -- finished_at is set on entering a final state and on entering ACCEPTED, and kept while a reverse runs (plan (d)).
     CONSTRAINT import_batch_finished_when_settled_check
         CHECK ((status IN ('STAGED', 'ACCEPTING')) = (finished_at IS NULL)),
+    -- operation_started_at is set exactly while an accept or reverse runs: "null otherwise" (plan (d)). A success
+    -- clears it as a refusal or a recovery does (code review of S5-U2, round 1).
+    CONSTRAINT import_batch_operation_started_check
+        CHECK ((status IN ('ACCEPTING', 'REVERSING')) = (operation_started_at IS NOT NULL)),
+    -- A refused file records why (Erratum 2, E56).
+    CONSTRAINT import_batch_refused_has_code_check CHECK (status <> 'REFUSED' OR outcome_code IS NOT NULL),
     CONSTRAINT import_batch_reverse_reason_check
         CHECK (reverse_reason IS NULL OR reverse_reason ~ '^[A-Z][A-Z0-9_]{0,63}$'),
     CONSTRAINT import_batch_version_check CHECK (version >= 0)
@@ -162,7 +173,8 @@ CREATE TABLE import_row (
         FOREIGN KEY (batch_id, department_id) REFERENCES import_batch (id, department_id) ON DELETE RESTRICT,
     CONSTRAINT import_row_sample_fk
         FOREIGN KEY (sample_id) REFERENCES sample (id) ON DELETE RESTRICT,
-    CONSTRAINT import_row_row_no_check CHECK (row_no >= 1),
+    -- The row a spreadsheet shows for the record: the header is row 1, so a data row is 2 or more (D292).
+    CONSTRAINT import_row_row_no_check CHECK (row_no >= 2),
     CONSTRAINT import_row_accession_no_format_check CHECK (accession_no ~ '^NPHRL-[0-9]{6}-[0-9]{4}$'),
     -- Both are kept only for a well-formed accession number that named a sample of the department.
     CONSTRAINT import_row_sample_with_accession_no_check CHECK ((sample_id IS NULL) = (accession_no IS NULL)),
@@ -179,7 +191,9 @@ COMMENT ON TABLE import_row IS
     'imports.internal; deleted through its load (no flag of its own).';
 COMMENT ON COLUMN import_row.batch_id IS 'The load the row belongs to.';
 COMMENT ON COLUMN import_row.department_id IS 'The load''s department; the composite key keeps the two equal.';
-COMMENT ON COLUMN import_row.row_no IS 'The data row''s number in the file (1 = the first row after the header).';
+COMMENT ON COLUMN import_row.row_no IS
+    'The row a spreadsheet shows for this record (D292): the header is row 1, blank records count, and a quoted cell '
+    'with a line break stays one row; so a person can go straight to the row.';
 COMMENT ON COLUMN import_row.sample_id IS
     'The sample the row''s accession number named, in the load''s department; null otherwise.';
 COMMENT ON COLUMN import_row.accession_no IS
@@ -216,3 +230,13 @@ SELECT r.id, p.id
         ('LAB_HEAD', 'IMPORT_ACCEPT')) AS g (role_code, permission_code)
   JOIN role r ON r.code = g.role_code
   JOIN permission p ON p.code = g.permission_code;
+
+-- G7: every holder of a role whose permissions changed above, once each (several grants, one raise).
+UPDATE app_user u
+   SET version = u.version + 1
+ WHERE EXISTS (
+        SELECT 1
+          FROM user_department_role g
+          JOIN role r ON r.id = g.role_id
+         WHERE g.user_id = u.id
+           AND r.code IN ('LAB_HEAD', 'DATA_ENTRY'));
