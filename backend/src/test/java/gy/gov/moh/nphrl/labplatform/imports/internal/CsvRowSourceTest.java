@@ -684,6 +684,68 @@ class CsvRowSourceTest {
         assertThat(measured.largestRead()).isPositive().isLessThanOrEqualTo(CsvRowSource.READ_AHEAD);
     }
 
+    // ==== row numbers (D292, confirmed by D305) ====
+
+    /**
+     * D292: a row number is the row a spreadsheet shows, and a blank record counts. A reader that numbered data rows
+     * (data-row count + 1) would give the problem row 3.
+     */
+    @Test
+    void aBlankRecordCountsInTheRowNumbers() {
+        String text = header()
+                + "NPHRL-261123-0001,5.4,2026-11-23 11:30\r\n"
+                + "\r\n"
+                + "NPHRL-261123-0002,x,2026-11-23 11:45\r\n";
+
+        Read read = read(text.getBytes(StandardCharsets.UTF_8), profile("glucose"), Limits.DEFAULTS);
+
+        assertThat(read.result()).isEqualTo(Result.read(2));
+        assertThat(read.rows()).extracting(CsvRow::rowNo).containsExactly(2, 4);
+        assertThat(read.problems()).containsExactly("row 4 value: NOT_A_NUMBER");
+    }
+
+    /**
+     * D292: a quoted cell holding a line break is still one row. A reader that numbered physical lines would give the
+     * problem row 4.
+     */
+    @Test
+    void aQuotedLineBreakKeepsTheRecordOneRow() {
+        String text = header()
+                + "\"NPHRL-261123-0001\nA\",5.4,2026-11-23 11:30\r\n"
+                + "NPHRL-261123-0002,x,2026-11-23 11:45\r\n";
+
+        Read read = read(text.getBytes(StandardCharsets.UTF_8), profile("glucose"), Limits.DEFAULTS);
+
+        assertThat(read.result()).isEqualTo(Result.read(2));
+        assertThat(read.rows().getFirst().values()).containsEntry("accession_no", "NPHRL-261123-0001\nA");
+        assertThat(read.rows()).extracting(CsvRow::rowNo).containsExactly(2, 3);
+        assertThat(read.problems()).containsExactly("row 3 value: NOT_A_NUMBER");
+    }
+
+    /**
+     * D292 with both at once, so the spreadsheet row of the problem (5) differs from every other count: the record's
+     * index from 0 gives 4, the data-row count + 1 gives 4, the position in the list of rows handed out + 2 gives 4,
+     * the physical line number gives 6, and the index + 2 gives 6. The same file with LF, with CRLF and with a
+     * byte-order mark.
+     */
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"CRLF", "LF", "CRLF with a byte-order mark"})
+    void theSpreadsheetRowDiffersFromTheIndexTheDataRowsAndTheLines(String form) {
+        String end = form.startsWith("CRLF") ? "\r\n" : "\n";
+        String text = (form.endsWith("mark") ? "\uFEFF" : "")
+                + "accession_no,glucose.value,glucose.released_at" + end // row 1, line 1
+                + "\"NPHRL-261123-0001\nA\",5.4,2026-11-23 11:30" + end // row 2, lines 2 and 3
+                + end // row 3, line 4: a blank record
+                + "NPHRL-261123-0002,6.8,2026-11-23 11:45" + end // row 4, line 5
+                + "NPHRL-261123-0003,x,2026-11-23 12:00" + end; // row 5, line 6
+
+        Read read = read(text.getBytes(StandardCharsets.UTF_8), profile("glucose"), Limits.DEFAULTS);
+
+        assertThat(read.result()).isEqualTo(Result.read(3));
+        assertThat(read.rows()).extracting(CsvRow::rowNo).containsExactly(2, 4, 5);
+        assertThat(read.problems()).containsExactly("row 5 value: NOT_A_NUMBER");
+    }
+
     // ==== rows, cells, the deadline ====
 
     @Test
