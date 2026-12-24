@@ -145,6 +145,49 @@ class AppRoleBeforeFlywayIT {
     }
 
     /**
+     * A placeholder key that differs from {@code app_role} only in letter case would win over the checked value in
+     * Flyway (round 2, finding 2: which of the two wins depends on a hash order, {@code app_ROLE} would and
+     * {@code APP_ROLE} would happen not to), so each form is refused before any migration statement runs, with a
+     * plain role name set.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"app_ROLE", "APP_ROLE", "App_Role"})
+    void aPlaceholderKeyDifferingOnlyInCaseIsRefusedBeforeAnyMigrationStatementRuns(String variant) {
+        String database = newDatabase();
+        runner(database, GROUP)
+                .withPropertyValues("spring.flyway.placeholders[" + variant + "]=" + QUOTED)
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .rootCause()
+                            .hasMessage(DatabaseAccountsConfiguration.CASE_VARIANT_REFUSED);
+                });
+        assertNothingMigrated(database);
+    }
+
+    /** {@code ${flyway:defaultSchema}} is pasted into the migration as text too: a schema that is not plain is refused. */
+    @Test
+    void aDefaultSchemaThatIsNotAPlainNameIsRefusedBeforeAnyMigrationStatementRuns() {
+        String database = newDatabase();
+        runner(database, GROUP)
+                .withPropertyValues("spring.flyway.default-schema=" + QUOTED)
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .rootCause()
+                            .hasMessage(DatabaseAccountsConfiguration.SCHEMA_REFUSED);
+                });
+        assertNothingMigrated(database);
+        assertThat(superuser(database)
+                        .sql("SELECT count(*) FROM pg_namespace WHERE nspname = ?")
+                        .param(QUOTED)
+                        .query(Long.class)
+                        .single())
+                .as("no schema created")
+                .isZero();
+    }
+
+    /**
      * The second layer: the migration itself, given a name the Java check refuses ({@code public}, {@code none}, a
      * {@code pg_} name; Flyway built by hand, so the check is bypassed), refuses it, and nothing is granted to anyone.
      */

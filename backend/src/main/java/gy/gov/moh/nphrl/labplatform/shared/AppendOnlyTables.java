@@ -12,11 +12,14 @@ import java.util.regex.Pattern;
  *
  * <ul>
  *   <li><b>Class A, the audit tables</b> ({@link #CLASS_A}): held by the grants and the trigger
- *       {@code labplatform_refuse_change()}. No account the application uses in a deployment can change or delete their
- *       rows; {@code audit_event}'s rows are removed only through the purge function, never younger than its floors.
- *       The owner account, and any login that can become it, is stopped from accidents only (it can set the purge
- *       setting itself, or disable the trigger). The seed's reset never touches them.
- *   <li><b>Class B, the domain history tables</b> ({@link #CLASS_B}): held by grants. The runtime account holds exactly
+ *       {@code labplatform_refuse_change()}. With two accounts (required for a deployment from steps M4.4 and M4.4a,
+ *       not yet built), the serving login cannot change or delete their rows, and removes {@code audit_event}'s rows
+ *       only through the purge function, never younger than its floors. The owner (the migration account), any login
+ *       that can become it, and a superuser are stopped from accidents only (the owner can set the purge setting
+ *       itself or disable the trigger; a superuser can also switch triggers off for its session); with one account the
+ *       application is the owner, so there only accidents are stopped. The seed's reset never touches them.
+ *   <li><b>Class B, the domain history tables</b> ({@link #CLASS_B}): held by grants, so only with two accounts (with
+ *       one, the application owns them). The runtime account holds exactly
  *       {@code SELECT}, {@code INSERT} and {@code MAINTAIN}: the table's own migration revokes {@code UPDATE},
  *       {@code DELETE}, {@code TRUNCATE}, {@code REFERENCES} and {@code TRIGGER} from the runtime role. Its comment
  *       begins with {@link #MARKER}; every foreign key is {@code RESTRICT} or {@code NO ACTION} for delete and update; a

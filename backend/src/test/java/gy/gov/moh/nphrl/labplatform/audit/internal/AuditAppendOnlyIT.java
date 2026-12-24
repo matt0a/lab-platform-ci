@@ -33,8 +33,10 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * The audit log is append-only at the database (main-application plan M4.2; section 5d, part (d), as changed by
- * Erratum 1, items E6 to E8): no account the application uses in a deployment can change or delete a row, and the
- * owner is stopped from accidents only (a plain statement; it can open the trigger deliberately). On a container of its own with accounts the test creates
+ * Erratum 1, items E6 to E8): with two accounts the serving login cannot change or delete a row; the owner, a login
+ * that can become it and a superuser are stopped from accidents only (a plain statement; the owner can open the
+ * trigger deliberately); with one account the application is the owner (the one-account case below). On a container
+ * of its own with accounts the test creates
  * ({@link AppendOnlyAuditDatabase}): the owner {@code labplatform_owner}, not a superuser, which ran every migration;
  * the runtime login {@code labplatform_app}, a member of the group role {@code labplatform_runtime} that the
  * migration's grants name; and {@code labplatform_deleter}, which holds {@code DELETE} on {@code audit_event} without

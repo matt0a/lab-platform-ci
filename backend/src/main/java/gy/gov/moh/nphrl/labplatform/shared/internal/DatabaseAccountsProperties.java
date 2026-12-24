@@ -10,8 +10,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param appRole {@code labplatform.db.app-role}, empty by default: the name of the database group role (no login)
  *     that every runtime login inherits, to which the audit log's append-only migration grants the runtime rights.
  *     {@link DatabaseAccountsConfiguration} hands the checked value to Flyway as the placeholder {@code app_role}, and
- *     Flyway pastes it into the migration as text inside a string literal; the migration checks it again and then uses
- *     it only as a quoted identifier ({@code format('%I')}). Empty means one account: the migration's grants are
+ *     Flyway pastes it into the migration as text inside a string literal, so this check is the defence against
+ *     injection; the migration checks it again only for well-formed wrong names and then uses it only as a quoted
+ *     identifier ({@code format('%I')}). Empty means one account: the migration's grants are
  *     skipped. A value that is not a plain role name ({@value #ROLE_NAME}), or that PostgreSQL reads as something other
  *     than one ordinary role ({@code public}, which a {@code GRANT} takes as {@code PUBLIC}, every role; {@code none};
  *     a name starting {@code pg_}, reserved for PostgreSQL's predefined roles), is refused at binding with a fixed text
