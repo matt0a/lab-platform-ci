@@ -54,6 +54,32 @@ public class IdentifierFixtures {
         }
     }
 
+    /**
+     * The net reads a canonical constructor parameter's {@code @JsonProperty} too (code review, round 2, suggestion 1);
+     * what the context's mapper writes for it is pinned by {@code ReadAuditFactsIT}.
+     */
+    public record WrittenByItsConstructor(String ref) {
+        public WrittenByItsConstructor(@JsonProperty("accessionNo") String ref) {
+            this.ref = ref;
+        }
+
+        @Override
+        public String toString() {
+            return "WrittenByItsConstructor[]";
+        }
+    }
+
+    /**
+     * A {@code @JsonProperty} on a parameter of a NON-canonical constructor (no {@code @JsonCreator}): refused by rule 2
+     * as any other place (round 2 batch confirm, suggestion 1); only the canonical constructor's parameters are the
+     * components.
+     */
+    public record RenamedByAnotherConstructor(String ref, int count) {
+        public RenamedByAnotherConstructor(@JsonProperty("planted") String ref) {
+            this(ref, 0);
+        }
+    }
+
     /** A page whose {@code auditedItems()} returns a fresh empty list, not its own (code review, suggestion 3). */
     public record EmptyItemsPage(List<Identified> items) implements AuditedPage<Identified> {
         public EmptyItemsPage {

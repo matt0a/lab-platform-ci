@@ -14,7 +14,9 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.MvcResult;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.cfg.JsonNodeFeature;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -26,13 +28,22 @@ import tools.jackson.databind.node.StringNode;
  * before the step. The bodies were recorded on that commit ({@code -Dreadaudit.record=true}, files under
  * {@code src/test/resources/read-audit-answers/}) and are compared as text after one normalisation: every value that
  * differs by run (ids, accession numbers, patient codes, instants) is replaced by a placeholder; property names, their
- * order and every other value are compared as written.
+ * order and every other value are compared as written, decimals included (read as {@code BigDecimal} with their scale
+ * kept, so {@code 9.40} and {@code 9.4} differ; code review, round 2, suggestion 4).
+ *
+ * <p><b>Record mode</b> ({@code -Dreadaudit.record=true}) writes the files and then FAILS at the end of the test, so a
+ * recording can never pass as a comparison. Record only with the main code of the commit before the change that the
+ * answers must survive (M4.6's evidence, section 8.5, says how it was done).
  */
 class ReadAuditAnswersIT extends SamplesAndResultsApiSupport {
 
     private static final Path RECORDED = Path.of("src/test/resources/read-audit-answers");
     private static final boolean RECORD = Boolean.getBoolean("readaudit.record");
-    private static final JsonMapper PLAIN = JsonMapper.builder().build();
+    private static final JsonMapper PLAIN = JsonMapper.builder()
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .enable(JsonNodeFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .disable(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
+            .build();
 
     private static final Pattern UUID_VALUE =
             Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");

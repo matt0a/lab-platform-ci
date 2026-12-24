@@ -32,8 +32,13 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * The audit log is append-only at the database, for every account (main-application plan M4.2; section 5d, part (d),
- * as changed by Erratum 1, items E6 to E8). On a container of its own with accounts the test creates
+ * The audit log is append-only at the database (main-application plan M4.2; section 5d, part (d), as changed by
+ * Erratum 1, items E6 to E8): with two accounts, a serving login that holds no grant of the owner's role and owns
+ * neither the database nor the schema cannot change or delete a row (this class's runtime login is such a login); the
+ * owner, a login that can become it and a superuser are stopped from accidents only (a plain statement; the owner can
+ * open the trigger deliberately), and an owner of the database or the schema can drop the table; with one account the
+ * application is the owner (the one-account case below). On a container
+ * of its own with accounts the test creates
  * ({@link AppendOnlyAuditDatabase}): the owner {@code labplatform_owner}, not a superuser, which ran every migration;
  * the runtime login {@code labplatform_app}, a member of the group role {@code labplatform_runtime} that the
  * migration's grants name; and {@code labplatform_deleter}, which holds {@code DELETE} on {@code audit_event} without
@@ -370,6 +375,27 @@ class AuditAppendOnlyIT {
         }
     }
 
+    /**
+     * The purge record's {@code cutoff} is the same UTC text whatever the session's time zone (code review round 1,
+     * suggestion 7): one instant, purged once with the session in UTC and once in America/Guyana.
+     */
+    @Test
+    void thePurgeRecordsItsCutoffAsUtcTextWhateverTheSessionTimeZone() throws SQLException {
+        try (Connection runtime = database.as(RUNTIME)) {
+            List<String> cutoffs = new ArrayList<>();
+            for (String zone : List.of("UTC", "America/Guyana")) {
+                execute(runtime, "SET LOCAL TIME ZONE '" + zone + "'");
+                UUID record = UUID.randomUUID();
+                purge(runtime, "OTHER", "timestamptz '2010-01-02 03:04:05.678901+00'", record, UUID.randomUUID());
+                cutoffs.add(JSON.readTree(one(runtime, "SELECT diff::text FROM audit_event WHERE id = ?", record))
+                        .get("cutoff")
+                        .asString());
+            }
+            assertThat(cutoffs).containsExactly("2010-01-02T03:04:05.678901Z", "2010-01-02T03:04:05.678901Z");
+            runtime.rollback();
+        }
+    }
+
     @Test
     void theDeletionAndItsRecordRollBackTogether() throws SQLException {
         UUID oldRead;
@@ -496,5 +522,8 @@ class AuditAppendOnlyIT {
         assertThat(diff.get("rows").asLong()).isEqualTo(rows);
         assertThat(diff.get("source").asString()).isEqualTo("audit-purge");
         assertThat(diff.get("cutoff").isString()).isTrue();
+        assertThat(diff.get("cutoff").asString())
+                .as("the cutoff as UTC text")
+                .matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z");
     }
 }

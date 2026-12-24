@@ -8,6 +8,7 @@ import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
 import gy.gov.moh.nphrl.labplatform.identity.DepartmentFilter;
 import gy.gov.moh.nphrl.labplatform.identity.ExecutionScope;
 import gy.gov.moh.nphrl.labplatform.identity.Permission;
+import gy.gov.moh.nphrl.labplatform.identity.SecondPerson;
 import gy.gov.moh.nphrl.labplatform.qc.internal.QcLotRepository;
 import gy.gov.moh.nphrl.labplatform.qc.internal.QcMeasurementRepository;
 import gy.gov.moh.nphrl.labplatform.qc.internal.QcRunRepository;
@@ -37,6 +38,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.ErrorResponseException;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -180,6 +182,28 @@ public class ScopingTestConfiguration {
         }
 
         /**
+         * The checks of a result verification (main-application plan M3.5, plan (f)), in the order a real verification
+         * will make them, for the test-only verify endpoint: a result the caller may not read (no {@code RESULT_READ}
+         * in its department, also where the department is visible, as to a Viewer) is not found (empty: 404, never
+         * confirming it exists; privacy review of unit M3-U2, P2); without {@code RESULT_VERIFY} in the result's
+         * department, 403; for the user who entered it, 403 ({@link SecondPerson}). Writes nothing: the verification
+         * workflow itself belongs to each department's stage.
+         */
+        @Transactional
+        public Optional<ResultRow> verifyChecked(UUID resultId) {
+            AccessContext access = AccessContextHolder.require();
+            Optional<Result> visible = results.findById(resultId)
+                    .filter(result -> access.hasPermission(result.getDepartmentId(), Permission.RESULT_READ));
+            if (visible.isEmpty()) {
+                return Optional.empty();
+            }
+            Result result = visible.get();
+            access.requireDepartment(result.getDepartmentId(), Permission.RESULT_VERIFY);
+            SecondPerson.requireDifferentFrom(result.getEnteredBy());
+            return Optional.of(ResultRow.of(result));
+        }
+
+        /**
          * How the department filter is bound in a transaction of the current scope: empty when it is disabled
          * (all departments), otherwise the bound department ids.
          */
@@ -263,6 +287,16 @@ public class ScopingTestConfiguration {
         @PreAuthorize("hasAuthority('RESULT_READ')")
         public List<UUID> departmentResults(@PathVariable UUID departmentId) {
             return service.resultIdsOfDepartmentChecked(departmentId, false);
+        }
+
+        /**
+         * Main-application plan M3.5: the second-person rule over HTTP. {@code @PreAuthorize} is the coarse gate
+         * (RESULT_VERIFY in at least one department); the service checks the result's department and the enterer.
+         */
+        @PostMapping("/results/{id}/verify")
+        @PreAuthorize("hasAuthority('RESULT_VERIFY')")
+        public ResultRow verify(@PathVariable UUID id) {
+            return service.verifyChecked(id).orElseThrow(() -> new ErrorResponseException(HttpStatus.NOT_FOUND));
         }
 
         /** Needs a permission only Admin and Director have: a {@code @PreAuthorize} refusal for everyone else. */

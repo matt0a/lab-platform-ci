@@ -113,12 +113,21 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
  *       component is reached only inside an {@code Audited} (or on a {@code @ReadAuditExempt} handler of
  *       {@link #READ_AUDIT_EXEMPT_ALLOW_LIST}), in the shape its entry point vouches for. A component the naming net
  *       catches without {@code @PatientIdentifier} (a field of {@link #NAMING_NET_ALLOW_LIST}) may not be reached by a
- *       declared answer at all. A bare text body ({@code String} or another {@code CharSequence}) is refused unless on
+ *       declared answer at all. A bare text body ({@code String} or another {@code CharSequence}), or a root array or
+ *       JDK collection of text ({@code String[]}, {@code List<String>}, {@code Set<String>}), is refused unless on
  *       {@link #TEXT_ANSWERS_ALLOW_LIST}.
- *       <b>What it cannot see:</b> the content of a scalar. A text inside a record or a collection, or a
+ *       <b>What it cannot see:</b> the content of a scalar. A text inside a record or a collection below the root, or a
  *       {@code Map<String, String>}'s keys and values, is admitted as text: an identifier put there under another name
  *       (or serialised into the text by hand) is held by review only, as is a component holding an identifier under a
- *       name the net does not catch.
+ *       name the net does not catch. Nor the free text handed to a problem: a detail or title passed to
+ *       {@code Problems.notFound}, {@code conflict} or {@code invalid}, or a message in a {@code Problems.FieldError},
+ *       could carry an identifier into a 404, 409 or 400 with no audit record; rule 5 limits who builds a problem and
+ *       which properties it carries, not the words (privacy review, round 2, note 1: a rule on those arguments was not
+ *       built, see M4.6's evidence, section 9).
+ *       <b>Generic overrides.</b> "A declaration it overrides" is matched by name and erased parameter types: an override
+ *       of a generic declaration ({@code C.save(Foo)} over {@code B<T>.save(T)}) is not linked to it, so its own
+ *       narrowed return is not walked; the generic declaration is, and its type variable is refused.
+ *       {@code springSelectsNoHandlerRule2Misses} holds Spring's own selection against this set, generic-aware.
  *   <li><b>Output paths</b> (a), (b) and (c): who may write the response directly, who may implement or return an
  *       answer-writing type, who may wire one into a chain (rule 6), each closed by type over the whole hierarchy.
  *   <li><b>Rule 5.</b> Who may build a problem, and who may add properties to one, with pinned counts.
@@ -144,6 +153,9 @@ class ReadAuditArchitectureTest {
     private static final String APP = "gy.gov.moh.nphrl.labplatform.";
     private static final String READ_AUDIT = APP + "identity.ReadAudit";
     private static final String EXPORT_CONTROLLER = APP + "exports.internal.ExportController";
+    private static final String S = "java.lang.String";
+    private static final String EXPORT_RESULTS = EXPORT_CONTROLLER + "#exportResults(" + S + "," + S + "," + S + "," + S
+            + "," + S + "," + S + ",jakarta.servlet.http.HttpServletResponse)";
     private static final String SECURITY_CONFIGURATION = APP + "identity.internal.SecurityConfiguration";
     private static final String ACCESS_CONTEXT_FILTER = APP + "identity.internal.AccessContextFilter";
     private static final String ENTRY_POINT = APP + "identity.internal.ProblemDetailsAuthenticationEntryPoint";
@@ -202,8 +214,8 @@ class ReadAuditArchitectureTest {
      */
     static final Map<String, String> REVIEWED_ANSWER_TYPES = Map.ofEntries(
             Map.entry(
-                    APP
-                            + "shared.internal.ApiExceptionHandler#handleException(Exception,WebRequest) : java.lang.Object",
+                    APP + "shared.internal.ApiExceptionHandler#handleException(java.lang.Exception,"
+                            + "org.springframework.web.context.request.WebRequest) : java.lang.Object",
                     "the problems of the classes of PROBLEM_MAKERS (rule 5 holds who builds them and what they"
                             + " carry); declared ResponseEntity<Object> by Spring's ResponseEntityExceptionHandler"),
             Map.entry(
@@ -231,7 +243,7 @@ class ReadAuditArchitectureTest {
 
     /** Handlers that write their answer themselves (streamed), with the reason it carries no identifier. */
     static final Map<String, String> STREAMED_ANSWERS_ALLOW_LIST = Map.of(
-            EXPORT_CONTROLLER + "#exportResults(String,String,String,String,String,String,HttpServletResponse)",
+            EXPORT_RESULTS,
             "the export files (CSV, Excel, PDF summary): de-identified rows, no patient code or accession number,"
                     + " written through the HttpServletResponse parameter; every file is audited (EXPORT_CREATED)");
 
@@ -242,8 +254,10 @@ class ReadAuditArchitectureTest {
 
     /** Handlers answering an identified record without a read audit, with the reason their annotation gives (M4.6). */
     static final Map<String, String> READ_AUDIT_EXEMPT_ALLOW_LIST = Map.of(
-            APP + "accessioning.internal.SampleController#createSample(String,InputStream)", CREATE_EXEMPT,
-            APP + "results.internal.ResultController#createResult(String,InputStream)", CREATE_EXEMPT);
+            APP + "accessioning.internal.SampleController#createSample(java.lang.String,java.io.InputStream)",
+            CREATE_EXEMPT,
+            APP + "results.internal.ResultController#createResult(java.lang.String,java.io.InputStream)",
+            CREATE_EXEMPT);
 
     // ==== Output paths and rule 6 ====
 
@@ -287,7 +301,11 @@ class ReadAuditArchitectureTest {
             "org.springframework.security.web.authentication.AuthenticationFailureHandler",
             "org.springframework.security.web.authentication.AuthenticationSuccessHandler",
             "org.springframework.security.web.authentication.logout.LogoutSuccessHandler",
-            "org.springframework.security.web.firewall.RequestRejectedHandler");
+            "org.springframework.security.web.firewall.RequestRejectedHandler",
+            // Privacy review, round 2, note 8: a view renders the model into the body.
+            "org.springframework.web.servlet.View",
+            "org.springframework.web.servlet.ViewResolver",
+            "org.springframework.boot.webmvc.autoconfigure.error.ErrorViewResolver");
 
     /** Class annotations refused like the writer types ({@code @JsonMixin} is {@code @JacksonMixin} in Boot 4). */
     static final List<String> WRITER_ANNOTATIONS = List.of(
@@ -422,7 +440,10 @@ class ReadAuditArchitectureTest {
                             + " patient code"),
             Map.entry(
                     APP + "accessioning.SampleRegistered.patientId",
-                    "the event's internal key of the patient row (never the code); the audit row records ids only"),
+                    "the event's key of the patient row, never the code; but a pseudonymous key that links one"
+                            + " patient's samples across departments. It is written to the SAMPLE_REGISTERED audit"
+                            + " row's diff and served nowhere today (the audit page shows no diff). That no audit output"
+                            + " shows a diff or an entity-linking id is register item 118, for step M4.18"),
             Map.entry(
                     APP + "accessioning.SampleRegistered.patientCreated",
                     "the event's flag that the patient row was new (a boolean)"),
@@ -481,6 +502,9 @@ class ReadAuditArchitectureTest {
             Map.entry(
                     APP + "seed.internal.SeedJdbc.INSERT_PATIENT",
                     "the dev seed's constant: the SQL of the patient insert, holds no code"));
+
+    /** The data generator's package: the only one whose records {@link #TO_STRING_REVIEWED} may hold (round 2). */
+    static final String SEED_PACKAGE = APP + "seed.";
 
     private static final String SEED_RECORD = "the dev seed's working record of synthetic values (profiles dev, demo"
             + " and ci only), written with plain SQL; no class that uses it logs anything (the seed's seven classes"
@@ -650,8 +674,7 @@ class ReadAuditArchitectureTest {
                         ACCESS_CONTEXT_FILTER + " getWriter",
                         DENIED_HANDLER + " getWriter",
                         ENTRY_POINT + " getWriter",
-                        EXPORT_CONTROLLER
-                                + "#exportResults(String,String,String,String,String,String,HttpServletResponse) getOutputStream");
+                        EXPORT_RESULTS + " getOutputStream");
     }
 
     @Test
@@ -722,15 +745,38 @@ class ReadAuditArchitectureTest {
         return Stream.of(
                 Arguments.of(
                         HandlerFixtures.LocalExceptionHandlerUnwrapped.class,
-                        "#existing(IllegalStateException)" + identified),
+                        "#existing(java.lang.IllegalStateException)" + identified),
                 Arguments.of(HandlerFixtures.StaticHandlers.class, "#read()" + identified),
-                Arguments.of(HandlerFixtures.StaticHandlers.class, "#existing(IllegalStateException)" + identified),
+                Arguments.of(
+                        HandlerFixtures.StaticHandlers.class,
+                        "#existing(java.lang.IllegalStateException)" + identified),
                 Arguments.of(
                         HandlerFixtures.InheritsAnExceptionHandler.class,
-                        "#inheritedExisting(IllegalStateException)" + identified),
+                        "#inheritedExisting(java.lang.IllegalStateException)" + identified),
                 Arguments.of(HandlerFixtures.ExchangeMapped.class, "#read()" + identified),
                 Arguments.of(HandlerFixtures.TextAnswer.class, "#read() : answers bare text"),
                 Arguments.of(HandlerFixtures.TextEntityAnswer.class, "#read() : answers bare text"),
+                // Round 2: root collections and arrays of text (privacy note 3).
+                Arguments.of(HandlerFixtures.TextArrayAnswer.class, "#read() : answers bare text"),
+                Arguments.of(HandlerFixtures.TextListAnswer.class, "#read() : answers bare text"),
+                Arguments.of(HandlerFixtures.TextSetAnswer.class, "#read() : answers bare text"),
+                // Round 2: async answers stay refused (privacy note 7).
+                Arguments.of(HandlerFixtures.FutureOfAnAudited.class, "a generic type other than the JDK collections"),
+                Arguments.of(HandlerFixtures.DeferredIdentified.class, "a generic type other than the JDK collections"),
+                // Round 2: renamed components reach rule 2's own net (code review, suggestion 2; C1).
+                Arguments.of(
+                        HandlerFixtures.AnswersWrittenByItsAccessor.class,
+                        "WrittenByItsAccessor.ref : a component the naming net catches"),
+                Arguments.of(
+                        HandlerFixtures.AnswersWrittenAsPatientCode.class,
+                        "WrittenAsPatientCode.code : a component the naming net catches"),
+                Arguments.of(
+                        HandlerFixtures.AnswersWrittenByItsConstructor.class,
+                        "WrittenByItsConstructor.ref : a component the naming net catches"),
+                // Round 2 batch confirm, suggestion 1: only the canonical constructor's parameters are components.
+                Arguments.of(
+                        HandlerFixtures.AnswersRenamedByAnotherConstructor.class,
+                        "RenamedByAnotherConstructor carries @JsonProperty"),
                 Arguments.of(
                         HandlerFixtures.AnswersAnUnannotatedIdentifierField.class,
                         "PlantedRow.accessionNo : a component the naming net catches, without @PatientIdentifier"));
@@ -762,7 +808,7 @@ class ReadAuditArchitectureTest {
         Lists reviewedFirst = new Lists(
                 Map.of(),
                 Map.of(),
-                Map.of(owner + "#create(String)", "planted"),
+                Map.of(owner + "#create(java.lang.String)", "planted"),
                 Map.of(),
                 Map.of(),
                 Map.of(),
@@ -771,10 +817,31 @@ class ReadAuditArchitectureTest {
         List<String> findings = rule2For(HandlerFixtures.OverloadedExempt.class, reviewedFirst);
 
         assertThat(findings)
-                .contains(owner + "#create(String,String) : @ReadAuditExempt without the same reason on"
+                .contains(owner + "#create(java.lang.String,java.lang.String) : @ReadAuditExempt without the same"
+                        + " reason on"
                         + " READ_AUDIT_EXEMPT_ALLOW_LIST")
-                .anyMatch(finding -> finding.startsWith(owner + "#create(String,String) : answers the identified"))
-                .noneMatch(finding -> finding.startsWith(owner + "#create(String) :"));
+                .anyMatch(finding -> finding.startsWith(
+                        owner + "#create(java.lang.String,java.lang.String) : answers the identified"))
+                .noneMatch(finding -> finding.startsWith(owner + "#create(java.lang.String) :"));
+    }
+
+    /** Keys hold full parameter type names: an overload differing only by package is another key (round 2). */
+    @Test
+    void anOverloadDifferingOnlyByPackageIsNotCovered() {
+        String owner = HandlerFixtures.OverloadedByPackage.class.getName();
+        Lists reviewedFirst = new Lists(
+                Map.of(),
+                Map.of(),
+                Map.of(owner + "#create(java.util.Date)", "planted"),
+                Map.of(),
+                Map.of(),
+                Map.of(),
+                Map.of());
+
+        assertThat(rule2For(HandlerFixtures.OverloadedByPackage.class, reviewedFirst))
+                .contains(owner + "#create(java.sql.Date) : @ReadAuditExempt without the same reason on"
+                        + " READ_AUDIT_EXEMPT_ALLOW_LIST")
+                .noneMatch(finding -> finding.startsWith(owner + "#create(java.util.Date) :"));
     }
 
     /** Today's text answers, as the rule reads them: none in main code; the two planted ones in the fixture tree. */
@@ -786,7 +853,10 @@ class ReadAuditArchitectureTest {
         assertThat(textAnswers(FIXTURES))
                 .containsExactlyInAnyOrder(
                         HandlerFixtures.TextAnswer.class.getName() + "#read()",
-                        HandlerFixtures.TextEntityAnswer.class.getName() + "#read()");
+                        HandlerFixtures.TextEntityAnswer.class.getName() + "#read()",
+                        HandlerFixtures.TextArrayAnswer.class.getName() + "#read()",
+                        HandlerFixtures.TextListAnswer.class.getName() + "#read()",
+                        HandlerFixtures.TextSetAnswer.class.getName() + "#read()");
     }
 
     static Set<String> textAnswers(JavaClasses classes) {
@@ -872,7 +942,15 @@ class ReadAuditArchitectureTest {
                         "wires an answer writer into a chain (1 calls)"),
                 Arguments.of(
                         ReadAuditFixtures.LoggingFilterBeans.class,
-                        "returns a jakarta.servlet.Filter from requestLogging"));
+                        "returns a jakarta.servlet.Filter from requestLogging"),
+                // Round 2: views render the model into the body (privacy note 8).
+                Arguments.of(HandlerFixtures.PlantedView.class, implementsA + "org.springframework.web.servlet.View"),
+                Arguments.of(
+                        HandlerFixtures.PlantedViewResolver.class,
+                        implementsA + "org.springframework.web.servlet.ViewResolver"),
+                Arguments.of(
+                        HandlerFixtures.PlantedErrorViewResolver.class,
+                        implementsA + "org.springframework.boot.webmvc.autoconfigure.error.ErrorViewResolver"));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -1022,16 +1100,17 @@ class ReadAuditArchitectureTest {
     }
 
     /**
-     * A handler's key on the reviewed lists: the web class, the method's name and its erased parameter types by simple
-     * name, e.g. {@code ...SampleController#createSample(String,InputStream)} (privacy review finding 2, code review
-     * suggestion 8: an overload with the same name is another key, so an entry admits exactly one method).
+     * A handler's key on the reviewed lists: the web class, the method's name and its erased parameter types by full
+     * name, e.g. {@code ...SampleController#createSample(java.lang.String,java.io.InputStream)} (privacy review round 1,
+     * finding 2, and round 2, note 9; code review round 1, suggestion 8: an overload is another key, also when its
+     * parameters differ only by package, so an entry admits exactly one method).
      */
     static String site(JavaClass type, JavaMethod method) {
         return type.getName() + "#" + method.getName() + "("
                 + String.join(
                         ",",
                         method.getRawParameterTypes().stream()
-                                .map(JavaClass::getSimpleName)
+                                .map(JavaClass::getName)
                                 .toList())
                 + ")";
     }
@@ -1192,6 +1271,12 @@ class ReadAuditArchitectureTest {
                 return;
             }
             if (raw.isArray()) {
+                if (position != Position.NESTED
+                        && !inAudited
+                        && CharSequence.class.isAssignableFrom(raw.getComponentType())) {
+                    text = true;
+                    return;
+                }
                 walk(raw.getComponentType(), where + "[]", Position.NESTED);
                 return;
             }
@@ -1282,6 +1367,13 @@ class ReadAuditArchitectureTest {
                 return;
             }
             if (COLLECTIONS.contains(raw)) {
+                if (position != Position.NESTED
+                        && !inAudited
+                        && arguments[0] instanceof Class<?> element
+                        && CharSequence.class.isAssignableFrom(element)) {
+                    text = true;
+                    return;
+                }
                 walk(arguments[0], where + "[]", Position.NESTED);
                 return;
             }
@@ -1445,9 +1537,12 @@ class ReadAuditArchitectureTest {
             }
             for (Constructor<?> constructor : member.getDeclaredConstructors()) {
                 check(findings, where, member, constructor, Kind.OTHER, componentNames);
+                // Only the canonical constructor's parameters are the components (round 2 batch confirm, suggestion
+                // 1): a @JsonProperty on another constructor's parameter is refused like any other place.
+                Kind parameterKind = member == type && canonical(member, constructor) ? Kind.COMPONENT : Kind.OTHER;
                 for (Annotation[] parameter : constructor.getParameterAnnotations()) {
                     for (Annotation annotation : parameter) {
-                        checkOne(findings, where, member, annotation, member == type ? Kind.COMPONENT : Kind.OTHER);
+                        checkOne(findings, where, member, annotation, parameterKind);
                     }
                 }
             }
@@ -1460,6 +1555,17 @@ class ReadAuditArchitectureTest {
             }
         }
         return findings;
+    }
+
+    /** Whether {@code constructor} is the canonical constructor of the record {@code type} (never of a non-record). */
+    private static boolean canonical(Class<?> type, Constructor<?> constructor) {
+        if (!type.isRecord()) {
+            return false;
+        }
+        Class<?>[] components = Arrays.stream(type.getRecordComponents())
+                .map(RecordComponent::getType)
+                .toArray(Class<?>[]::new);
+        return Arrays.equals(constructor.getParameterTypes(), components);
     }
 
     private enum Kind {
@@ -1795,6 +1901,7 @@ class ReadAuditArchitectureTest {
                 Arguments.of(IdentifierFixtures.CopyingPage.class, "auditedItems() does not return its own list"),
                 Arguments.of(IdentifierFixtures.EmptyItemsPage.class, "auditedItems() does not return its own list"),
                 Arguments.of(IdentifierFixtures.WrittenByItsAccessor.class, "matches the naming net"),
+                Arguments.of(IdentifierFixtures.WrittenByItsConstructor.class, "matches the naming net"),
                 // A record with an allow-listed kind of field is held to a safe toString() too (privacy note 5).
                 Arguments.of(IdentifierFixtures.PlantedRow.class, "toString() prints its identifier accessionNo"));
     }
@@ -1828,14 +1935,19 @@ class ReadAuditArchitectureTest {
     static boolean netCatches(JavaField field) {
         List<String> names = new ArrayList<>(List.of(field.getName()));
         field.tryGetAnnotationOfType(JsonProperty.class).ifPresent(property -> names.add(property.value()));
-        if (field.getOwner().isRecord()) {
-            // A record component's explicit accessor may carry the written name (code review, suggestion 8).
-            field.getOwner()
-                    .tryGetMethod(field.getName())
-                    .flatMap(accessor -> accessor.tryGetAnnotationOfType(JsonProperty.class))
-                    .ifPresent(property -> names.add(property.value()));
+        if (caught(names)) {
+            return true;
         }
-        return caught(names);
+        if (field.getOwner().isRecord() && !field.getModifiers().contains(JavaModifier.STATIC)) {
+            // A record component's explicit accessor or canonical constructor parameter may carry the written name
+            // (code review round 1, suggestion 8; round 2, suggestion 1): read by reflection, as rule 2 reads it.
+            for (RecordComponent component : field.getOwner().reflect().getRecordComponents()) {
+                if (component.getName().equals(field.getName())) {
+                    return netCatches(component);
+                }
+            }
+        }
+        return false;
     }
 
     /** {@link #netCatches(JavaField)} for a record component read by reflection (rule 2's walk, the markers). */
@@ -1856,7 +1968,32 @@ class ReadAuditArchitectureTest {
         } catch (NoSuchFieldException impossible) {
             throw new AssertionError("a record component without its field: " + component, impossible);
         }
+        RecordComponent[] components = component.getDeclaringRecord().getRecordComponents();
+        Class<?>[] types =
+                Arrays.stream(components).map(RecordComponent::getType).toArray(Class<?>[]::new);
+        try {
+            java.lang.reflect.Parameter parameter = component
+                    .getDeclaringRecord()
+                    .getDeclaredConstructor(types)
+                    .getParameters()[indexByName(components, component.getName())];
+            JsonProperty onParameter = parameter.getAnnotation(JsonProperty.class);
+            if (onParameter != null) {
+                names.add(onParameter.value());
+            }
+        } catch (NoSuchMethodException impossible) {
+            throw new AssertionError("a record without its canonical constructor: " + component, impossible);
+        }
         return caught(names);
+    }
+
+    /** The position of the component named {@code name} (record components compare by identity, not by name). */
+    private static int indexByName(RecordComponent[] components, String name) {
+        for (int i = 0; i < components.length; i++) {
+            if (components[i].getName().equals(name)) {
+                return i;
+            }
+        }
+        throw new AssertionError("no record component named " + name);
     }
 
     private static boolean caught(List<String> names) {
@@ -1901,6 +2038,10 @@ class ReadAuditArchitectureTest {
             findings.addAll(identifiedRecordFindings(classes.get(record), toStringReviewed));
         }
         for (String record : new TreeSet<>(toStringReviewed.keySet())) {
+            if (!record.startsWith(SEED_PACKAGE)) {
+                findings.add(record + " : on TO_STRING_REVIEWED but not a record of the dev seed's package (the list's"
+                        + " reason holds for synthetic data of the dev, demo and ci profiles only)");
+            }
             if (classes.contain(record) && !netRecords.contains(record)) {
                 findings.add(record + " : on TO_STRING_REVIEWED but has no net-caught component (stale)");
             }
@@ -2402,6 +2543,99 @@ class ReadAuditArchitectureTest {
 
     private static String simpleName(String name) {
         return name.substring(name.lastIndexOf('.') + 1);
+    }
+
+    // =================================================================================================================
+    // Round 2 of the unit's reviews
+    // =================================================================================================================
+
+    /** {@code TO_STRING_REVIEWED} admits only the dev seed's records (privacy review, round 2, note 2). */
+    @Test
+    void theToStringListAdmitsOnlyTheSeedsRecords() {
+        String production = APP + "accessioning.SampleLookup$SampleRef";
+
+        assertThat(rule1Findings(PRODUCTION, NAMING_NET_ALLOW_LIST, Map.of(production, "planted")))
+                .anyMatch(finding -> finding.startsWith(
+                        production + " : on TO_STRING_REVIEWED but not a record of the" + " dev seed's package"));
+        assertThat(TO_STRING_REVIEWED.keySet())
+                .allSatisfy(record -> assertThat(record).startsWith(SEED_PACKAGE));
+    }
+
+    /**
+     * Spring's own selection of handler methods (code review, round 2, suggestion 3), per web class and context-free:
+     * {@code MethodIntrospector.selectMethods} with {@code AnnotatedElementUtils.hasAnnotation} for
+     * {@code @RequestMapping}, {@code @ExceptionHandler} and {@code @HttpExchange} gives only methods that rule 2 walks
+     * ({@link #handlers}) or that override, generic-aware, a method it walks. Main code and the fixture tree.
+     */
+    @Test
+    void springSelectsNoHandlerRule2Misses() {
+        assertThat(springOnlyHandlers(PRODUCTION)).as("main code").isEmpty();
+        // Round 2 batch confirm, suggestion 2: the main-code half cannot pass on an empty selection.
+        assertThat(PRODUCTION.stream()
+                        .filter(ReadAuditArchitectureTest::webClass)
+                        .mapToInt(type -> springSelected(type).size())
+                        .sum())
+                .as("methods Spring selects across the main code's web classes")
+                .isGreaterThan(40);
+        assertThat(springOnlyHandlers(FIXTURES)).as("the fixture tree").isEmpty();
+        assertThat(springSelected(FIXTURES.get(HandlerFixtures.GenericOverride.class)))
+                .as(
+                        "the control: Spring selects the generic override, which handlers() links only through its supertype")
+                .anyMatch(method -> method.getDeclaringClass() == HandlerFixtures.GenericOverride.class);
+    }
+
+    static List<String> springOnlyHandlers(JavaClasses classes) {
+        List<String> missed = new ArrayList<>();
+        for (JavaClass type : classes) {
+            if (!webClass(type)) {
+                continue;
+            }
+            List<Method> walked =
+                    handlers(type).stream().map(JavaMethod::reflect).toList();
+            for (Method selected : springSelected(type)) {
+                boolean covered = walked.contains(selected)
+                        || walked.stream().anyMatch(handler -> overrides(selected, handler, type.reflect()));
+                if (!covered) {
+                    missed.add(
+                            type.getName() + "#" + selected.getName() + Arrays.toString(selected.getParameterTypes()));
+                }
+            }
+        }
+        return missed;
+    }
+
+    static Set<Method> springSelected(JavaClass type) {
+        return org.springframework.core.MethodIntrospector.selectMethods(
+                        type.reflect(), (org.springframework.core.MethodIntrospector.MetadataLookup<Boolean>)
+                                method -> HANDLER_ANNOTATION_TYPES.stream()
+                                                .anyMatch(annotation ->
+                                                        org.springframework.core.annotation.AnnotatedElementUtils
+                                                                .hasAnnotation(method, annotation))
+                                        ? Boolean.TRUE
+                                        : null)
+                .keySet();
+    }
+
+    private static final List<Class<? extends Annotation>> HANDLER_ANNOTATION_TYPES = List.of(
+            org.springframework.web.bind.annotation.RequestMapping.class,
+            ExceptionHandler.class,
+            org.springframework.web.service.annotation.HttpExchange.class);
+
+    /** Whether {@code method} overrides {@code handler} in {@code in}: same name, parameters equal once resolved. */
+    private static boolean overrides(Method method, Method handler, Class<?> in) {
+        if (!method.getName().equals(handler.getName())
+                || method.getParameterCount() != handler.getParameterCount()
+                || !handler.getDeclaringClass().isAssignableFrom(method.getDeclaringClass())) {
+            return false;
+        }
+        for (int i = 0; i < method.getParameterCount(); i++) {
+            Class<?> resolved = org.springframework.core.ResolvableType.forMethodParameter(handler, i, in)
+                    .resolve();
+            if (resolved != method.getParameterTypes()[i]) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // =================================================================================================================

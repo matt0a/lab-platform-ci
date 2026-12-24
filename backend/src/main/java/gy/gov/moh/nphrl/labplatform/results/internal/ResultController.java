@@ -245,11 +245,12 @@ class ResultController {
     @ApiResponse(responseCode = "200", description = "The result")
     @ApiResponse(
             responseCode = "403",
-            description = "No permission to read results in the result's department",
+            description = "No permission to read results in any department",
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
     @ApiResponse(
             responseCode = "404",
-            description = "No such result in your departments (the same answer whether or not it exists elsewhere)",
+            description = "No such result in a department where you may read results (the same answer whether or not"
+                    + " it exists elsewhere)",
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
     Audited<ResultResponse> getResult(
             @Parameter(description = "Result id", schema = @Schema(type = "string", format = "uuid")) @PathVariable

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import gy.gov.moh.nphrl.labplatform.shared.KeysetCursor;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -463,25 +464,35 @@ class SamplesAndResultsIsolationIT extends SamplesAndResultsApiSupport {
 
     /**
      * A synthetic user who reads results in Serology but holds only QC_READ in Haem/Chem: the coarse gate passes
-     * (RESULT_READ in some department) and Haem/Chem is visible, so only {@code requireDepartment} refuses.
+     * (RESULT_READ in some department) and Haem/Chem is visible. Its list, a department-level read, is refused by
+     * {@code requireDepartment} (403: the department is on the user's own {@code /me}, so the 403 tells nothing new).
+     * Its records, read by id or by accession number, are not found: the same 404 and body as an unknown id or number,
+     * so nothing tells whether such a record exists (privacy review of unit M3-U2, P1, which changed these three reads
+     * from 403 to 404; the refusal stays, only what it reveals is less).
      */
     @Test
-    void aVisibleDepartmentWithoutResultReadIsForbiddenOnEveryRead() throws Exception {
+    void aVisibleDepartmentWithoutResultReadIsForbiddenForItsListAndUnknownForItsRecords() throws Exception {
         DepartmentRows haemChem = departmentRows(HAEM_CHEM);
         String haemAccession = newAccession(HAEM_CHEM_ENTRY, "haem-chem");
         String token = mixedReaderToken();
 
-        List<MvcResult> reads = new ArrayList<>();
-        for (String path : List.of(
-                RESULTS + "?department=haem-chem",
-                RESULTS + "/" + haemChem.resultId(),
-                SAMPLES + "/" + haemChem.sampleId())) {
-            reads.add(getWithToken(token, path));
-        }
-        reads.add(lookupWithToken(token, haemAccession));
-        for (MvcResult result : reads) {
-            assertForbidden(result);
+        MvcResult list = getWithToken(token, RESULTS + "?department=haem-chem");
+        assertForbidden(list);
+        assertThat(list.getResponse().getContentAsString()).doesNotContain(haemAccession);
+
+        Map<MvcResult, MvcResult> recordAndUnknown = new LinkedHashMap<>();
+        recordAndUnknown.put(
+                getWithToken(token, RESULTS + "/" + haemChem.resultId()),
+                getWithToken(token, RESULTS + "/" + UUID.randomUUID()));
+        recordAndUnknown.put(
+                getWithToken(token, SAMPLES + "/" + haemChem.sampleId()),
+                getWithToken(token, SAMPLES + "/" + UUID.randomUUID()));
+        recordAndUnknown.put(lookupWithToken(token, haemAccession), lookupWithToken(token, "NPHRL-991231-9998"));
+        for (Map.Entry<MvcResult, MvcResult> pair : recordAndUnknown.entrySet()) {
+            MvcResult result = pair.getKey();
+            assertNotFound(result);
             assertThat(result.getResponse().getContentAsString())
+                    .isEqualTo(pair.getValue().getResponse().getContentAsString())
                     .doesNotContain(haemAccession)
                     .doesNotContain("haem-chem");
         }

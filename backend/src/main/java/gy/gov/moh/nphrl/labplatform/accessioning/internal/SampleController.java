@@ -18,12 +18,11 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import java.io.InputStream;
-import org.springframework.http.HttpStatus;
+import java.util.Optional;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.web.ErrorResponseException;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -155,12 +154,12 @@ class SampleController {
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.VALIDATION_PROBLEM)))
     @ApiResponse(
             responseCode = "403",
-            description = "No permission to read results in the sample's department",
+            description = "No permission to read results in any department",
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
     @ApiResponse(
             responseCode = "404",
-            description = "No such sample in your departments (the same answer whether or not another department"
-                    + " has it)",
+            description = "No such sample in a department where you may read results (the same answer whether or not"
+                    + " another department has it)",
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
     @io.swagger.v3.oas.annotations.parameters.RequestBody(
             required = true,
@@ -177,21 +176,15 @@ class SampleController {
         // 2. A malformed body is a 400 and no row.
         LookupSampleRequest request =
                 reader.read(body, LookupSampleRequest.class).value();
-        // 3. The service's two refusals are recorded and rethrown as the same object; anything else passes, no row.
-        SampleResponse sample;
-        try {
-            sample = service.findByAccessionNo(request.accessionNo());
-        } catch (AccessDeniedException refused) {
+        // 3. Every refusal of the service is the same empty result (register item 104): one found:false row and the
+        // same 404 for an unknown number and a refused one, whatever the reason; no exception type is read here.
+        Optional<SampleResponse> sample = service.lookupByAccessionNo(request.accessionNo());
+        if (sample.isEmpty()) {
             readAudit.denied(ReadKind.SAMPLE_LOOKED_UP);
-            throw refused;
-        } catch (ErrorResponseException failed) {
-            if (failed.getStatusCode().value() == HttpStatus.NOT_FOUND.value()) {
-                readAudit.denied(ReadKind.SAMPLE_LOOKED_UP);
-            }
-            throw failed;
+            throw SampleService.sampleNotFound();
         }
         // 4. Found: recorded with the sample's own id and department, then answered.
-        return readAudit.detail(ReadKind.SAMPLE_LOOKED_UP, sample);
+        return readAudit.detail(ReadKind.SAMPLE_LOOKED_UP, sample.get());
     }
 
     @GetMapping("/{id}")
@@ -204,11 +197,12 @@ class SampleController {
     @ApiResponse(responseCode = "200", description = "The sample")
     @ApiResponse(
             responseCode = "403",
-            description = "No permission to read results in the sample's department",
+            description = "No permission to read results in any department",
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
     @ApiResponse(
             responseCode = "404",
-            description = "No such sample in your departments (the same answer whether or not it exists elsewhere)",
+            description = "No such sample in a department where you may read results (the same answer whether or not"
+                    + " it exists elsewhere)",
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
     Audited<SampleResponse> getSample(
             @Parameter(description = "Sample id", schema = @Schema(type = "string", format = "uuid")) @PathVariable

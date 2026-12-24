@@ -6,7 +6,10 @@ const ROLE_NAMES: Readonly<Record<string, string>> = {
   ADMIN: 'Administrator',
   DIRECTOR: 'Director',
   LAB_HEAD: 'Lab head',
+  // Main-application plan M3.4 (D224): the two new roles.
+  SENIOR_SCIENTIST: 'Senior scientist',
   DATA_ENTRY: 'Data entry',
+  VIEWER: 'Viewer',
 }
 
 export function roleName(me: Pick<Me, 'role' | 'displayName'>): string {
@@ -141,7 +144,8 @@ function matches(pathname: string, href: string): boolean {
  * The left navigation: only the user's departments, in the order `/me` gives
  * them, after an Overview group: the Director hub first for Director and
  * Admin (S2.10b), then the departments index for anyone with several. Each
- * department lists Dashboard (with DASHBOARD_READ there), Results, Quality
+ * department lists Dashboard (with DASHBOARD_READ there), Results (with
+ * RESULT_READ there: not for a Viewer, main-application plan M3.4), Quality
  * control (with QC_READ there, S2.9a), then Register sample and Enter result
  * for users who may do those there. Enter result is left out for departments in
  * `withoutTests`: those known to have no tests set up yet (Microbiology until
@@ -173,7 +177,10 @@ export function navigationFor(
     if (canInDepartment(me, department.code, 'DASHBOARD_READ')) {
       items.push({ label: 'Dashboard', href: dashboardPath(department.code) })
     }
-    items.push({ label: 'Results', href: resultsPath(department.code) })
+    // Results only with RESULT_READ there: a Viewer (M3.4) reads dashboards only (code review of unit M3-U2).
+    if (canInDepartment(me, department.code, 'RESULT_READ')) {
+      items.push({ label: 'Results', href: resultsPath(department.code) })
+    }
     if (canInDepartment(me, department.code, 'QC_READ') && !withoutQc.has(department.code)) {
       items.push({ label: 'Quality control', href: qcPath(department.code) })
     }

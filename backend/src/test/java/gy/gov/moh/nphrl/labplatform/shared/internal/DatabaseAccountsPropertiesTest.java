@@ -4,14 +4,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
+import java.lang.reflect.Constructor;
 import java.util.Map;
+import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.configuration.FluentConfiguration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
+import org.springframework.boot.diagnostics.FailureAnalysis;
+import org.springframework.boot.diagnostics.FailureAnalyzer;
 import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.boot.flyway.autoconfigure.FlywayConfigurationCustomizer;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.PropertySource;
@@ -22,8 +28,10 @@ import org.springframework.core.io.ClassPathResource;
 /**
  * {@code labplatform.db.app-role} (main-application plan M4.2): the runtime group role that the audit log's append-only
  * migration grants to. Empty by default (one account); a value that is not a plain role name is refused at binding
- * with a fixed text; and {@code application.yaml} hands the setting to Flyway as the placeholder {@code app_role},
- * under exactly that key, empty when the setting is not set (Flyway refuses a placeholder with no value).
+ * with a fixed text, as are {@code public}, {@code none} and {@code pg_} names; the checked value reaches Flyway as
+ * the placeholder {@code app_role} only through {@link DatabaseAccountsConfiguration}'s customizer, and
+ * {@code application.yaml} gives the placeholder only a literal empty value (Flyway refuses a placeholder with no
+ * value), never the raw setting.
  */
 class DatabaseAccountsPropertiesTest {
 
@@ -39,7 +47,7 @@ class DatabaseAccountsPropertiesTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"labplatform_runtime", "_r", "a", "r2_d2"})
+    @ValueSource(strings = {"labplatform_runtime", "_r", "a", "r2_d2", "publics", "nones", "pg", "xpg_r", "_pg_r"})
     void aPlainRoleNameIsAccepted(String value) {
         assertThat(new DatabaseAccountsProperties(value).appRole()).isEqualTo(value);
     }
@@ -54,7 +62,22 @@ class DatabaseAccountsPropertiesTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {" ", "Runtime", "1role", "run-time", "run time", "role\"; DROP", "r'x", "rôle"})
+    @ValueSource(
+            strings = {
+                " ",
+                "Runtime",
+                "1role",
+                "run-time",
+                "run time",
+                "role\"; DROP",
+                "r'x",
+                "rôle",
+                "public",
+                "none",
+                "pg_",
+                "pg_monitor",
+                "pg_labplatform"
+            })
     void anythingElseIsRefusedWithTheFixedText(String value) {
         // Exactly the constant, so the value is never repeated (the constant contains spaces, so a check that it
         // does not contain the value would wrongly fail for the blank value).
@@ -79,14 +102,63 @@ class DatabaseAccountsPropertiesTest {
                         .isEqualTo("labplatform_runtime"));
     }
 
+    /**
+     * Spring Boot's own report of the refused setting (its bind-failure analyser, printed as "APPLICATION FAILED TO
+     * START") gives the fixed text as the reason and no value: the refusal comes from the record's constructor, after
+     * every setting is bound, so the report names only the prefix {@code labplatform.db} and has no "Value" line
+     * (observed on Spring Boot 4.1.4; the review expected one). {@code ENVIRONMENT.md} says so.
+     */
     @Test
-    void theBaseConfigurationGivesFlywayThePlaceholderUnderItsOwnKey() throws IOException {
+    void springBootsFailureReportGivesTheFixedReasonAndNotTheValue() {
+        context.withPropertyValues("labplatform.db.app-role=Not-A-Role").run(started -> {
+            String report = bindFailureReport(started.getStartupFailure());
+            assertThat(report)
+                    .contains("Failed to bind properties under 'labplatform.db'")
+                    .contains("Reason: java.lang.IllegalArgumentException: "
+                            + DatabaseAccountsProperties.INVALID_APP_ROLE)
+                    .doesNotContain("Not-A-Role")
+                    .doesNotContain("Value:");
+        });
+    }
+
+    @Test
+    void theCustomizerGivesFlywayTheCheckedValueOverAnyOtherAndKeepsTheOtherPlaceholders() {
+        context.withPropertyValues("labplatform.db.app-role=labplatform_runtime")
+                .run(started -> {
+                    FluentConfiguration configuration =
+                            Flyway.configure().placeholders(Map.of("app_role", "x'y", "other", "kept"));
+                    started.getBean(FlywayConfigurationCustomizer.class).customize(configuration);
+                    assertThat(configuration.getPlaceholders())
+                            .containsExactlyInAnyOrderEntriesOf(
+                                    Map.of("app_role", "labplatform_runtime", "other", "kept"));
+                });
+        context.run(started -> {
+            FluentConfiguration configuration = Flyway.configure();
+            started.getBean(FlywayConfigurationCustomizer.class).customize(configuration);
+            assertThat(configuration.getPlaceholders()).containsEntry("app_role", "");
+        });
+    }
+
+    @Test
+    void theBaseConfigurationGivesFlywayOnlyALiteralEmptyValueNeverTheRawSetting() throws IOException {
         assertThat(flywayPlaceholders(Map.of())).containsExactly(Map.entry("app_role", ""));
-        assertThat(flywayPlaceholders(Map.of("labplatform.db.app-role", "labplatform_runtime")))
-                .containsExactly(Map.entry("app_role", "labplatform_runtime"));
-        assertThat(flywayPlaceholders(Map.of("LABPLATFORM_DB_APPROLE", "labplatform_runtime")))
+        assertThat(flywayPlaceholders(Map.of("labplatform.db.app-role", "x'y")))
+                .containsExactly(Map.entry("app_role", ""));
+        assertThat(flywayPlaceholders(Map.of("LABPLATFORM_DB_APPROLE", "x'y")))
                 .as("the environment variable's form")
-                .containsExactly(Map.entry("app_role", "labplatform_runtime"));
+                .containsExactly(Map.entry("app_role", ""));
+    }
+
+    /** The description Spring Boot's bind-failure analyser (package-private in Spring Boot 4.1.4) gives a failure. */
+    private static String bindFailureReport(Throwable failure) throws ReflectiveOperationException {
+        Constructor<?> constructor = Class.forName("org.springframework.boot.diagnostics.analyzer.BindFailureAnalyzer")
+                .getDeclaredConstructor();
+        constructor.setAccessible(true);
+        FailureAnalysis analysis = ((FailureAnalyzer) constructor.newInstance()).analyze(failure);
+        assertThat(analysis)
+                .as("the bind-failure analyser recognises the failure")
+                .isNotNull();
+        return analysis.getDescription();
     }
 
     /** {@code spring.flyway.placeholders} as Spring Boot binds it from the packaged {@code application.yaml}. */

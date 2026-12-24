@@ -266,10 +266,76 @@ class ReadAuditApiIT extends SamplesAndResultsApiSupport {
 
         MvcResult result = lookupAs(reader, haem.get("accessionNo").asString());
 
-        assertThat(result.getResponse().getStatus()).isEqualTo(403);
+        // Since the merge with unit M3-U2 (register item 104, d): a 404 like an unknown number; the row unchanged.
+        assertThat(result.getResponse().getStatus()).isEqualTo(404);
         assertThat(result.getResponse().getContentAsString())
                 .doesNotContain(haem.get("accessionNo").asString());
         assertThat(rows(reader)).singleElement().isEqualTo(refusedLookup());
+    }
+
+    /**
+     * Register item 104 (b), as merged with unit M3-U2: the service's refusals (an unknown number, a number of an
+     * impossible date, a department the caller cannot see, one it sees but may not read results in) are ONE answer: the
+     * same status, the same headers (the content type included) and a byte-identical body, each with one identical
+     * {@code found:false} row; and with the audit insert failing, the same 503, headers and body. So neither the answer
+     * nor the log nor a failing audit tells an existing record from an unknown one.
+     */
+    @Test
+    void theLookupsRefusalsAreOneAnswerOneRowAndOne503() throws Exception {
+        String reader = testUser(
+                "readaudit.mixed", Map.of(SEROLOGY, List.of("DATA_ENTRY"), HAEM_CHEM, List.of(QC_READER_ROLE)));
+        String token = tokenFor(reader);
+        JsonNode haem = registerSample(HAEM_CHEM_ENTRY, sampleBody("haem-chem"));
+        remember(haem);
+        String micro = microAccession("micro.entry");
+        identifiers.add(micro);
+        String unknown = "NPHRL-970105-" + String.format(Locale.ROOT, "%04d", nextSequence());
+        identifiers.add(unknown);
+        Map<String, String> refusals = new java.util.LinkedHashMap<>();
+        refusals.put("unknown", unknown);
+        refusals.put("impossible date", "NPHRL-261399-0001");
+        refusals.put("not visible", micro);
+        refusals.put("not readable", haem.get("accessionNo").asString());
+
+        Map<String, Answer> answers = new java.util.LinkedHashMap<>();
+        for (Map.Entry<String, String> refusal : refusals.entrySet()) {
+            answers.put(refusal.getKey(), answer(lookupWithToken(token, refusal.getValue())));
+        }
+        Map<String, Answer> failing = new java.util.LinkedHashMap<>();
+        try (AuditInsertFailure refused = AuditInsertFailure.install(jdbc)) {
+            for (Map.Entry<String, String> refusal : refusals.entrySet()) {
+                failing.put(refusal.getKey(), answer(lookupWithToken(token, refusal.getValue())));
+            }
+        }
+
+        Answer first = answers.get("unknown");
+        assertThat(first.status()).isEqualTo(404);
+        assertThat(answers)
+                .allSatisfy((kind, answer) -> assertThat(answer).as(kind).isEqualTo(first));
+        assertThat(rows(reader))
+                .hasSize(refusals.size())
+                .allSatisfy(row -> assertThat(row).isEqualTo(refusedLookup()));
+        Answer firstFailing = failing.get("unknown");
+        assertThat(firstFailing.status()).isEqualTo(503);
+        assertThat(failing)
+                .allSatisfy((kind, answer) -> assertThat(answer).as(kind).isEqualTo(firstFailing));
+        for (Answer answer : List.copyOf(answers.values())) {
+            assertThat(answer.body()).doesNotContain("NPHRL-");
+        }
+    }
+
+    /** An answer as the caller sees it: status, every header with its values, and the body as written. */
+    private record Answer(int status, Map<String, List<String>> headers, String body) {}
+
+    private static Answer answer(MvcResult result) throws Exception {
+        Map<String, List<String>> headers = new java.util.TreeMap<>();
+        for (String name : result.getResponse().getHeaderNames()) {
+            headers.put(name, List.copyOf(result.getResponse().getHeaders(name)));
+        }
+        return new Answer(
+                result.getResponse().getStatus(),
+                headers,
+                result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     /** The coarse check comes before the body is read: a malformed body is a recorded 403 for a caller without it. */
@@ -367,16 +433,20 @@ class ReadAuditApiIT extends SamplesAndResultsApiSupport {
                 getAs(reader, SAMPLES + "/" + UUID.randomUUID()),
                 getAs(reader, RESULTS + "/" + UUID.randomUUID()),
                 getAs(reader, RESULTS + "?department=haem-chem"));
-        List<MvcResult> forbidden = List.of(
-                getAs(mixed, SAMPLES + "/" + haem.sampleId()),
-                getAs(mixed, RESULTS + "/" + haem.resultId()),
-                getAs(mixed, RESULTS + "?department=haem-chem"));
+        // Since the merge with unit M3-U2 (register item 104, d): a record the caller may not read is a 404, like an
+        // unknown one; the list of a visible department without RESULT_READ stays a 403 (item 104, c: no row either
+        // way).
+        List<MvcResult> notReadable =
+                List.of(getAs(mixed, SAMPLES + "/" + haem.sampleId()), getAs(mixed, RESULTS + "/" + haem.resultId()));
+        List<MvcResult> forbidden = List.of(getAs(mixed, RESULTS + "?department=haem-chem"));
         List<MvcResult> invalid = List.of(
                 getAs(reader, RESULTS + "?department=serology&status=SIGNED"),
                 getAs(reader, RESULTS + "?department=serology&from=yesterday"),
                 getAs(reader, RESULTS));
 
         notFound.forEach(result -> assertThat(result.getResponse().getStatus()).isEqualTo(404));
+        notReadable.forEach(
+                result -> assertThat(result.getResponse().getStatus()).isEqualTo(404));
         forbidden.forEach(result -> assertThat(result.getResponse().getStatus()).isEqualTo(403));
         invalid.forEach(result -> assertThat(result.getResponse().getStatus()).isEqualTo(400));
         assertThat(rows(reader)).isEmpty();

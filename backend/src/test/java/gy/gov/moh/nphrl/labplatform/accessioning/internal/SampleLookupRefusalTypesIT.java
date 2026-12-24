@@ -1,27 +1,24 @@
 package gy.gov.moh.nphrl.labplatform.accessioning.internal;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.catchThrowable;
 
 import gy.gov.moh.nphrl.labplatform.SamplesAndResultsApiSupport;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.security.access.AccessDeniedException;
-import org.springframework.web.ErrorResponseException;
 
 /**
- * Pins the exception types of {@link SampleService#findByAccessionNo}'s refusals as they are on this branch
- * (main-application plan, section 5d, step M4.6; unit M4-C1b's code review, round 1, suggestion 10).
- * {@code SampleController.lookupSample} records a refusal only for an {@link AccessDeniedException} or an
- * {@link ErrorResponseException} with status 404, so a refusal of another type would be answered with no row.
- *
- * <p><b>Merge condition with unit M3-U2</b> (the evidence of M4.6, section 4): whichever unit merges second sees this
- * test red when a refusal's type changes. The merged code must make every refusal (unknown number, malformed number,
- * department not visible, visible but not readable) the same {@code sampleNotFound()} 404 with an identical body, one
- * identical {@code found:false} row and an identical 503 under a failing audit; this test then changes to say so.
+ * The lookup's refusals are one result, not exception types (register item 104; M4.6's evidence, section 8.2, and the
+ * merge with unit M3-U2's rule that a record the caller may not read answers like an unknown one):
+ * {@link SampleService#lookupByAccessionNo} returns an EMPTY result for every refusal it makes (an unknown number, one
+ * of an impossible date, a malformed number, a sample of a department the caller cannot see, and one of a department the caller sees
+ * but may not read results in), so {@code SampleController.lookupSample} records each the same way and answers each with
+ * the same 404, without depending on what was thrown. This test was the tripwire of the merge (it pinned the exception
+ * types before); it now pins the empty result. The coarse check's refusal (no {@code RESULT_READ} anywhere) is the
+ * controller's, before the service, and stays a recorded 403 ({@code ReadAuditApiIT}).
  */
 class SampleLookupRefusalTypesIT extends SamplesAndResultsApiSupport {
 
@@ -29,28 +26,31 @@ class SampleLookupRefusalTypesIT extends SamplesAndResultsApiSupport {
     private SampleService service;
 
     @Test
-    void eachRefusalOfTheLookupHasTheTypeTheControllerRecords() throws Exception {
+    void eachRefusalOfTheLookupIsAnEmptyResultAndAReadableSampleIsFound() throws Exception {
         String reader =
                 testUser("refusal.types", Map.of(SEROLOGY, List.of("DATA_ENTRY"), HAEM_CHEM, List.of(QC_READER_ROLE)));
         String haemAccession = newAccession(HAEM_CHEM_ENTRY, "haem-chem");
         String microAccession = microAccession("micro.entry");
+        String serologyAccession = newAccession(SEROLOGY_ENTRY, "serology");
 
-        Throwable unknown;
-        Throwable malformed;
-        Throwable notVisible;
-        Throwable notReadable;
+        Optional<SampleResponse> unknown;
+        Optional<SampleResponse> impossibleDate;
+        Optional<SampleResponse> malformed;
+        Optional<SampleResponse> notVisible;
+        Optional<SampleResponse> notReadable;
+        Optional<SampleResponse> readable;
         try (AccessContextHolder.OpenScope scope = AccessContextHolder.openUserScope(accessContextOf(reader))) {
-            unknown = catchThrowable(() -> service.findByAccessionNo("NPHRL-970103-0001"));
-            malformed = catchThrowable(() -> service.findByAccessionNo("not-a-number"));
-            notVisible = catchThrowable(() -> service.findByAccessionNo(microAccession));
-            notReadable = catchThrowable(() -> service.findByAccessionNo(haemAccession));
+            unknown = service.lookupByAccessionNo("NPHRL-970103-0001");
+            impossibleDate = service.lookupByAccessionNo("NPHRL-261399-0001");
+            // Only a direct call can send a malformed number: the request's own pattern refuses one first (400).
+            malformed = service.lookupByAccessionNo("not-a-number");
+            notVisible = service.lookupByAccessionNo(microAccession);
+            notReadable = service.lookupByAccessionNo(haemAccession);
+            readable = service.lookupByAccessionNo(serologyAccession);
         }
 
-        for (Throwable notFound : List.of(unknown, malformed, notVisible)) {
-            assertThat(notFound).isExactlyInstanceOf(ErrorResponseException.class);
-            assertThat(((ErrorResponseException) notFound).getStatusCode().value())
-                    .isEqualTo(404);
-        }
-        assertThat(notReadable).isExactlyInstanceOf(AccessDeniedException.class);
+        assertThat(List.of(unknown, impossibleDate, malformed, notVisible, notReadable))
+                .allSatisfy(refused -> assertThat(refused).isEmpty());
+        assertThat(readable).map(SampleResponse::accessionNo).contains(serologyAccession);
     }
 }

@@ -7,13 +7,17 @@ import gy.gov.moh.nphrl.labplatform.identity.ReadKind;
 import gy.gov.moh.nphrl.labplatformtest.readaudit.IdentifierFixtures.PlantedRow;
 import gy.gov.moh.nphrl.labplatformtest.readaudit.ReadAuditFixtures.Identified;
 import gy.gov.moh.nphrl.labplatformtest.readaudit.ReadAuditFixtures.Plain;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.context.request.async.DeferredResult;
 import org.springframework.web.service.annotation.GetExchange;
 
 /**
@@ -145,6 +149,161 @@ public class HandlerFixtures {
         @GetMapping("/a")
         public PlantedRow read() {
             return new PlantedRow("x");
+        }
+    }
+
+    // ==== Round 2 of the unit's reviews ====
+
+    /** A root array of text (privacy review, round 2, note 3). */
+    @RestController
+    public static class TextArrayAnswer {
+        @GetMapping("/a")
+        public String[] read() {
+            return new String[] {"x"};
+        }
+    }
+
+    /** A root list of text. */
+    @RestController
+    public static class TextListAnswer {
+        @GetMapping("/a")
+        public List<String> read() {
+            return List.of("x");
+        }
+    }
+
+    /** A root set of text. */
+    @RestController
+    public static class TextSetAnswer {
+        @GetMapping("/a")
+        public Set<String> read() {
+            return Set.of("x");
+        }
+    }
+
+    /** An async answer holding an audited record (privacy review, round 2, note 7): refused, not walked. */
+    @RestController
+    public static class FutureOfAnAudited {
+        private final ReadAudit audit;
+
+        public FutureOfAnAudited(ReadAudit audit) {
+            this.audit = audit;
+        }
+
+        @GetMapping("/a")
+        public CompletableFuture<Audited<Identified>> read() {
+            return CompletableFuture.completedFuture(
+                    audit.detail(ReadKind.SAMPLE_VIEWED, new Identified(UUID.randomUUID(), "x", "serology")));
+        }
+    }
+
+    /** A deferred answer of an identified record: refused, not walked. */
+    @RestController
+    public static class DeferredIdentified {
+        @GetMapping("/a")
+        public DeferredResult<Identified> read() {
+            return new DeferredResult<>();
+        }
+    }
+
+    /** Answers a record whose component is written as {@code accessionNo} by its accessor (code review, round 2). */
+    @RestController
+    public static class AnswersWrittenByItsAccessor {
+        @GetMapping("/a")
+        public IdentifierFixtures.WrittenByItsAccessor read() {
+            return new IdentifierFixtures.WrittenByItsAccessor("x");
+        }
+    }
+
+    /** Answers a record whose component is written as {@code patient_code} by its field. */
+    @RestController
+    public static class AnswersWrittenAsPatientCode {
+        @GetMapping("/a")
+        public IdentifierFixtures.WrittenAsPatientCode read() {
+            return new IdentifierFixtures.WrittenAsPatientCode("x");
+        }
+    }
+
+    /** Answers a record whose component is renamed on its canonical constructor's parameter. */
+    @RestController
+    public static class AnswersWrittenByItsConstructor {
+        @GetMapping("/a")
+        public IdentifierFixtures.WrittenByItsConstructor read() {
+            return new IdentifierFixtures.WrittenByItsConstructor("x");
+        }
+    }
+
+    /** A generic base whose mapped method takes a type variable. */
+    public static class GenericBase<T> {
+        @PostMapping("/a")
+        public Plain save(T body) {
+            return plain();
+        }
+    }
+
+    /**
+     * A generic override: {@code save(String)} over {@code GenericBase<T>.save(T)}. Spring selects the override;
+     * {@code handlers()} walks the base's declaration (the control of {@code springSelectsNoHandlerRule2Misses}).
+     */
+    @RestController
+    public static class GenericOverride extends GenericBase<String> {
+        @Override
+        public Plain save(String body) {
+            return plain();
+        }
+    }
+
+    /** Two exempt overloads whose parameters differ only by package (privacy review, round 2, note 9). */
+    @RestController
+    public static class OverloadedByPackage {
+        @PostMapping("/a")
+        @ReadAuditExempt("planted")
+        public ResponseEntity<Identified> create(java.util.Date when) {
+            return ResponseEntity.ok(new Identified(UUID.randomUUID(), "x", "serology"));
+        }
+
+        @PostMapping("/b")
+        @ReadAuditExempt("planted")
+        public ResponseEntity<Identified> create(java.sql.Date when) {
+            return ResponseEntity.ok(new Identified(UUID.randomUUID(), "x", "serology"));
+        }
+    }
+
+    /** A view, which renders the model into the body (privacy review, round 2, note 8). */
+    public static class PlantedView implements org.springframework.web.servlet.View {
+        @Override
+        public void render(
+                java.util.Map<String, ?> model,
+                jakarta.servlet.http.HttpServletRequest request,
+                jakarta.servlet.http.HttpServletResponse response) {}
+    }
+
+    /** A view resolver. */
+    public static class PlantedViewResolver implements org.springframework.web.servlet.ViewResolver {
+        @Override
+        public org.springframework.web.servlet.View resolveViewName(String viewName, java.util.Locale locale) {
+            return null;
+        }
+    }
+
+    /** Boot's error view resolver. */
+    public static class PlantedErrorViewResolver
+            implements org.springframework.boot.webmvc.autoconfigure.error.ErrorViewResolver {
+        @Override
+        public org.springframework.web.servlet.ModelAndView resolveErrorView(
+                jakarta.servlet.http.HttpServletRequest request,
+                org.springframework.http.HttpStatus status,
+                java.util.Map<String, Object> model) {
+            return null;
+        }
+    }
+
+    /** Answers a record renamed on a non-canonical constructor's parameter (round 2 batch confirm, suggestion 1). */
+    @RestController
+    public static class AnswersRenamedByAnotherConstructor {
+        @GetMapping("/a")
+        public IdentifierFixtures.RenamedByAnotherConstructor read() {
+            return new IdentifierFixtures.RenamedByAnotherConstructor("x");
         }
     }
 }

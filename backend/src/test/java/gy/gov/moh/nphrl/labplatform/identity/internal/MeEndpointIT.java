@@ -3,9 +3,12 @@ package gy.gov.moh.nphrl.labplatform.identity.internal;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import gy.gov.moh.nphrl.labplatform.config.SeededDepartments;
+import gy.gov.moh.nphrl.labplatform.identity.Permission;
+import gy.gov.moh.nphrl.labplatform.identity.SeparationOfDutiesTest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -22,14 +25,32 @@ import tools.jackson.databind.JsonNode;
  */
 class MeEndpointIT extends SeededUsersIntegrationTest {
 
-    /** D36 (V10): no SAMPLE_REGISTER, RESULT_ENTER, QC_ENTER or QC_CORRECTIVE_ACTION. */
+    /**
+     * D36 (V10): no SAMPLE_REGISTER, RESULT_ENTER, QC_ENTER, QC_CORRECTIVE_ACTION or RESULT_VERIFY. M3.4:
+     * USER_ADMIN.
+     */
     private static final Set<String> ADMIN = Set.of(
-            "RESULT_READ", "DASHBOARD_READ", "HUB_READ", "QC_READ", "EXPORT", "ALERT_READ", "AUDIT_READ", "AI_ASK");
+            "RESULT_READ",
+            "DASHBOARD_READ",
+            "HUB_READ",
+            "QC_READ",
+            "EXPORT",
+            "ALERT_READ",
+            "AUDIT_READ",
+            "AI_ASK",
+            "USER_ADMIN");
 
-    private static final Set<String> GLOBAL_ONLY = Set.of("AUDIT_READ", "RESTRICTED_DEPARTMENT_ACCESS");
+    /** Shown only at the top level, never per department (M3.4 adds USER_ADMIN). */
+    private static final Set<String> GLOBAL_ONLY = Set.of("AUDIT_READ", "RESTRICTED_DEPARTMENT_ACCESS", "USER_ADMIN");
 
-    private static final Set<String> LAB_DATA_WRITES =
-            Set.of("SAMPLE_REGISTER", "RESULT_ENTER", "QC_ENTER", "QC_CORRECTIVE_ACTION");
+    /**
+     * D36's laboratory-data writes, by name, from the plan list the partition test forces every new permission into
+     * or out of ({@code SeparationOfDutiesTest}), so a new write is checked here too (code review of unit M3-U2, round
+     * 2: no private copy of that list).
+     */
+    private static final Set<String> LAB_DATA_WRITES = SeparationOfDutiesTest.PLANNED_LAB_DATA_WRITES.stream()
+            .map(Permission::name)
+            .collect(Collectors.toUnmodifiableSet());
     /** S3b.1 (V24): the Director also holds RESTRICTED_DEPARTMENT_ACCESS and (D55) AUDIT_READ. */
     private static final Set<String> DIRECTOR = Set.of(
             "RESULT_READ",
@@ -42,10 +63,12 @@ class MeEndpointIT extends SeededUsersIntegrationTest {
             "AI_ASK",
             "RESTRICTED_DEPARTMENT_ACCESS");
 
+    /** M3.4: RESULT_VERIFY; the role's IDENTIFIED_VIEW is off, so it is not shown. */
     private static final Set<String> LAB_HEAD = Set.of(
             "SAMPLE_REGISTER",
             "RESULT_ENTER",
             "RESULT_READ",
+            "RESULT_VERIFY",
             "DASHBOARD_READ",
             "QC_ENTER",
             "QC_READ",
@@ -53,6 +76,7 @@ class MeEndpointIT extends SeededUsersIntegrationTest {
             "EXPORT",
             "ALERT_READ",
             "AI_ASK");
+
     private static final Set<String> DATA_ENTRY =
             Set.of("SAMPLE_REGISTER", "RESULT_ENTER", "RESULT_READ", "DASHBOARD_READ", "QC_ENTER", "QC_READ");
 
@@ -161,6 +185,63 @@ class MeEndpointIT extends SeededUsersIntegrationTest {
                     .forEach(d ->
                             assertThat(strings(d.get("permissions"))).doesNotContainAnyElementsOf(LAB_DATA_WRITES));
         }
+        // M3.4, plan (e): the identified view is off for every role, at the top level and in every department.
+        assertThat(strings(me.get("permissions"))).doesNotContain("IDENTIFIED_VIEW", "IDENTITY_STORE_READ");
+        me.get("departments")
+                .forEach(d -> assertThat(strings(d.get("permissions"))).doesNotContain("IDENTIFIED_VIEW"));
+    }
+
+    /**
+     * M3.4: the two new roles through real grants. The Senior scientist verifies and records corrective actions
+     * but holds no export, alert or AI permission, and its role's IDENTIFIED_VIEW is not shown (off); the Viewer sees
+     * dashboards only. A user holding both Senior scientist and Data entry is shown as Senior scientist (the broader).
+     * Positive control: the same grant read straight from the database holds IDENTIFIED_VIEW, so its absence from
+     * {@code /me} is the switch, not a missing row.
+     */
+    @Test
+    void theNewRolesShowTheirPermissionsWithTheIdentifiedViewOff() throws Exception {
+        AppUser senior = probeUser("probe.senior.scientist", SEED_PASSWORD);
+        grants.saveAndFlush(UserDepartmentRole.inDepartment(
+                senior, roles.findById(SeededRoles.SENIOR_SCIENTIST_ID).orElseThrow(), SeededDepartments.HAEM_CHEM_ID));
+        AppUser viewer = probeUser("probe.viewer", SEED_PASSWORD);
+        grants.saveAndFlush(UserDepartmentRole.inDepartment(
+                viewer, roles.findById(SeededRoles.VIEWER_ID).orElseThrow(), SeededDepartments.SEROLOGY_ID));
+        AppUser both = probeUser("probe.senior.and.entry", SEED_PASSWORD);
+        grants.saveAndFlush(UserDepartmentRole.inDepartment(
+                both, roles.findById(SeededRoles.DATA_ENTRY_ID).orElseThrow(), SeededDepartments.HAEM_CHEM_ID));
+        grants.saveAndFlush(UserDepartmentRole.inDepartment(
+                both, roles.findById(SeededRoles.SENIOR_SCIENTIST_ID).orElseThrow(), SeededDepartments.SEROLOGY_ID));
+        identityLookup.evictAll();
+
+        assertThat(identityLookup.loadGrants(senior.getId()).orElseThrow().grantedCodesBeforeScoping())
+                .as("positive control: the role holds the identified view in the database")
+                .contains("IDENTIFIED_VIEW");
+
+        List<String> seniorPermissions = List.of(
+                "DASHBOARD_READ",
+                "QC_CORRECTIVE_ACTION",
+                "QC_ENTER",
+                "QC_READ",
+                "RESULT_ENTER",
+                "RESULT_READ",
+                "RESULT_VERIFY",
+                "SAMPLE_REGISTER");
+        JsonNode seniorMe = json(getMe(tokenFor("probe.senior.scientist")));
+        assertThat(seniorMe.get("role").asString()).isEqualTo("SENIOR_SCIENTIST");
+        assertThat(strings(seniorMe.get("permissions"))).containsExactlyElementsOf(seniorPermissions);
+        assertThat(seniorMe.get("departments")).hasSize(1);
+        assertThat(seniorMe.get("departments").get(0).get("code").asString()).isEqualTo("haem-chem");
+        assertThat(strings(seniorMe.get("departments").get(0).get("permissions")))
+                .containsExactlyElementsOf(seniorPermissions);
+
+        JsonNode viewerMe = json(getMe(tokenFor("probe.viewer")));
+        assertThat(viewerMe.get("role").asString()).isEqualTo("VIEWER");
+        assertThat(strings(viewerMe.get("permissions"))).containsExactly("DASHBOARD_READ");
+        assertThat(viewerMe.get("departments")).hasSize(1);
+        assertThat(viewerMe.get("departments").get(0).get("code").asString()).isEqualTo("serology");
+
+        assertThat(json(getMe(tokenFor("probe.senior.and.entry"))).get("role").asString())
+                .isEqualTo("SENIOR_SCIENTIST");
     }
 
     /**

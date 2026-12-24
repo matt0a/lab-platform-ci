@@ -74,9 +74,10 @@ import org.springframework.web.ErrorResponseException;
  *
  * <p><b>Scopes.</b> The caller's access scope (user or department task; system scope for infrastructure such as the
  * S2.3b backfill) decides everything: reads go through the department filter, writes through the write guard, and
- * every method checks its permission in the department first. A run the scope cannot see is 404 like an unknown
- * one; a visible department without the permission is 403. Recording readings needs a signed-in user (the reading's
- * {@code entered_by}).
+ * every method checks its permission in the department first. A run of a department where the scope holds neither
+ * {@code QC_READ} nor the method's write permission is 404 like an unknown one; a readable run without the write
+ * permission, and a department named directly without it ({@link #createRun}, {@link #reevaluate}), is 403.
+ * Recording readings needs a signed-in user (the reading's {@code entered_by}).
  *
  * <p><b>Stale versions.</b> Under the lock no other QC writer can interleave, so a stale {@code @Version} means a
  * writer that bypassed the lock. Called outside a transaction, each method runs in its own transaction and retries
@@ -228,9 +229,9 @@ public class QcEvaluationService implements QcSyntheticCorrectiveActions {
      * QC entry ({@code QcEntryService}) always calls {@link #addReading(UUID, NewReading, QcPlausibleRange)} with the
      * test's range.
      *
-     * @throws ErrorResponseException 404 for an unknown run or a run of a department the scope cannot see; 400 and
-     *     409 as for {@link #createRun}
-     * @throws AccessDeniedException (403) for a visible run without {@code QC_ENTER} in its department
+     * @throws ErrorResponseException 404 for an unknown run or a run of a department where the scope holds neither
+     *     {@code QC_READ} nor {@code QC_ENTER}; 400 and 409 as for {@link #createRun}
+     * @throws AccessDeniedException (403) for a readable run without {@code QC_ENTER} in its department
      */
     public QcWriteResult addReading(UUID runId, NewReading reading) {
         return addReading(runId, reading, null);
@@ -335,11 +336,12 @@ public class QcEvaluationService implements QcSyntheticCorrectiveActions {
      * @param action what was done: not blank, at most {@link QcCorrectiveAction#MAX_LENGTH} characters, no control
      *     characters other than tab and line breaks
      * @return the action's id and the run's change (review OPEN to CLOSED)
-     * @throws ErrorResponseException 404 for an unknown run or a run of a department the scope cannot see; 400 (field
+     * @throws ErrorResponseException 404 for an unknown run or a run of a department where the scope holds neither
+     *     {@code QC_READ} nor {@code QC_CORRECTIVE_ACTION}; 400 (field
      *     {@code action}) for an invalid text; 409 if the review is not OPEN or for a stale version (after one retry).
      *     Nothing is written in any of these cases.
-     * @throws AccessDeniedException (403) for a visible run without {@code QC_CORRECTIVE_ACTION}, or outside a user
-     *     scope
+     * @throws AccessDeniedException (403) for a readable run without {@code QC_CORRECTIVE_ACTION}, or outside a
+     *     user scope
      */
     public QcCorrectiveActionOutcome recordCorrectiveAction(UUID runId, String action) {
         Objects.requireNonNull(runId, "runId");
@@ -451,8 +453,12 @@ public class QcEvaluationService implements QcSyntheticCorrectiveActions {
     }
 
     private QcWriteResult addReadingOnce(UUID runId, NewReading reading, QcPlausibleRange plausibleRange) {
-        QcRunKey key = runs.findKeyById(runId).orElseThrow(() -> Problems.notFound(RUN_NOT_FOUND));
         AccessContext access = AccessContextHolder.require();
+        // As the entry service's own check: 404 without QC_READ or QC_ENTER there, first (adversarial review).
+        QcRunKey key = runs.findKeyById(runId)
+                .filter(found -> access.hasPermission(found.departmentId(), Permission.QC_READ)
+                        || access.hasPermission(found.departmentId(), Permission.QC_ENTER))
+                .orElseThrow(() -> Problems.notFound(RUN_NOT_FOUND));
         access.requireDepartment(key.departmentId(), Permission.QC_ENTER);
         UUID actor = access.userId().orElseThrow(() -> new AccessDeniedException(NOT_PERMITTED));
 
@@ -485,8 +491,12 @@ public class QcEvaluationService implements QcSyntheticCorrectiveActions {
     }
 
     private QcCorrectiveActionOutcome recordCorrectiveActionOnce(UUID runId, String action) {
-        QcRunKey key = runs.findKeyById(runId).orElseThrow(() -> Problems.notFound(RUN_NOT_FOUND));
         AccessContext access = AccessContextHolder.require();
+        // As the review service's own check: 404 without QC_READ or the write there, first (adversarial review).
+        QcRunKey key = runs.findKeyById(runId)
+                .filter(found -> access.hasPermission(found.departmentId(), Permission.QC_READ)
+                        || access.hasPermission(found.departmentId(), Permission.QC_CORRECTIVE_ACTION))
+                .orElseThrow(() -> Problems.notFound(RUN_NOT_FOUND));
         access.requireDepartment(key.departmentId(), Permission.QC_CORRECTIVE_ACTION);
         UUID actor = access.userId().orElseThrow(() -> new AccessDeniedException(NOT_PERMITTED));
         String problem = actionTextProblem(action);

@@ -69,6 +69,17 @@ class ReadAuditFactsIT {
         assertThat(findingsFor(ReadAuditFixtures.Identified.class)).isEmpty();
     }
 
+    /**
+     * What the context's mapper writes for a record whose component is renamed only on its canonical constructor's
+     * parameter (code review, round 2, suggestion 1): the fact the naming net's reading of that parameter rests on.
+     */
+    @Test
+    void aRenameOnTheCanonicalConstructorParameterIsWhatTheMapperWrites() {
+        JsonNode written = jsonMapper.valueToTree(new IdentifierFixtures.WrittenByItsConstructor("planted"));
+
+        assertThat(written.properties()).extracting(Map.Entry::getKey).containsExactly("accessionNo");
+    }
+
     private List<String> factFindings(JavaClasses classes) {
         List<String> findings = new ArrayList<>();
         for (String record : ReadAuditArchitectureTest.auditedRecords(classes)) {

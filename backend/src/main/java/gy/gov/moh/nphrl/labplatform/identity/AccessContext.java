@@ -28,8 +28,11 @@ import org.springframework.security.access.AccessDeniedException;
  *       counts as restricted (fail closed).
  *   <li>The permissions held in a department are the union of the permissions of the grants that cover it. A user who
  *       is Lab head in one department and Data entry in another therefore cannot record a corrective action in the
- *       second; an Admin who also holds a Data entry grant in a restricted department has exactly Data entry's
- *       permissions there.
+ *       second; an all-departments reader who also holds a Data entry grant in a restricted department has exactly
+ *       Data entry's permissions there.
+ *   <li>Separation of duties (main-application plan M3.5, {@link SeparationOfDuties}): a user whose grants break a
+ *       rule holds neither side of it. An Admin who also holds a Data entry grant keeps the reads but loses
+ *       {@code USER_ADMIN} and every lab-data write, in every department.
  *   <li>The allowed departments are those with any effective permission. {@link #allDepartments()} is true only if
  *       an all-departments grant covers every department, restricted and unknown ones included, which takes
  *       {@code RESTRICTED_DEPARTMENT_ACCESS} (Director: yes; Admin: never, also while no department is restricted).
@@ -104,7 +107,9 @@ public final class AccessContext {
      *
      * @param grants one entry per role grant; no grants means no permissions and no department. A grant without any
      *     permission covers nothing; a department grant never gives a {@link Permission#GLOBAL_ONLY} permission
-     *     ({@code AUDIT_READ}, {@code RESTRICTED_DEPARTMENT_ACCESS}), whatever its role holds
+     *     ({@code AUDIT_READ}, {@code RESTRICTED_DEPARTMENT_ACCESS}, {@code USER_ADMIN}), an all-departments grant
+     *     never gives a {@link Permission#DEPARTMENT_ONLY} one, and no grant gives {@code IDENTIFIED_VIEW} (off until
+     *     M3.8), whatever its role holds
      * @param catalog the departments that exist and which are restricted, read when the context is built
      */
     public static AccessContext forUser(UUID userId, Collection<Grant> grants, DepartmentCatalog catalog) {
@@ -115,13 +120,10 @@ public final class AccessContext {
         Map<UUID, EnumSet<Permission>> perDepartment = new HashMap<>();
         boolean restrictedAccess = false;
         EnumSet<Permission> union = EnumSet.noneOf(Permission.class);
-        for (Grant grant : grants) {
+        // Separation of duties (M3.5, D36, D40): a user whose grants break a rule holds neither side of it.
+        for (Grant grant : SeparationOfDuties.enforce(grants)) {
             boolean global = grant.departmentId() == null;
-            EnumSet<Permission> granted = EnumSet.noneOf(Permission.class);
-            granted.addAll(grant.permissions());
-            if (!global) {
-                granted.removeAll(Permission.GLOBAL_ONLY); // only an all-departments grant gives these (D55)
-            }
+            EnumSet<Permission> granted = usable(grant);
             if (granted.isEmpty()) {
                 continue; // fails closed: a grant that allows nothing covers nothing
             }
@@ -138,8 +140,8 @@ public final class AccessContext {
                         .addAll(granted);
             }
         }
-        // GLOBAL_ONLY permissions (AUDIT_READ, RESTRICTED_DEPARTMENT_ACCESS) belong to no department: they never make a
-        // department visible and are not listed per department (privacy review S3b.1, finding 6).
+        // GLOBAL_ONLY permissions (AUDIT_READ, RESTRICTED_DEPARTMENT_ACCESS, USER_ADMIN) belong to no department: they
+        // never make a department visible and are not listed per department (privacy review S3b.1, finding 6).
         coveringAll.removeAll(Permission.GLOBAL_ONLY);
         EnumSet<Permission> departmentLevelUnrestricted = EnumSet.copyOf(coveringUnrestricted);
         departmentLevelUnrestricted.removeAll(Permission.GLOBAL_ONLY);
@@ -341,6 +343,47 @@ public final class AccessContext {
     public String toString() {
         return "AccessContext[scope=" + scope.getClass().getSimpleName() + ", allDepartments=" + allDepartments
                 + ", departments=" + departmentIds.size() + ", permissions=" + union + "]";
+    }
+
+    /**
+     * What one grant can give at all, before any department is looked at (main-application plan M3.4): a department
+     * grant never gives a {@link Permission#GLOBAL_ONLY} permission (D55, S3b.1; {@code USER_ADMIN} included), an
+     * all-departments grant never gives a {@link Permission#DEPARTMENT_ONLY} one ({@code IDENTIFIED_VIEW}), and no grant
+     * gives {@link Permission#IDENTIFIED_VIEW} while {@link #identifiedViewSwitchedOn()} is false.
+     */
+    static EnumSet<Permission> usable(Grant grant) {
+        return usable(grant, identifiedViewSwitchedOn());
+    }
+
+    /**
+     * {@link #usable(Grant)} with the identified-view switch given: a seam so a test proves the
+     * {@link Permission#DEPARTMENT_ONLY} rule on its own, which the switch (off) would otherwise hide until M3.8.
+     */
+    static EnumSet<Permission> usable(Grant grant, boolean identifiedViewOn) {
+        EnumSet<Permission> granted = EnumSet.noneOf(Permission.class);
+        granted.addAll(grant.permissions());
+        if (grant.departmentId() == null) {
+            granted.removeAll(Permission.DEPARTMENT_ONLY);
+        } else {
+            granted.removeAll(Permission.GLOBAL_ONLY);
+        }
+        if (!identifiedViewOn) {
+            granted.remove(Permission.IDENTIFIED_VIEW);
+        }
+        return granted;
+    }
+
+    /**
+     * The identified view (D139) is off for every user: a constant, so no role yields
+     * {@link Permission#IDENTIFIED_VIEW} in a user context ({@code /me}, the authorities, any check made on a user's
+     * context), whatever the roles hold (plan (e): fail closed from the first step). It applies to user contexts only:
+     * a system scope holds every permission ({@link #forSystem}), {@code IDENTIFIED_VIEW} included, until M3.8's
+     * {@code canSeeIdentified} and {@code IdentifiedViewGate} refuse it there (privacy review of unit M3-U2, P5); no
+     * code checks it in a system scope today. Main-application plan M3.8 replaces this constant by the department's
+     * {@code identified_view} flag.
+     */
+    private static boolean identifiedViewSwitchedOn() {
+        return false;
     }
 
     private static Set<Permission> immutable(Set<Permission> permissions) {
