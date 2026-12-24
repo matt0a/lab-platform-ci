@@ -181,6 +181,9 @@ CREATE TABLE import_row (
     -- Both are kept only for a well-formed accession number that named a sample of the department.
     CONSTRAINT import_row_sample_with_accession_no_check CHECK ((sample_id IS NULL) = (accession_no IS NULL)),
     CONSTRAINT import_row_values_object_check CHECK (jsonb_typeof("values") = 'object'),
+    -- The accession number is never a value: it lives only in sample_id and accession_no, and only when it named a
+    -- sample of the department (plan 5c (d), "What is never stored"). The operator is jsonb's key-exists.
+    CONSTRAINT import_row_values_without_accession_no_check CHECK (NOT ("values" ? 'accession_no')),
     CONSTRAINT import_row_class_check CHECK (class IN ('NEW', 'SAME', 'DIFFERENT', 'INVALID')),
     CONSTRAINT import_row_problems_array_check CHECK (jsonb_typeof(problems) = 'array'),
     CONSTRAINT import_row_matched_result_version_check
@@ -202,8 +205,8 @@ COMMENT ON COLUMN import_row.accession_no IS
     'The accession number, kept only if well formed and naming a sample of the department; null otherwise. Never '
     'logged.';
 COMMENT ON COLUMN import_row."values" IS
-    'The cells that passed their field''s validation, typed and normalised, by profile field name. Nothing of an '
-    'invalid or extra cell.';
+    'The cells that passed their field''s validation, typed and normalised, by profile field name, the accession '
+    'number excepted: it lives only in sample_id and accession_no. Nothing of an invalid or extra cell.';
 COMMENT ON COLUMN import_row.class IS 'NEW, SAME, DIFFERENT or INVALID (plan 5c (e)).';
 COMMENT ON COLUMN import_row.problems IS
     'A JSON array of {field, code}: field a profile field name or null (EXTRA_CELL), code a fixed code. Never a value.';

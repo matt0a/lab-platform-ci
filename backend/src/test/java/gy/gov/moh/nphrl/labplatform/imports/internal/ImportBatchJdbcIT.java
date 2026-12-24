@@ -393,6 +393,43 @@ class ImportBatchJdbcIT extends DepartmentIsolationIT {
         assertThat(count("SELECT count(*) FROM import_row")).isEqualTo(2);
     }
 
+    /**
+     * Plan 5c (d), "What is never stored": the accession number lives only in {@code sample_id} and
+     * {@code accession_no}, never as a key of {@code "values"} (review of S5-U2's last three commits, suggestion 1). The
+     * values are written through the module's own insert as a bound JSON text, so the key-exists operator stays in the
+     * migration's SQL. A row whose values hold the key {@code accession_no} is refused by the named check, with the
+     * number nowhere in the message; beside it, the same row without the key is taken, and so is a row in which
+     * {@code accession_no} is only a string value (the check reads keys, not values).
+     */
+    @Test
+    void aStagedRowsValuesNeverHoldTheAccessionNumber() {
+        NewBatch batch = newBatch(HAEM_CHEM, BatchStatus.STAGED, true);
+        inHead(HAEM_CHEM, () -> batches.insert(batch));
+        StagedRow withTheKey = new StagedRow(
+                2,
+                null,
+                null,
+                "{\"accession_no\": \"NPHRL-261123-0001\", \"value\": 5.4}",
+                RowClass.INVALID,
+                "[]",
+                List.of(),
+                null,
+                null);
+        StagedRow withoutIt =
+                new StagedRow(2, null, null, "{\"value\": 5.4}", RowClass.INVALID, "[]", List.of(), null, null);
+        StagedRow asAValueOnly = new StagedRow(
+                3, null, null, "{\"kit_lot\": \"accession_no\"}", RowClass.INVALID, "[]", List.of(), null, null);
+
+        assertThatThrownBy(() -> inHead(HAEM_CHEM, () -> rows.insert(HAEM_CHEM, batch.id(), List.of(withTheKey))))
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("import_row_values_without_accession_no_check")
+                .hasMessageNotContaining("NPHRL-261123-0001");
+        assertThat(count("SELECT count(*) FROM import_row")).isZero();
+        assertThat(inHead(HAEM_CHEM, () -> rows.insert(HAEM_CHEM, batch.id(), List.of(withoutIt, asAValueOnly))))
+                .as("positive control: the same row without the key, and the name as a value only")
+                .isEqualTo(2);
+    }
+
     // ---- the seed's deletes ----
 
     @Test
