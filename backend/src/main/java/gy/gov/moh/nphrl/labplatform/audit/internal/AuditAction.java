@@ -24,6 +24,14 @@ enum AuditAction {
     NOTIFICATION_ACKNOWLEDGED,
     /** An export file was generated (exports, S3.1). */
     EXPORT_CREATED,
+    /** One sample was shown (identity's {@code ReadAudit}, main-application plan M4.5). */
+    SAMPLE_VIEWED,
+    /** A sample was looked up by accession number, found or not (M4.5); the number is never recorded. */
+    SAMPLE_LOOKED_UP,
+    /** One page of a department's results was listed (M4.5). */
+    RESULTS_LISTED,
+    /** One result was shown (M4.5). */
+    RESULT_VIEWED,
     /**
      * Old audit rows were purged (main-application plan M4.2). Written only by the database function
      * {@code labplatform_audit_purge}, never by {@link AuditLog}: entity type {@code AUDIT_LOG}, no actor, no

@@ -31,9 +31,55 @@ import tools.jackson.databind.JsonNode;
  *       §2.4.
  *   <li>Samples are read by accession number in a request body ({@code POST /samples/lookup}, D37) or by internal
  *       id ({@code GET /samples/{id}}, S1.13b), with the same fixed 404 for another department's sample.
+ *   <li>The audit rows the four reads write (main-application plan, section 5d, step M4.6) name the reader's own
+ *       department only: a refused read of another department's record names no department.
  * </ul>
  */
 class SamplesAndResultsIsolationIT extends SamplesAndResultsApiSupport {
+
+    // ---- the read audit (M4.6) ----
+
+    @Test
+    void theReadsOfASerologyReaderWriteAuditRowsOfSerologyOnly() throws Exception {
+        String reader = testUser("isolation.reader", Map.of(SEROLOGY, List.of("DATA_ENTRY")));
+        DepartmentRows serology = departmentRows(SEROLOGY);
+        DepartmentRows haemChem = departmentRows(HAEM_CHEM);
+
+        List<MvcResult> own = List.of(
+                getAs(reader, SAMPLES + "/" + serology.sampleId()),
+                getAs(reader, RESULTS + "/" + serology.resultId()),
+                getAs(reader, RESULTS + "?department=serology&size=5"),
+                lookupAs(reader, accessionOf(serology.sampleId())));
+        List<MvcResult> foreign = List.of(
+                getAs(reader, SAMPLES + "/" + haemChem.sampleId()),
+                getAs(reader, RESULTS + "/" + haemChem.resultId()),
+                getAs(reader, RESULTS + "?department=haem-chem"),
+                lookupAs(reader, accessionOf(haemChem.sampleId())));
+
+        own.forEach(result -> assertThat(result.getResponse().getStatus()).isEqualTo(200));
+        foreign.forEach(this::assertNotFoundUnchecked);
+        List<Map<String, Object>> rows =
+                jdbc.sql("""
+                        SELECT action, department_id FROM audit_event WHERE actor_id = :actor ORDER BY occurred_at, id
+                        """).param("actor", userId(reader)).query().listOfRows();
+        assertThat(rows)
+                .extracting(row -> row.get("action"))
+                .containsExactly(
+                        "SAMPLE_VIEWED", "RESULT_VIEWED", "RESULTS_LISTED", "SAMPLE_LOOKED_UP", "SAMPLE_LOOKED_UP");
+        assertThat(rows.subList(0, 4))
+                .allSatisfy(row -> assertThat(row.get("department_id")).isEqualTo(SEROLOGY));
+        assertThat(rows.get(4).get("department_id"))
+                .as("the refused lookup names no department")
+                .isNull();
+    }
+
+    private void assertNotFoundUnchecked(MvcResult result) {
+        try {
+            assertNotFound(result);
+        } catch (Exception unreadable) {
+            throw new AssertionError(unreadable);
+        }
+    }
 
     private static final Map<String, Object> DENGUE_POS =
             Map.of("result", "POSITIVE", "od_value", 1.284, "kit_lot", "DIGM-2611");

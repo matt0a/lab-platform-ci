@@ -14,6 +14,9 @@ import com.tngtech.archunit.core.importer.ClassFileImporter;
 import gy.gov.moh.nphrl.labplatform.accessioning.SampleRegistered;
 import gy.gov.moh.nphrl.labplatform.alerts.NotificationAcknowledged;
 import gy.gov.moh.nphrl.labplatform.exports.ExportGenerated;
+import gy.gov.moh.nphrl.labplatform.identity.ReadAudited;
+import gy.gov.moh.nphrl.labplatform.identity.ReadKind;
+import gy.gov.moh.nphrl.labplatform.identity.ReadPage;
 import gy.gov.moh.nphrl.labplatform.qc.QcCorrectiveActionRecorded;
 import gy.gov.moh.nphrl.labplatform.qc.QcEventOrigin;
 import gy.gov.moh.nphrl.labplatform.qc.QcMeasurementRecorded;
@@ -167,6 +170,11 @@ class PublishedEventsArchitectureTest {
                     component(ResistancePhenotypesRecorded.class, "phenotypes"),
                     "phenotype codes, validated by the record"),
             Map.entry(component(ResultRecorded.class, "flags"), "ResultFlag codes; EventCodes"),
+            // Main-application plan M4.5 (section 5d, part (a)'s inventory table).
+            Map.entry(
+                    component(ReadAudited.class, "testCode"),
+                    "a test's configured code, from the request's validated filter; EventCodes"),
+            Map.entry(component(ReadAudited.class, "resultStatus"), "ENTERED or VERIFIED, validated by the record"),
             Map.entry(component(BulkDataLoaded.class, "source"), "a kebab-case code, validated by the record"));
 
     /** Every published event of today: what the publisher scan must find. */
@@ -181,7 +189,9 @@ class PublishedEventsArchitectureTest {
             QcRunRejectionCleared.class,
             ResistancePhenotypesRecorded.class,
             ResultRecorded.class,
-            BulkDataLoaded.class);
+            BulkDataLoaded.class,
+            // Main-application plan M4.5.
+            ReadAudited.class);
 
     /** Every class of the main output folder, in every package (round 2). */
     private static final JavaClasses PRODUCTION = MainOutput.importAll();
@@ -210,7 +220,7 @@ class PublishedEventsArchitectureTest {
     }
 
     @Test
-    void thePublisherScanFindsTodaysFourteenCalls() {
+    void thePublisherScanFindsTodaysFifteenCalls() {
         Published published = publishedTypes(PRODUCTION, mainSourceRoot());
 
         assertThat(published.references())
@@ -234,6 +244,8 @@ class PublishedEventsArchitectureTest {
                         application + "accessioning/internal/SampleService.java", 1,
                         application + "alerts/internal/NotificationService.java", 1,
                         application + "exports/internal/ExportService.java", 4,
+                        // Main-application plan M4.5: one audit row per patient-level read.
+                        application + "identity/ReadAudit.java", 1,
                         application + "qc/internal/QcEvaluationService.java", 5,
                         application + "results/internal/ResultService.java", 2,
                         application + "seed/internal/SyntheticSeeder.java", 1));
@@ -552,7 +564,9 @@ class PublishedEventsArchitectureTest {
                                     listener(AUDIT + "AuditLog", "on", QcRunRejectionCleared.class),
                                     listener(AUDIT + "AuditLog", "on", QcCorrectiveActionRecorded.class),
                                     listener(AUDIT + "AuditLog", "on", NotificationAcknowledged.class),
-                                    listener(AUDIT + "AuditLog", "on", ExportGenerated.class)))
+                                    listener(AUDIT + "AuditLog", "on", ExportGenerated.class),
+                                    // Main-application plan M4.5.
+                                    listener(AUDIT + "AuditLog", "on", ReadAudited.class)))
                     .collect(Collectors.toUnmodifiableSet()));
 
     @Test
@@ -1224,7 +1238,12 @@ class PublishedEventsArchitectureTest {
 
     // ==== Fixtures ====
 
-    /** A valid instance's arguments, per record with a reviewed String component (each valid in every other respect). */
+    /**
+     * A valid instance's arguments, per record with a reviewed String component (each valid in every other respect), and
+     * per record that implements {@code shared.AuditedEvent}, with or without a String component:
+     * {@code AuditActorRuleTest} (main-application plan M4.5) requires one for each and reads its
+     * {@code systemAllowed()} from it.
+     */
     static Map<Class<?>, Object[]> fixtures() {
         Map<Class<?>, Object[]> fixtures = new HashMap<>();
         fixtures.put(
@@ -1256,6 +1275,24 @@ class PublishedEventsArchitectureTest {
                 ResultRecorded.class,
                 new Object[] {id(), id(), id(), id(), id(), 1, List.of("HIGH"), Instant.EPOCH, id(), Instant.EPOCH});
         fixtures.put(BulkDataLoaded.class, new Object[] {"seed"});
+        // Main-application plan M4.5 (Codex round 3, finding 5): an AuditedEvent with no String component.
+        fixtures.put(NotificationAcknowledged.class, new Object[] {id(), id(), id(), id(), Instant.EPOCH});
+        // M4.5: a list read with both String components set, so that each can be replaced by a free text.
+        fixtures.put(ReadAudited.class, new Object[] {
+            id(),
+            Instant.EPOCH,
+            id(),
+            ReadKind.RESULTS_LISTED,
+            id(),
+            null,
+            50,
+            null,
+            "glucose",
+            "ENTERED",
+            LocalDate.of(2026, 11, 1),
+            LocalDate.of(2026, 11, 30),
+            ReadPage.FIRST
+        });
         return fixtures;
     }
 

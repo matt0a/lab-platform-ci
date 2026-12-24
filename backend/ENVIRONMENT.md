@@ -134,6 +134,15 @@ With one account (the `dev` and `demo` profiles, CI's browser stack and, until M
 
 **The seed's reset with two accounts** (step M4.2b). A reset (`labplatform.seed.reset=true`, in `dev` and `ci` only) first deletes the synthetic rows of the class B tables as the owner: it runs `SET LOCAL ROLE <owner>` on its own connection, inside its own transaction, and `SET LOCAL ROLE NONE` after. The runtime login may do that only if the database administrator granted it the owner's role without its rights: `GRANT <owner> TO <runtime login> WITH INHERIT FALSE, SET TRUE` (PostgreSQL 16 or later). Without that grant a reset while any class B table is one the seed can fill stops (whether or not it holds rows), writes nothing, and logs one line: "The reset cannot clear the history tables: the runtime account may not act as the database owner (ENVIRONMENT.md, Database accounts)." With one account the switch is skipped, and so it is when no class B table is one the seed can fill (none is yet): then the reset takes no role and needs no grant. Never grant this outside `dev` and the test databases; from step M4.4a the start check refuses it in any other profile. A developer who runs two accounts in `dev` must also switch Spring Boot's Docker Compose support off (`spring.docker.compose.enabled=false`) and set `spring.datasource.*` to the runtime login and `spring.flyway.user` and `spring.flyway.password` to the owner by hand: with Compose support on, Spring Boot takes the Compose database's own login for Flyway and ignores `spring.flyway.user`.
 
+## Audit log
+
+A read of a sample or a result (one sample, a sample looked up by its accession number, one result, a page of the results list) writes its audit record and commits it before the answer is written, so a record means "served or about to be served" (plan-main-app.md, section 5d, step M4.6). It can over-record, never under-record:
+
+- A server that stops between the commit and the answer leaves a record for an answer that was not delivered.
+- A `HEAD` request on one of the three `GET` reads (`/api/v1/samples/{id}`, `/api/v1/results/{id}`, `/api/v1/results`) runs the same handler, so it writes the same record although no body is sent.
+
+If the record cannot be saved, the read answers 503 (`audit-unavailable`) and shows nothing.
+
 ## Synthetic profiles only
 
 These settings work only in the `dev`, `demo` and `ci` profiles, which hold synthetic data. Startup stops if the seed is switched on in any other profile.

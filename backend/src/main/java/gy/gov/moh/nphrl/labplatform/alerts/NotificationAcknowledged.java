@@ -1,5 +1,6 @@
 package gy.gov.moh.nphrl.labplatform.alerts;
 
+import gy.gov.moh.nphrl.labplatform.shared.AuditedEvent;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
@@ -17,7 +18,8 @@ import java.util.UUID;
  * @param occurredAt the stored acknowledgement time
  */
 public record NotificationAcknowledged(
-        UUID eventId, UUID departmentId, UUID notificationId, UUID actorId, Instant occurredAt) {
+        UUID eventId, UUID departmentId, UUID notificationId, UUID actorId, Instant occurredAt)
+        implements AuditedEvent {
 
     public NotificationAcknowledged {
         Objects.requireNonNull(eventId, "eventId");

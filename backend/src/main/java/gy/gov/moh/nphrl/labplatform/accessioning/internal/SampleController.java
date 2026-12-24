@@ -1,6 +1,12 @@
 package gy.gov.moh.nphrl.labplatform.accessioning.internal;
 
+import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
+import gy.gov.moh.nphrl.labplatform.identity.Audited;
 import gy.gov.moh.nphrl.labplatform.identity.IdempotentCreates;
+import gy.gov.moh.nphrl.labplatform.identity.Permission;
+import gy.gov.moh.nphrl.labplatform.identity.ReadAudit;
+import gy.gov.moh.nphrl.labplatform.identity.ReadAuditExempt;
+import gy.gov.moh.nphrl.labplatform.identity.ReadKind;
 import gy.gov.moh.nphrl.labplatform.shared.ApiDocs;
 import gy.gov.moh.nphrl.labplatform.shared.JsonRequestReader;
 import io.swagger.v3.oas.annotations.Operation;
@@ -12,8 +18,10 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import java.io.InputStream;
+import java.util.Optional;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -24,8 +32,14 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Sample registration and lookup (plan §2.4, steps S1.8 and S1.13b). The accession lookup takes the number in the
- * body ({@code POST /samples/lookup}, D37); {@code GET /samples/{id}} takes the internal id. {@code @PreAuthorize} is only a coarse gate (the
- * permission in at least one department); {@link SampleService} checks the department itself.
+ * body ({@code POST /samples/lookup}, D37); {@code GET /samples/{id}} takes the internal id. The coarse gate (the
+ * permission in at least one department) is {@code @PreAuthorize} on the create and on {@code getSample}, and the same
+ * check made first inside the lookup; {@link SampleService} checks the department itself.
+ *
+ * <p>The two reads answer an audited sample (main-application plan, section 5d, step M4.6): each obtains its answer from
+ * {@link ReadAudit} after the service's transaction has ended, so the audit row has committed before any byte of the
+ * sample is written. The lookup also records its refusals ({@code found: false}), so its coarse check is made inside
+ * the method, where the refusal can be recorded. The create is not read-audited ({@link ReadAuditExempt}).
  *
  * <p>The body is read as a raw stream by {@link JsonRequestReader}, not bound with {@code @Valid @RequestBody}:
  * Spring MVC logs bound arguments and binding errors at DEBUG, and those would quote patient codes and accession
@@ -36,16 +50,30 @@ import org.springframework.web.bind.annotation.RestController;
 @Tag(name = "accessioning", description = "Sample registration")
 class SampleController {
 
+    /**
+     * Why the create is not read-audited; the same text is on {@code ReadAuditArchitectureTest}'s
+     * {@code READ_AUDIT_EXEMPT_ALLOW_LIST}.
+     */
+    static final String CREATE_EXEMPT =
+            "a create answers the record its caller has just saved, and a replay returns the"
+                    + " stored answer only to the caller who made it (IdempotentCreates); it reads no record of anyone else";
+
+    /** The message of the coarse refusal (the 403 problem body is fixed and does not show it). */
+    private static final String NOT_PERMITTED = "Not permitted.";
+
     private final JsonRequestReader reader;
     private final SampleService service;
+    private final ReadAudit readAudit;
 
-    SampleController(JsonRequestReader reader, SampleService service) {
+    SampleController(JsonRequestReader reader, SampleService service, ReadAudit readAudit) {
         this.reader = reader;
         this.service = service;
+        this.readAudit = readAudit;
     }
 
     @PostMapping
     @PreAuthorize("hasAuthority('SAMPLE_REGISTER')")
+    @ReadAuditExempt(CREATE_EXEMPT)
     @Operation(
             operationId = "createSample",
             summary = "Register a sample",
@@ -110,8 +138,9 @@ class SampleController {
         return ResponseEntity.status(created.status()).body(created.body());
     }
 
+    // No @PreAuthorize here (plan M4.6): the same coarse check runs first inside the method, so that its refusal is
+    // recorded (found: false) before the 403 is answered. Spring would refuse before the method ran.
     @PostMapping("/lookup")
-    @PreAuthorize("hasAuthority('RESULT_READ')")
     @Operation(
             operationId = "lookupSample",
             summary = "Find a sample by accession number",
@@ -138,10 +167,24 @@ class SampleController {
                     @Content(
                             mediaType = MediaType.APPLICATION_JSON_VALUE,
                             schema = @Schema(implementation = LookupSampleRequest.class)))
-    SampleResponse lookupSample(InputStream body) {
+    Audited<SampleResponse> lookupSample(InputStream body) {
+        // 1. The coarse check, before the body is read: without RESULT_READ anywhere, a recorded 403 whatever the body.
+        if (!AccessContextHolder.require().hasPermission(Permission.RESULT_READ)) {
+            readAudit.denied(ReadKind.SAMPLE_LOOKED_UP);
+            throw new AccessDeniedException(NOT_PERMITTED);
+        }
+        // 2. A malformed body is a 400 and no row.
         LookupSampleRequest request =
                 reader.read(body, LookupSampleRequest.class).value();
-        return service.findByAccessionNo(request.accessionNo());
+        // 3. Every refusal of the service is the same empty result (register item 104): one found:false row and the
+        // same 404 for an unknown number and a refused one, whatever the reason; no exception type is read here.
+        Optional<SampleResponse> sample = service.lookupByAccessionNo(request.accessionNo());
+        if (sample.isEmpty()) {
+            readAudit.denied(ReadKind.SAMPLE_LOOKED_UP);
+            throw SampleService.sampleNotFound();
+        }
+        // 4. Found: recorded with the sample's own id and department, then answered.
+        return readAudit.detail(ReadKind.SAMPLE_LOOKED_UP, sample.get());
     }
 
     @GetMapping("/{id}")
@@ -161,9 +204,9 @@ class SampleController {
             description = "No such sample in a department where you may read results (the same answer whether or not"
                     + " it exists elsewhere)",
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
-    SampleResponse getSample(
+    Audited<SampleResponse> getSample(
             @Parameter(description = "Sample id", schema = @Schema(type = "string", format = "uuid")) @PathVariable
                     String id) {
-        return service.findById(id);
+        return readAudit.detail(ReadKind.SAMPLE_VIEWED, service.findById(id));
     }
 }

@@ -1,5 +1,6 @@
 package gy.gov.moh.nphrl.labplatform.shared;
 
+import java.net.URI;
 import java.util.Comparator;
 import java.util.List;
 import org.springframework.http.HttpStatus;
@@ -23,6 +24,17 @@ public final class Problems {
     public static final String RETIRED_TEST_TITLE = "Test no longer offered";
 
     public static final String RETIRED_TEST_DETAIL = "This test is no longer offered.";
+
+    /**
+     * The problem type of {@link #auditUnavailable()} (main-application plan, section 5d, part (c); step M4.5): a
+     * relative URI, stable, never resolved by clients.
+     */
+    public static final URI AUDIT_UNAVAILABLE_TYPE = URI.create("/problems/audit-unavailable");
+
+    public static final String AUDIT_UNAVAILABLE_TITLE = "Could not record this view";
+
+    public static final String AUDIT_UNAVAILABLE_DETAIL =
+            "The record of who viewed this could not be saved, so nothing was shown. Try again in a moment.";
 
     private Problems() {}
 
@@ -87,6 +99,20 @@ public final class Problems {
      */
     public static ErrorResponseException retiredTest() {
         return conflict(RETIRED_TEST_TITLE, RETIRED_TEST_DETAIL);
+    }
+
+    /**
+     * 503 {@code audit-unavailable} (main-application plan, section 5d, parts (b) and (c); step M4.5): the audit row of a
+     * patient-level read could not be committed because the database failed, so the answer is not written. A new
+     * exception each call, with a fixed type, title and detail and no cause; {@code ApiExceptionHandler} writes it
+     * through its inherited {@code ErrorResponseException} handling.
+     */
+    public static ErrorResponseException auditUnavailable() {
+        ProblemDetail problem =
+                ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, AUDIT_UNAVAILABLE_DETAIL);
+        problem.setType(AUDIT_UNAVAILABLE_TYPE);
+        problem.setTitle(AUDIT_UNAVAILABLE_TITLE);
+        return response(HttpStatus.SERVICE_UNAVAILABLE, problem);
     }
 
     private static ErrorResponseException response(HttpStatus status, ProblemDetail problem) {

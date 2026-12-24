@@ -473,6 +473,11 @@ class OpenApiSpecIT extends OpenApiSpecTestSupport {
                         "QC_CORRECTIVE_ACTION_RECORDED",
                         "NOTIFICATION_ACKNOWLEDGED",
                         "EXPORT_CREATED",
+                        // M4.5: the four patient-level reads.
+                        "SAMPLE_VIEWED",
+                        "SAMPLE_LOOKED_UP",
+                        "RESULTS_LISTED",
+                        "RESULT_VIEWED",
                         // M4.2: written only by the database's purge function.
                         "AUDIT_PURGED");
         assertThat(operation.at("/parameters/2/schema/format").asString()).isEqualTo("date");
