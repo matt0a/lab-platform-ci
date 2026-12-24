@@ -104,6 +104,95 @@ public final class PlantedRecordReaderUse {
         }
     }
 
+    /** Code review round 3, suggestion 7 (b): the reviewer's form, the class by name, then its field read reflectively. */
+    public static final class ByClassForName {
+
+        private ByClassForName() {}
+
+        static Object audience() throws ReflectiveOperationException {
+            return Class.forName("gy.gov.moh.nphrl.labplatform.privacy." + "Audience")
+                    .getField("RECORD_" + "READER")
+                    .get(null);
+        }
+    }
+
+    /** The same through a field it is given: only {@code Field.get} is in its code. */
+    public static final class ByFieldGet {
+
+        private ByFieldGet() {}
+
+        static Object audience(java.lang.reflect.Field constant) throws IllegalAccessException {
+            return constant.get(null);
+        }
+    }
+
+    /** Through a method handle found by name, from a class it is given. */
+    public static final class ByMethodHandles {
+
+        private ByMethodHandles() {}
+
+        static Object audience(Class<?> type) throws Throwable {
+            return java.lang.invoke.MethodHandles.lookup()
+                    .findStaticGetter(type, "RECORD_" + "READER", type)
+                    .invoke();
+        }
+    }
+
+    /** The self-attack's careless spelling of the same: a getter handle made from a field it is given. */
+    public static final class ByUnreflect {
+
+        private ByUnreflect() {}
+
+        static Object audience(java.lang.reflect.Field constant) throws Throwable {
+            return java.lang.invoke.MethodHandles.lookup()
+                    .unreflectGetter(constant)
+                    .invoke();
+        }
+    }
+
+    /**
+     * The self-attack's find V20 (code review round 3): the static {@code Enum.valueOf(Class, String)} called through
+     * another enum of {@code privacy}, so the call's owner in the class file is {@code ChangeBasis}, not {@code Enum}.
+     */
+    public static final class ThroughAnotherEnum {
+
+        private ThroughAnotherEnum() {}
+
+        static <T extends Enum<T>> T audience(Class<T> type) {
+            return ChangeBasis.valueOf(type, "RECORD_" + "READER");
+        }
+    }
+
+    /** Code review round 4, suggestion 5 (a): the class literal of an array of audiences, compared by its base type. */
+    public static final class ThroughTheArrayLiteral {
+
+        private ThroughTheArrayLiteral() {}
+
+        static Class<?> arrayType() {
+            return Audience[].class;
+        }
+    }
+
+    /** Code review round 4, suggestion 5 (c): the class of a value typed {@code Object} (owner {@code Object}). */
+    public static final class ThroughGetClass {
+
+        private ThroughGetClass() {}
+
+        static Class<?> type(Object given) {
+            return given.getClass();
+        }
+    }
+
+    /** The same through a value typed {@code Enum} (owner {@code Enum}). */
+    public static final class ThroughEnumGetClass {
+
+        private ThroughEnumGetClass() {}
+
+        static Class<?> type(Enum<?> given) {
+            return given.getClass();
+        }
+    }
+
     /** The control: reads FIGURES_ONLY, declares and passes the type, hands it to the engine. */
     public static final class UsesFiguresOnlyAndTheEngine {
 

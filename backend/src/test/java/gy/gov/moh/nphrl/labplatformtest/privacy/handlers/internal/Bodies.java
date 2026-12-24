@@ -15,4 +15,7 @@ final class Bodies {
 
     /** The control. */
     record ShownBody(ShownCount count) {}
+
+    /** The control of the mapped default method (code review round 3, suggestion 6). */
+    record ShownDefault(ShownCount count) {}
 }

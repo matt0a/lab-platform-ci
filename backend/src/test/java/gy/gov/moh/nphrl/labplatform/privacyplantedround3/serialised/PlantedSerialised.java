@@ -19,6 +19,17 @@ public final class PlantedSerialised {
         ShownCount open();
     }
 
+    /**
+     * Code review round 3, suggestion 6: a second public API interface whose method answers a raw count, so the test can
+     * show that an API root is walked through its methods (and the count found) without being refused itself.
+     */
+    public interface CountingView {
+        RawPart part();
+    }
+
+    /** The raw count an API method answers. */
+    record RawPart(long count) {}
+
     /** The runtime class Jackson would write. */
     record SummaryImpl(ShownCount open, long total) implements SummaryView {}
 

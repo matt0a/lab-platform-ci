@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.AccessTarget;
+import com.tngtech.archunit.core.domain.Dependency;
 import com.tngtech.archunit.core.domain.JavaAccess;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
@@ -70,15 +71,22 @@ import java.util.concurrent.atomic.DoubleAdder;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.context.annotation.Bean;
 import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.http.ProblemDetail;
 import org.springframework.stereotype.Controller;
+import org.springframework.web.ErrorResponse;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.service.annotation.HttpExchange;
 
 /**
  * The privacy threshold's architecture rules (plan stage 4, (f); step M4.8a). They hold the contract of the
- * {@code privacy} module, so that a figure cannot skip the engine:
+ * {@code privacy} module, to make it hard for a raw count in the listed packages to reach an HTTP answer or a named
+ * file except through the shown types; a net over declarations, not a proof (what it does not hold is listed after the
+ * rules):
  *
  * <ol>
  *   <li><b>The constructor rule.</b> No main class but {@code privacy.SmallCounts} calls (or references) a shown type's
@@ -104,20 +112,57 @@ import org.springframework.web.bind.annotation.RequestMapping;
  *       {@link #JACKSON_ALLOW_LIST} or {@link #CLOSED_TYPE_ALLOW_LIST}. Generics fail closed (C): a binding that cannot
  *       be resolved, or an expansion stopped at the cap, is a problem.
  *       Its roots are computed as the framework computes them (before round 3): every handler method Spring registers
- *       ({@code @RequestMapping} and {@code @ExceptionHandler} over a controller's whole hierarchy, an advice's
- *       {@code @ExceptionHandler} methods), every type of a listed top-level package code outside can name, with its
- *       public static methods, and the named file writers. A handler's answer is a serialised value: a public interface
- *       there is refused, since Jackson writes the runtime class.
+ *       ({@code @RequestMapping}, {@code @HttpExchange} and {@code @ExceptionHandler} over a controller's whole
+ *       hierarchy, static methods included, an advice's {@code @ExceptionHandler} methods), every type of a listed
+ *       top-level package code outside can name, with its public static methods, and the named file writers. A
+ *       handler's answer is a serialised value: a public interface there is refused, since Jackson writes the runtime
+ *       class.
  *   <li><b>Rule A, the audience.</b> Outside {@code privacy..} no main class uses the type {@code Audience} in any way
  *       unless on {@link #AUDIENCE_USERS}. Inside it, deny by default: a class not on
  *       {@link #RECORD_READER_ACCESSORS_IN_PRIVACY} may, of {@code Audience}, read {@code FIGURES_ONLY}, call
- *       {@code leavingDepartment()} and declare or pass the type, and makes no enum reflection. Only
+ *       {@code leavingDepartment()} and declare or pass the type, and makes no enum reflection and no reflection by
+ *       name (nor {@code getClass} on a value typed {@code Object} or an enum); no class of {@code privacy} holds an
+ *       audience in an instance field or record component, takes one in a public setter or an {@code @Value}
+ *       parameter, or in any parameter of a type configuration or Jackson binds (by declared types). Only
  *       {@code PrivacyConfiguration} constructs an engine or its settings, and nothing extends an engine.
  *   <li><b>Jackson and the other routes to a body.</b> No main class uses Jackson's data binding, Boot's Jackson support
- *       or a message converter unless on {@link #JACKSON_USERS}; the Jackson settings equal {@link #JACKSON_SETTINGS};
- *       in the listed packages no class sets a Problem Details property or uses another route to a body (a servlet
- *       response, a functional route, an emitter, an outbound client, an actuator endpoint, messaging) unless reviewed.
+ *       or a message converter unless on {@link #JACKSON_USERS}; and no main class, listed or not, is assignable to one
+ *       of the hook types on {@link #JACKSON_HOOK_SUPERTYPES} (a module, a serializer, a customiser, a converter, the
+ *       mapper or its builder, {@code WebMvcConfigurer}, {@code ResponseBodyAdvice}), carries one of Boot's Jackson
+ *       annotations, or declares a {@code @Bean} method whose declared answer is assignable to a hook type, unless
+ *       reviewed; and no Jackson module is registered in the main resources' {@code META-INF/services}. The Jackson
+ *       and actuator settings of the {@code application*.properties}, {@code .yaml} and {@code .yml} files under the
+ *       main resources (any depth, every document, every value) equal {@link #JACKSON_SETTINGS} and
+ *       {@link #MANAGEMENT_SETTINGS}. Problem Details are held by type (B9: in the listed packages only a reviewed set
+ *       of members; in all main code no unreviewed property, no subclass of {@code ProblemDetail}, no body or message
+ *       arguments of one's own). In the listed packages no class depends on, or is assignable to, another route to a
+ *       body (a servlet response, a filter or interceptor, a functional route, an emitter, an outbound client, an
+ *       actuator endpoint, a health contributor, error attributes, messaging, a view) unless reviewed.
  * </ol>
+ *
+ * <p><b>What these rules do not hold</b> (each a stated limit; the evidence of M4.8a lists them with their reasons):
+ *
+ * <ul>
+ *   <li>Text of any kind: titles, details, {@code instance} and {@code type} URIs, message arguments' text, headers,
+ *       {@code String} answers, health status codes, email text: step M4.10f's rule over number-to-text (D278).
+ *   <li>Code outside the listed packages, for the type rule and the route rule. The rules that cover ALL main code are:
+ *       the constructor and accessor rules, the narrow-reader rule, rule A, the Problem Details properties and types
+ *       (B9 (2) and (3)), the Jackson rules and the settings.
+ *   <li>A route reached through a helper outside the list that a listed class calls without naming the route type in
+ *       its own class file (an application supertype carrying the route is refused by assignability).
+ *   <li>Handlers registered by code ({@code registerMapping}, a {@code HandlerMapping} bean, a return-value handler).
+ *   <li>Decisions made at run time: a {@code @Bean} declared to answer {@code Object} or another non-hook type, a
+ *       {@code BeanPostProcessor} that swaps a bean, a library's own registration ({@code ServiceLoader}, its own
+ *       auto-configuration or mix-ins), reflection outside {@code privacy}.
+ *   <li>Deployment settings and settings files not named {@code application*}: {@code spring.config.import},
+ *       {@code @PropertySource}, an {@code EnvironmentPostProcessor}, environment variables, the command line.
+ *   <li>File writers other than those on {@link #FILE_WRITERS}.
+ *   <li>Reviewed {@code property:} helpers, judged by their reason, not by their callers (a caller can pass any value
+ *       to {@code ExportProblems.tooManyRows(int)}).
+ *   <li>Inside {@code privacy}: an audience held as {@code Object} or captured by a lambda, and Java deserialisation.
+ *   <li>Generally: the rules read declarations and class files; they show each planted case refused, not that no other
+ *       spelling exists.
+ * </ul>
  *
  * <p>Each rule passes on the main classes and is red on its planted violations (test sources: the packages named
  * {@code privacyplanted*} and {@code labplatformtest.privacy}, and {@code privacy.Planted*}, which must sit in
@@ -132,7 +177,12 @@ class PrivacyArchitectureTest {
 
     private static final String PRIVACY = APP + ".privacy";
 
-    /** The test-only tree of planted classes that carry Spring stereotypes, outside the main package (no scan finds it). */
+    /**
+     * The test-only tree of planted classes that carry Spring stereotypes, outside the main package (the application's
+     * scan does not reach it), each nested in a {@code @TestConfiguration} holder so that Spring Boot's test filter
+     * leaves it out of any test's component scan, as {@code TestSourceStereotypesTest} requires (code review round 3,
+     * item 10).
+     */
     static final String PLANTED_WEB_TREE = "gy.gov.moh.nphrl.labplatformtest.privacy";
 
     private static final String SMALL_COUNTS = PRIVACY + ".SmallCounts";
@@ -188,12 +238,12 @@ class PrivacyArchitectureTest {
      * The answer side's reviewed exceptions to B's member and annotation rules, each with its reason (privacy review,
      * finding 1 (b); deny by default since code review round 2). Keys, as tight as the refusals (before round 3,
      * suggestion 9): {@code method: <declaring type>#<method>} for a public instance method beyond a record's accessors
-     * (declared or inherited, keyed by the type that declares it); {@code jackson: <type>@<annotation's full name>} for a
-     * Jackson annotation on a type; {@code jackson: <type>.<member>@<annotation's full name>} for one on a field, method,
+     * (declared or inherited, keyed by the type that declares it); {@code jackson: <type> as <annotation's full name>} for a
+     * Jackson annotation on a type; {@code jackson: <type>.<member> as <annotation's full name>} for one on a field, method,
      * record component or parameter ({@code <init>} for a constructor). Types by name below the application's package.
      */
     static final Map<String, String> JACKSON_ALLOW_LIST = Map.of(
-            "jackson: alerts.internal.NotificationResponse$Subject@com.fasterxml.jackson.annotation.JsonInclude",
+            "jackson: alerts.internal.NotificationResponse$Subject as com.fasterxml.jackson.annotation.JsonInclude",
             "@JsonInclude(NON_NULL) leaves out the fields that do not apply to the subject's type (ids, a time, a test);"
                     + " it removes members and writes no value, and no member of Subject holds a number (S3b.11).");
 
@@ -714,12 +764,12 @@ class PrivacyArchitectureTest {
                 Map.of(),
                 Map.of(),
                 Map.of(
-                        "jackson: " + overrides + "Ordinal@com.fasterxml.jackson.annotation.JsonFormat",
+                        "jackson: " + overrides + "Ordinal as com.fasterxml.jackson.annotation.JsonFormat",
                         "planted: the review admits it"),
                 Map.of());
         assertThat(reviewed.problems()).doesNotContain("jackson: " + overrides + "Ordinal (@JsonFormat)");
         assertThat(reviewed.usedAllowances())
-                .containsExactly("jackson: " + overrides + "Ordinal@com.fasterxml.jackson.annotation.JsonFormat");
+                .containsExactly("jackson: " + overrides + "Ordinal as com.fasterxml.jackson.annotation.JsonFormat");
     }
 
     /**
@@ -792,51 +842,318 @@ class PrivacyArchitectureTest {
                 .contains(reopened + "ShownLeaf", reopened + "ClosedLeaf", reopened + "ClosedFinal");
     }
 
-    /**
-     * Problem Details are written from values set at run time ({@code ProblemDetail.setProperty}, an
-     * {@code ErrorResponse} builder's {@code property}), which no type rule can read; in the listed packages only the
-     * classes on {@link #PROBLEM_PROPERTY_ALLOW_LIST} set one (self-attack, round 2).
+    // ------------------------------------------------------------------ B9: Problem Details, deny by default by type
+
+    /*
+     * B9, deny by default since code review round 3 (finding 1). Problem Details are written from values set at run time,
+     * which no type rule can read, and shared.internal.ApiExceptionHandler writes the body of every application
+     * ErrorResponseException, whatever module throws it. Round 2 matched the exact owner ProblemDetail and the names
+     * setProperty/setProperties; a write into the live map getProperties() returns, an unqualified call inside a subclass
+     * (whose owner is the subclass) and a subclass with a getter passed it. Three rules now, each matched by TYPE
+     * (assignability), never by an exact owner: problemDetailAccessesIn (the listed packages, every member but a short
+     * reviewed set), problemPropertyKeys (all main code, the properties), problemTypes (all main code, the types).
      */
-    static ArchRule noProblemPropertyIn(List<String> packages, Set<String> allowed) {
-        return noClasses()
-                .that(DescribedPredicate.describe(
-                        "are in " + packages + " and whose top-level class is not on " + allowed,
-                        (JavaClass type) -> packages.stream()
-                                        .anyMatch(prefix ->
-                                                relative(type.getPackageName()).equals(prefix)
-                                                        || relative(type.getPackageName())
-                                                                .startsWith(prefix + "."))
-                                && !allowed.contains(topLevel(type))))
-                .should()
-                .accessTargetWhere(DescribedPredicate.describe(
-                        "a Problem Details property setter",
-                        access ->
-                                (access.getTargetOwner().getFullName().equals("org.springframework.http.ProblemDetail")
-                                                && Set.of("setProperty", "setProperties")
-                                                        .contains(access.getTarget()
-                                                                .getName()))
-                                        || (access.getTargetOwner()
-                                                        .getFullName()
-                                                        .equals("org.springframework.web.ErrorResponse$Builder")
-                                                && access.getTarget().getName().equals("property"))))
-                .because("a property set at run time can carry a raw count past the type rule");
+
+    /**
+     * The members of {@code ProblemDetail} (or of a type assignable to it) a class of the listed packages may access,
+     * each with its reason (code review round 3, finding 1). Today's listed code (alerts) uses none of them: these are
+     * the reviewed set the main session named, nothing more. The title and detail are text: a count turned into text is
+     * held by M4.10f's rule over number-to-text (D278), not here.
+     */
+    static final Map<String, String> PROBLEM_DETAIL_MEMBERS = Map.of(
+            "forStatus", "Makes a problem from its status alone; no value of the caller's but the status.",
+            "forStatusAndDetail",
+                    "Makes a problem from its status and a detail text (text: M4.10f's, not this rule's).",
+            "setTitle", "Sets the title, a text (M4.10f's, not this rule's).",
+            "setDetail", "Sets the detail, a text (M4.10f's, not this rule's).",
+            "setType", "Sets the type, a URI naming the kind of problem (a URI is text: M4.10f's).",
+            "setInstance", "Sets the instance, a URI (a URI is text: M4.10f's).",
+            "getStatus", "Reads the status code back.");
+
+    /** The members that read or write a Problem Details answer's properties, which Jackson writes as top-level fields. */
+    static final Set<String> PROBLEM_PROPERTY_MEMBERS = Set.of("getProperties", "setProperty", "setProperties");
+
+    private static final String FIXED_FIELD_ERRORS =
+            "Sets \"errors\" to field errors whose messages are fixed texts, never a submitted value or a count (a"
+                    + " text slot is M4.10f's)";
+
+    /**
+     * The main methods that read or write a Problem Details property, keyed {@code property: <class>#<method>(<raw parameter types>)}
+     * (class below the application's package, the method that makes the access, {@code <init>} for a constructor, with
+     * its raw parameter types so that a key names one overload: code review round 4, suggestion 4), each with
+     * its reason (code review round 3, suggestion 9, and finding 1 by type in all main code: a helper of an unlisted
+     * module, such as {@code shared.Problems}, could otherwise carry a count a listed package hands it). Computed from
+     * the class files on 24 Dec 2026; the test asserts the keys used equal this list exactly.
+     */
+    static final Map<String, String> PROBLEM_PROPERTY_ALLOW_LIST = Map.of(
+            "property: shared.Problems#invalid(java.util.List)",
+            FIXED_FIELD_ERRORS + "; used by every module's validation, alerts' included.",
+            "property: shared.Problems#malformed()",
+            "Sets \"errors\" to an empty list.",
+            "property: shared.Problems#tooComplex()",
+            "Sets \"errors\" to an empty list.",
+            "property: identity.internal.LoginProblems#invalid(java.util.List)",
+            FIXED_FIELD_ERRORS + "; the sign-in form.",
+            "property: identity.internal.LoginProblems#malformed()",
+            "Sets \"errors\" to an empty list.",
+            "property: config.internal.DepartmentConfigService#testMissing()",
+            FIXED_FIELD_ERRORS + "; one fixed field error.",
+            "property: exports.internal.ExportProblems#tooManyRows(int)",
+            "Sets \"maxRows\", the configured export row limit: a setting, not a count of people (R8). The one raw"
+                    + " number a Problem Details answer carries today; M4.11c's review of exports reads it again.");
+
+    /**
+     * Reviewed exceptions to {@link #problemTypes}, keyed {@code subclass: <class>} or {@code override: <class>#<method>}.
+     * Empty: no main class extends {@code ProblemDetail} or declares the body of an {@code ErrorResponse} (read 24 Dec
+     * 2026).
+     */
+    static final Map<String, String> PROBLEM_TYPE_ALLOW_LIST = Map.of();
+
+    /**
+     * The {@code ErrorResponse} methods whose override changes the detail or title Spring writes (code review round 4,
+     * suggestion 6; none is final in spring-web 7.0.12): the message arguments (both overloads) and the message codes.
+     * Refused by {@link #problemTypes} beside {@code getBody} and {@code updateAndGetBody}.
+     */
+    static final Set<String> MESSAGE_OVERRIDES =
+            Set.of("getDetailMessageArguments", "getDetailMessageCode", "getTitleMessageCode");
+
+    /**
+     * Rule B9 (1), in the listed packages: every access to a member of {@code ProblemDetail} or of a type assignable to
+     * it (so an unqualified call inside a subclass, whose owner is the subclass; a field of a subclass; a constructor) is
+     * refused, except the members on {@code members}; the property members, and an {@code ErrorResponse.Builder}'s
+     * {@code property}, are admitted only by their key on {@code propertyKeys}. One line per refused access:
+     * {@code problem detail: <class>#<method>(<raw parameter types>) (<owner>.<member>)}.
+     */
+    static Set<String> problemDetailAccessesIn(
+            JavaClasses classes, List<String> packages, Set<String> members, Set<String> propertyKeys) {
+        Set<String> problems = new TreeSet<>();
+        for (JavaClass type : classes) {
+            if (!inPackages(type, packages)) {
+                continue;
+            }
+            for (JavaAccess<?> access : type.getAccessesFromSelf()) {
+                String name = access.getTarget().getName();
+                boolean problemDetail = assignableTo(access.getTargetOwner(), ProblemDetail.class);
+                boolean builderProperty = isBuilderProperty(access);
+                if (!problemDetail && !builderProperty) {
+                    continue;
+                }
+                if (problemDetail && members.contains(name)) {
+                    continue;
+                }
+                boolean property = builderProperty || PROBLEM_PROPERTY_MEMBERS.contains(name);
+                if (property && propertyKeys.contains(propertyKey(access))) {
+                    continue;
+                }
+                problems.add("problem detail: " + originName(access) + " ("
+                        + relative(access.getTargetOwner().getName()) + "."
+                        + name + ")");
+            }
+        }
+        return problems;
     }
 
-    /** The classes of the listed packages that may set a Problem Details property, each with its reason. Empty. */
-    static final Map<String, String> PROBLEM_PROPERTY_ALLOW_LIST = Map.of();
+    /**
+     * Rule B9 (2), in all the classes given: the key of every access that reads or writes a Problem Details property
+     * ({@link #PROBLEM_PROPERTY_MEMBERS} on a type assignable to {@code ProblemDetail}, or {@code property} on a type
+     * assignable to {@code ErrorResponse.Builder}), {@code property: <class>#<method>(<raw parameter types>)}. The rule refuses each key not
+     * on {@link #PROBLEM_PROPERTY_ALLOW_LIST}.
+     */
+    static Set<String> problemPropertyKeys(JavaClasses classes) {
+        Set<String> keys = new TreeSet<>();
+        for (JavaClass type : classes) {
+            for (JavaAccess<?> access : type.getAccessesFromSelf()) {
+                boolean property =
+                        PROBLEM_PROPERTY_MEMBERS.contains(access.getTarget().getName())
+                                && assignableTo(access.getTargetOwner(), ProblemDetail.class);
+                if (property || isBuilderProperty(access)) {
+                    keys.add(propertyKey(access));
+                }
+            }
+        }
+        return keys;
+    }
+
+    /**
+     * Rule B9 (3), in all the classes given: a class assignable to {@code ProblemDetail} other than {@code ProblemDetail}
+     * itself ({@code subclass: <class>}: Jackson writes its getters and fields, with no call at all), and a class
+     * assignable to {@code ErrorResponse} that declares {@code getBody()} or {@code updateAndGetBody(MessageSource,
+     * Locale)} ({@code override: <class>#<method>}: the body Spring's handler writes), or one of
+     * {@link #MESSAGE_OVERRIDES} (the detail's message arguments and codes). Bridges and synthetic methods are
+     * skipped; a covariant override is the real method beside its bridge.
+     */
+    static Set<String> problemTypes(JavaClasses classes) {
+        Set<String> problems = new TreeSet<>();
+        for (JavaClass javaClass : classes) {
+            Class<?> type = load(javaClass.getName());
+            String name = relative(type.getName());
+            if (type != ProblemDetail.class && ProblemDetail.class.isAssignableFrom(type)) {
+                problems.add("subclass: " + name);
+            }
+            if (ErrorResponse.class.isAssignableFrom(type)) {
+                for (Method method : type.getDeclaredMethods()) {
+                    boolean body = method.getName().equals("getBody") && method.getParameterCount() == 0;
+                    boolean updated = method.getName().equals("updateAndGetBody") && method.getParameterCount() == 2;
+                    boolean message = MESSAGE_OVERRIDES.contains(method.getName());
+                    if ((body || updated || message) && !method.isSynthetic() && !method.isBridge()) {
+                        problems.add("override: " + name + "#" + method.getName());
+                    }
+                }
+            }
+        }
+        return problems;
+    }
+
+    private static boolean isBuilderProperty(JavaAccess<?> access) {
+        return Set.of("property", "properties").contains(access.getTarget().getName())
+                && assignableTo(access.getTargetOwner(), ErrorResponse.Builder.class);
+    }
+
+    /**
+     * The key of a property access: the method that makes it, with its raw parameter types (code review round 4,
+     * suggestion 4: a key names one overload, not every method of the name).
+     */
+    private static String propertyKey(JavaAccess<?> access) {
+        return "property: " + originName(access);
+    }
+
+    /** {@code <class>#<method>(<raw parameter types>)} of the code unit that makes the access. */
+    private static String originName(JavaAccess<?> access) {
+        JavaCodeUnit origin = access.getOrigin();
+        return relative(origin.getOwner().getName()) + "#" + origin.getName() + "("
+                + origin.getRawParameterTypes().stream().map(JavaClass::getName).collect(Collectors.joining(","))
+                + ")";
+    }
 
     @Test
     void noListedClassSetsAProblemProperty() {
-        noProblemPropertyIn(FIGURE_PACKAGES, PROBLEM_PROPERTY_ALLOW_LIST.keySet())
-                .check(PRODUCTION);
+        assertThat(problemDetailAccessesIn(
+                        PRODUCTION,
+                        FIGURE_PACKAGES,
+                        PROBLEM_DETAIL_MEMBERS.keySet(),
+                        PROBLEM_PROPERTY_ALLOW_LIST.keySet()))
+                .isEmpty();
+        // Round 2's planted case and its control, under the deny-by-default rule.
         JavaClasses planted = new ClassFileImporter()
                 .withImportOption(ImportOption.Predefined.ONLY_INCLUDE_TESTS)
                 .importPackages(APP + "." + ROUND_2 + "attack");
-        assertThat(violatingClasses(
-                        noProblemPropertyIn(List.of(ROUND_2 + "attack"), Set.of())
-                                .evaluate(planted),
-                        planted))
-                .containsExactly(APP + "." + ROUND_2 + "attack.PlantedProblem$SetsAProperty");
+        assertThat(problemDetailAccessesIn(
+                        planted, List.of(ROUND_2 + "attack"), PROBLEM_DETAIL_MEMBERS.keySet(), Set.of()))
+                .containsExactly("problem detail: " + ROUND_2 + "attack.PlantedProblem$SetsAProperty#problem()"
+                        + " (org.springframework.http.ProblemDetail.setProperty)");
+    }
+
+    /**
+     * Code review round 3, finding 1: the careless forms are refused, each by type. (a) a write into the live map of an
+     * exception's body; (b) a subclass calling {@code setProperty} unqualified; (c) a subclass with a getter and no call;
+     * an override of {@code getBody()} and of {@code updateAndGetBody}; a builder's {@code property}. The control, a
+     * {@code ProblemDetail.forStatusAndDetail(...)} that only sets the title, is in no rule's report.
+     */
+    @Test
+    void problemDetailsAreHeldByTypeInTheListedPackagesAndInAllMainCode() {
+        String problems = ROUND_4 + "problems.PlantedProblems$";
+        JavaClasses planted = new ClassFileImporter()
+                .withImportOption(ImportOption.Predefined.ONLY_INCLUDE_TESTS)
+                .importPackages(APP + "." + ROUND_4 + "problems");
+
+        // (1) the listed packages: every member but the reviewed set.
+        assertThat(problemDetailAccessesIn(
+                        planted, List.of(ROUND_4 + "problems"), PROBLEM_DETAIL_MEMBERS.keySet(), Set.of()))
+                .containsExactlyInAnyOrder(
+                        "problem detail: " + problems
+                                + "ReadsTheLiveMap#open(org.springframework.web.ErrorResponseException,long)"
+                                + " (org.springframework.http.ProblemDetail.getProperties)",
+                        "problem detail: " + problems + "PropertySubclass#<init>(long)"
+                                + " (org.springframework.http.ProblemDetail.<init>)",
+                        "problem detail: " + problems + "PropertySubclass#<init>(long) (" + problems
+                                + "PropertySubclass.setProperty)",
+                        "problem detail: " + problems + "GetterSubclass#<init>(long)"
+                                + " (org.springframework.http.ProblemDetail.<init>)",
+                        "problem detail: " + problems + "GetterSubclass#<init>(long) (" + problems
+                                + "GetterSubclass.open)",
+                        "problem detail: " + problems + "GetterSubclass#getOpen() (" + problems
+                                + "GetterSubclass.open)",
+                        "problem detail: " + problems + "BuilderProperty#response(java.lang.Throwable)"
+                                + " (org.springframework.web.ErrorResponse$Builder.property)");
+        // A reviewed property key admits exactly that method's property access, nothing else of it.
+        assertThat(problemDetailAccessesIn(
+                        planted,
+                        List.of(ROUND_4 + "problems"),
+                        PROBLEM_DETAIL_MEMBERS.keySet(),
+                        Set.of("property: " + problems + "PropertySubclass#<init>(long)")))
+                .contains("problem detail: " + problems + "PropertySubclass#<init>(long)"
+                        + " (org.springframework.http.ProblemDetail.<init>)")
+                .doesNotContain("problem detail: " + problems + "PropertySubclass#<init>(long) (" + problems
+                        + "PropertySubclass.setProperty)");
+        // (2) all main code: the properties.
+        assertThat(problemPropertyKeys(planted))
+                .containsExactlyInAnyOrder(
+                        "property: " + problems
+                                + "ReadsTheLiveMap#open(org.springframework.web.ErrorResponseException,long)",
+                        "property: " + problems + "PropertySubclass#<init>(long)",
+                        "property: " + problems + "BuilderProperty#response(java.lang.Throwable)");
+        // (3) all main code: the types.
+        assertThat(problemTypes(planted))
+                .containsExactlyInAnyOrder(
+                        "subclass: " + problems + "PropertySubclass",
+                        "subclass: " + problems + "GetterSubclass",
+                        "override: " + problems + "OwnBody#getBody",
+                        "override: " + problems + "UpdatedBody#updateAndGetBody");
+    }
+
+    /**
+     * Rule B9 (2) and (3) on the main classes: the property keys used are exactly the reviewed list (so each entry is
+     * needed, and a new one fails), and no main class extends {@code ProblemDetail} or declares an answer's body.
+     */
+    @Test
+    void everyProblemPropertyInMainCodeIsReviewedAndNoClassMakesItsOwnBody() {
+        assertThat(problemPropertyKeys(PRODUCTION))
+                .containsExactlyInAnyOrderElementsOf(PROBLEM_PROPERTY_ALLOW_LIST.keySet());
+        Set<String> types = new TreeSet<>(problemTypes(PRODUCTION));
+        types.removeAll(PROBLEM_TYPE_ALLOW_LIST.keySet());
+        assertThat(types).isEmpty();
+        assertThat(List.of(PROBLEM_DETAIL_MEMBERS, PROBLEM_PROPERTY_ALLOW_LIST, PROBLEM_TYPE_ALLOW_LIST))
+                .allSatisfy(list -> assertThat(list.values())
+                        .allSatisfy(reason -> assertThat(reason).isNotBlank()));
+    }
+
+    /**
+     * Code review round 4, suggestion 4: a {@code property:} key names one overload. With
+     * {@code invalid(java.util.List)} reviewed, a second overload of the same name that sets a property is refused.
+     */
+    @Test
+    void aPropertyKeyAdmitsOnlyTheOverloadItNames() {
+        String overloads = ROUND_5 + "problems.PlantedOverloads$Problems#";
+        JavaClasses planted = new ClassFileImporter()
+                .withImportOption(ImportOption.Predefined.ONLY_INCLUDE_TESTS)
+                .importPackages(APP + "." + ROUND_5 + "problems");
+
+        assertThat(problemPropertyKeys(planted))
+                .containsExactlyInAnyOrder(
+                        "property: " + overloads + "invalid(java.util.List)",
+                        "property: " + overloads + "invalid(java.lang.String,long)");
+        assertThat(problemDetailAccessesIn(
+                        planted,
+                        List.of(ROUND_5 + "problems"),
+                        PROBLEM_DETAIL_MEMBERS.keySet(),
+                        Set.of("property: " + overloads + "invalid(java.util.List)")))
+                .containsExactly("problem detail: " + overloads + "invalid(java.lang.String,long)"
+                        + " (org.springframework.http.ProblemDetail.setProperty)");
+    }
+
+    /**
+     * Code review round 4, suggestion 6: an exception that overrides the detail's message arguments (which Spring's
+     * handler feeds into the detail through {@code updateAndGetBody}) is refused like a body of its own.
+     */
+    @Test
+    void anErrorResponseOverridingItsMessageArgumentsIsRefused() {
+        JavaClasses planted = new ClassFileImporter()
+                .withImportOption(ImportOption.Predefined.ONLY_INCLUDE_TESTS)
+                .importPackages(APP + "." + ROUND_5 + "problems");
+
+        assertThat(problemTypes(planted))
+                .containsExactly("override: " + ROUND_5
+                        + "problems.PlantedOverloads$ArgumentsException#getDetailMessageArguments");
     }
 
     /**
@@ -881,7 +1198,10 @@ class PrivacyArchitectureTest {
             "com.fasterxml.jackson.databind.",
             "org.springframework.boot.jackson.",
             "org.springframework.boot.jackson2.",
-            "org.springframework.http.converter.");
+            "org.springframework.http.converter.",
+            // Code review round 3 (the self-attack of suggestion 3): Boot's converter customisers live here, outside
+            // Spring's converter package.
+            "org.springframework.boot.http.converter.");
 
     /** Single types that change what is written, outside the packages above. */
     static final Set<String> JACKSON_HOOK_TYPES = Set.of(
@@ -903,7 +1223,10 @@ class PrivacyArchitectureTest {
     /**
      * The main classes that use Jackson's data binding today, computed from the class files on 23 Dec 2026 (before round
      * 3) and each reviewed: none makes a {@code JsonMapper} bean, a serializer, a module, a mix-in or a customiser. The
-     * test asserts the rule's violators without this list equal it exactly, so an entry nothing needs fails.
+     * test asserts the rule's violators without this list equal it exactly, so an entry nothing needs fails. An entry
+     * admits only reading and writing JSON of the class's own: whatever this list says, {@link #jacksonHooks} refuses in
+     * every class (nested ones of a listed class included) what changes the HTTP mapper (code review round 3, suggestion
+     * 3, the reviewer's second form).
      */
     static final Map<String, String> JACKSON_USERS = Map.ofEntries(
             Map.entry(APP + ".accessioning.internal.SampleController", JSON_TREE),
@@ -977,6 +1300,183 @@ class PrivacyArchitectureTest {
     }
 
     /**
+     * What changes the HTTP mapper, refused in EVERY class whatever {@link #JACKSON_USERS} says (code review round 3,
+     * suggestion 3, the reviewer's second form; matched by TYPE, so a subclass or an implementation at any depth counts):
+     * a class assignable to one of these types, and a {@code @Bean} method (directly or as a meta-annotation) whose
+     * declared answer is assignable to one. Each name must load (the test checks), so a misspelt type cannot make the rule
+     * vacuous. {@code JacksonSerializable} writes itself; {@code ObjectMapper} and {@code MapperBuilder} are the mapper
+     * and its builder, which a bean replaces (Boot backs off).
+     */
+    static final List<String> JACKSON_HOOK_SUPERTYPES = List.of(
+            "tools.jackson.databind.JacksonModule",
+            "tools.jackson.databind.ValueSerializer",
+            "tools.jackson.databind.JacksonSerializable",
+            "tools.jackson.databind.ObjectMapper",
+            "tools.jackson.databind.cfg.MapperBuilder",
+            "org.springframework.boot.jackson.autoconfigure.JsonMapperBuilderCustomizer",
+            "org.springframework.http.converter.HttpMessageConverter",
+            "org.springframework.boot.http.converter.autoconfigure.ServerHttpMessageConvertersCustomizer",
+            "org.springframework.web.servlet.config.annotation.WebMvcConfigurer",
+            "org.springframework.web.servlet.mvc.method.annotation.ResponseBodyAdvice");
+
+    /**
+     * The same for Jackson 2, held when its classes are on the class path (some libraries bring jackson-databind 2; the
+     * application's HTTP mapper is Jackson 3's, but a Jackson 2 converter could be added).
+     */
+    static final List<String> JACKSON_2_HOOK_SUPERTYPES = List.of(
+            "com.fasterxml.jackson.databind.Module",
+            "com.fasterxml.jackson.databind.JsonSerializer",
+            "com.fasterxml.jackson.databind.JsonSerializable",
+            "com.fasterxml.jackson.databind.ObjectMapper",
+            "org.springframework.http.converter.json.Jackson2ObjectMapperBuilder",
+            "org.springframework.boot.jackson2.autoconfigure.Jackson2ObjectMapperBuilderCustomizer");
+
+    /** Boot's Jackson annotations ({@code @JacksonComponent}, {@code @JacksonMixin}), by package prefix. */
+    static final List<String> JACKSON_HOOK_ANNOTATION_PREFIXES =
+            List.of("org.springframework.boot.jackson.", "org.springframework.boot.jackson2.");
+
+    /**
+     * Reviewed exceptions to {@link #jacksonHooks}, keyed exactly as its lines ({@code hook: <class> as <type>},
+     * {@code hook: <class>[.<member>] as <annotation>}, {@code bean: <class>#<method>}). Empty: no main class has one
+     * (computed 24 Dec 2026).
+     */
+    static final Map<String, String> JACKSON_HOOK_ALLOW_LIST = Map.of();
+
+    /** The hook types that load: every Jackson 3 and Spring one (else the test fails), and the Jackson 2 ones present. */
+    static List<Class<?>> jacksonHookTypes() {
+        List<Class<?>> types = new ArrayList<>();
+        for (String name : JACKSON_HOOK_SUPERTYPES) {
+            types.add(load(name));
+        }
+        for (String name : JACKSON_2_HOOK_SUPERTYPES) {
+            try {
+                types.add(Class.forName(name, false, PrivacyArchitectureTest.class.getClassLoader()));
+            } catch (ClassNotFoundException | LinkageError absent) {
+                // not on the class path: nothing can use it
+            }
+        }
+        return types;
+    }
+
+    /**
+     * Every hook of the classes given, one line each, minus {@code allowed}: {@code hook: <class> as <type>} for a class
+     * assignable to a hook type; {@code hook: <class> as <annotation>} or {@code hook: <class>.<member> as <annotation>} for
+     * one of Boot's Jackson annotations, directly or as a meta-annotation at any depth, on the class, a field, method,
+     * constructor or parameter; {@code bean: <class>#<method>} for a {@code @Bean} method answering a hook type.
+     */
+    static Set<String> jacksonHooks(JavaClasses classes, Set<String> allowed) {
+        List<Class<?>> hooks = jacksonHookTypes();
+        Set<String> found = new TreeSet<>();
+        for (JavaClass javaClass : classes) {
+            Class<?> type = load(javaClass.getName());
+            String name = relative(type.getName());
+            for (Class<?> hook : hooks) {
+                if (hook != type && hook.isAssignableFrom(type)) {
+                    found.add("hook: " + name + " as " + hook.getName());
+                }
+            }
+            for (Annotation annotation : type.getDeclaredAnnotations()) {
+                bootJacksonAnnotation(annotation).ifPresent(full -> found.add("hook: " + name + " as " + full));
+            }
+            List<Member> members = new ArrayList<>();
+            members.addAll(Arrays.asList(type.getDeclaredFields()));
+            members.addAll(Arrays.asList(type.getDeclaredMethods()));
+            members.addAll(Arrays.asList(type.getDeclaredConstructors()));
+            for (Member member : members) {
+                String where =
+                        name + "." + (member instanceof java.lang.reflect.Constructor<?> ? "<init>" : member.getName());
+                List<Annotation> annotations =
+                        new ArrayList<>(Arrays.asList(((AnnotatedElement) member).getDeclaredAnnotations()));
+                if (member instanceof Executable executable) {
+                    for (Annotation[] parameter : executable.getParameterAnnotations()) {
+                        annotations.addAll(Arrays.asList(parameter));
+                    }
+                }
+                for (Annotation annotation : annotations) {
+                    bootJacksonAnnotation(annotation).ifPresent(full -> found.add("hook: " + where + " as " + full));
+                }
+                if (member instanceof Method method
+                        && !method.isSynthetic()
+                        && !method.isBridge()
+                        && AnnotatedElementUtils.hasAnnotation(method, Bean.class)
+                        && hooks.stream().anyMatch(hook -> hook.isAssignableFrom(method.getReturnType()))) {
+                    found.add("bean: " + name + "#" + method.getName());
+                }
+            }
+        }
+        found.removeAll(allowed);
+        return found;
+    }
+
+    /** The full name of the Boot Jackson annotation this annotation is or carries (at any depth), if any. */
+    private static Optional<String> bootJacksonAnnotation(Annotation annotation) {
+        Deque<Class<? extends Annotation>> queue = new ArrayDeque<>(List.of(annotation.annotationType()));
+        Set<Class<?>> seen = new HashSet<>();
+        while (!queue.isEmpty()) {
+            Class<? extends Annotation> current = queue.pop();
+            if (!seen.add(current) || current.getName().startsWith("java.lang.annotation.")) {
+                continue;
+            }
+            if (JACKSON_HOOK_ANNOTATION_PREFIXES.stream().anyMatch(current.getName()::startsWith)) {
+                return Optional.of(current.getName());
+            }
+            for (Annotation meta : current.getDeclaredAnnotations()) {
+                queue.add(meta.annotationType());
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Code review round 3, suggestion 3: the hooks are refused in every main class whatever the Jackson users' list says,
+     * and no main resource registers a Jackson module through {@code META-INF/services}; planted hooks nested in a class
+     * that is ON the list (the reviewer's nested customiser among them) are each refused, while the control, a tree
+     * reader, is not, and the dependency rule itself is green for them (the list admits the top-level class).
+     */
+    @Test
+    void whatChangesTheHttpMapperIsRefusedWhateverTheJacksonUsersListSays() {
+        assertThat(jacksonHooks(PRODUCTION, JACKSON_HOOK_ALLOW_LIST.keySet())).isEmpty();
+        assertThat(JACKSON_HOOK_ALLOW_LIST.values())
+                .allSatisfy(reason -> assertThat(reason).isNotBlank());
+        java.nio.file.Path services = java.nio.file.Path.of("src", "main", "resources", "META-INF", "services");
+        // Not vacuous (code review round 4, suggestion 7): the folder is there (two files today).
+        assertThat(services).isDirectory();
+        assertThat(services.resolve("tools.jackson.databind.JacksonModule")).doesNotExist();
+        assertThat(services.resolve("com.fasterxml.jackson.databind.Module")).doesNotExist();
+
+        String listed = APP + "." + ROUND_4 + "hooks.PlantedListedUser";
+        String user = ROUND_4 + "hooks.PlantedListedUser$";
+        JavaClasses planted = new ClassFileImporter()
+                .withImportOption(ImportOption.Predefined.ONLY_INCLUDE_TESTS)
+                .importPackages(APP + "." + ROUND_4 + "hooks");
+        // The planted class does use Jackson's data binding, and the list is what admits it to the dependency rule.
+        assertThat(noJacksonBindingOutside(Set.of()).evaluate(planted).hasViolation())
+                .as("unlisted, the planted class breaks the dependency rule")
+                .isTrue();
+        assertThat(noJacksonBindingOutside(Set.of(listed))
+                        .allowEmptyShould(true)
+                        .evaluate(planted)
+                        .hasViolation())
+                .as("listed, the dependency rule admits the planted class's every dependency")
+                .isFalse();
+        assertThat(jacksonHooks(planted, Set.of()))
+                .containsExactlyInAnyOrder(
+                        "hook: " + user + "HttpDecimals as org.springframework.boot.jackson.autoconfigure"
+                                + ".JsonMapperBuilderCustomizer",
+                        "hook: " + user + "Decimals as tools.jackson.databind.JacksonModule",
+                        "hook: " + user + "Writer as tools.jackson.databind.ValueSerializer",
+                        "hook: " + user + "Mixin as org.springframework.boot.jackson.JacksonMixin",
+                        "bean: " + user + "Beans#mapper",
+                        "bean: " + user + "Beans#builder",
+                        "hook: " + user + "Converters as org.springframework.boot.http.converter.autoconfigure"
+                                + ".ServerHttpMessageConvertersCustomizer");
+        // A reviewed line is what admits, that line only.
+        assertThat(jacksonHooks(planted, Set.of("bean: " + user + "Beans#mapper")))
+                .contains("bean: " + user + "Beans#builder")
+                .doesNotContain("bean: " + user + "Beans#mapper");
+    }
+
+    /**
      * The reviewed Jackson settings of the main configuration files, keys in Spring Boot's uniform form (each element
      * lower case, letters and digits only, as {@code ConfigurationPropertyName} binds them), each with its exact value.
      * Read on 23 Dec 2026 from {@code application.yaml}: times as ISO-8601 text in UTC, dates and durations not as
@@ -1004,12 +1504,45 @@ class PrivacyArchitectureTest {
     }
 
     /**
-     * Every setting under {@link #JACKSON_SETTING_PREFIXES}, in uniform form, of the {@code application*.properties},
+     * The reviewed actuator settings of the main configuration files (code review round 3, suggestion 4), keys in uniform
+     * form, each with its exact value: which endpoints the web exposes ({@code management.endpoints.web.exposure.*}) and
+     * whether health shows details or components ({@code management.endpoint.health.show-details}, {@code
+     * show-components}, in any group). Read on 24 Dec 2026 from {@code application.yaml}: health and info only; details
+     * and components never set, so never shown (Boot's default). A health indicator's details (a count among them) reach
+     * a body only if one of these changes.
+     */
+    static final Map<String, String> MANAGEMENT_SETTINGS =
+            Map.of("management.endpoints.web.exposure.include", "health,info");
+
+    /** Whether a uniform setting name is one {@link #MANAGEMENT_SETTINGS} pins. */
+    static boolean isPinnedManagementSetting(String name) {
+        return name.startsWith("management.endpoints.web.exposure.")
+                || name.matches("management\\.endpoint\\.health\\.(group\\..+\\.)?show(details|components)");
+    }
+
+    /**
+     * Every setting under {@link #JACKSON_SETTING_PREFIXES}, in uniform form, with EVERY value it is given (code review
+     * round 3, suggestion 8: each file and each document, not the last one read), of the {@code application*.properties},
      * {@code .yaml} or {@code .yml} files under {@code resources} at any depth (Boot reads the root and {@code config/};
      * any depth is stricter, as {@code ProfileConfigFilesTest} reads them).
      */
-    static Map<String, String> jacksonSettings(java.nio.file.Path resources) throws java.io.IOException {
-        Map<String, String> found = new java.util.TreeMap<>();
+    static Map<String, Set<String>> jacksonSettings(java.nio.file.Path resources) throws java.io.IOException {
+        return settings(resources, name -> JACKSON_SETTING_PREFIXES.stream().anyMatch(name::startsWith));
+    }
+
+    /** The same for the actuator settings {@link #MANAGEMENT_SETTINGS} pins. */
+    static Map<String, Set<String>> managementSettings(java.nio.file.Path resources) throws java.io.IOException {
+        return settings(resources, PrivacyArchitectureTest::isPinnedManagementSetting);
+    }
+
+    /**
+     * Every selected setting of the configuration files under {@code resources}, each with every value any file or any
+     * document of a file gives it. The files are read with Spring Boot's own loaders, one property source per document
+     * (YAML {@code ---}, properties {@code #---}), as Boot reads them; names in uniform form.
+     */
+    static Map<String, Set<String>> settings(
+            java.nio.file.Path resources, java.util.function.Predicate<String> selected) throws java.io.IOException {
+        Map<String, Set<String>> found = new java.util.TreeMap<>();
         List<java.nio.file.Path> files;
         try (var walked = java.nio.file.Files.walk(resources)) {
             files = walked.filter(java.nio.file.Files::isRegularFile)
@@ -1018,26 +1551,49 @@ class PrivacyArchitectureTest {
         }
         assertThat(files).as("configuration files under %s", resources).isNotEmpty();
         for (java.nio.file.Path file : files) {
-            java.util.Properties properties;
-            if (file.getFileName().toString().endsWith(".properties")) {
-                properties = new java.util.Properties();
-                try (var reader = java.nio.file.Files.newBufferedReader(file)) {
-                    properties.load(reader);
+            org.springframework.boot.env.PropertySourceLoader loader =
+                    file.getFileName().toString().endsWith(".properties")
+                            ? new org.springframework.boot.env.PropertiesPropertySourceLoader()
+                            : new org.springframework.boot.env.YamlPropertySourceLoader();
+            List<org.springframework.core.env.PropertySource<?>> documents =
+                    loader.load(file.toString(), new org.springframework.core.io.FileSystemResource(file));
+            for (org.springframework.core.env.PropertySource<?> document : documents) {
+                if (!(document instanceof org.springframework.core.env.EnumerablePropertySource<?> enumerable)) {
+                    throw new AssertionError("a document that cannot list its settings: " + file);
                 }
-            } else {
-                var yaml = new org.springframework.beans.factory.config.YamlPropertiesFactoryBean();
-                yaml.setResources(new org.springframework.core.io.FileSystemResource(file));
-                properties = yaml.getObject();
-            }
-            // keySet, not stringPropertyNames: YAML values are kept as Boolean and Integer objects.
-            for (Object key : properties.keySet()) {
-                String name = uniform(String.valueOf(key));
-                if (JACKSON_SETTING_PREFIXES.stream().anyMatch(name::startsWith)) {
-                    found.put(name, String.valueOf(properties.get(key)));
+                for (String key : enumerable.getPropertyNames()) {
+                    String name = uniform(key);
+                    if (selected.test(name)) {
+                        found.computeIfAbsent(name, any -> new TreeSet<>())
+                                .add(String.valueOf(enumerable.getProperty(key)));
+                    }
                 }
             }
         }
         return found;
+    }
+
+    /**
+     * What differs from the reviewed settings: a selected setting nobody reviewed, any value of a reviewed one other
+     * than its reviewed value, and a reviewed setting no file gives.
+     */
+    static Set<String> settingProblems(Map<String, Set<String>> found, Map<String, String> reviewed) {
+        Set<String> problems = new TreeSet<>();
+        found.forEach((name, values) -> {
+            if (!reviewed.containsKey(name)) {
+                problems.add("unreviewed setting: " + name + " = " + String.join(", ", values));
+            } else {
+                for (String value : values) {
+                    if (!value.equals(reviewed.get(name))) {
+                        problems.add("setting " + name + " = " + value + " (reviewed: " + reviewed.get(name) + ")");
+                    }
+                }
+            }
+        });
+        reviewed.keySet().stream()
+                .filter(name -> !found.containsKey(name))
+                .forEach(name -> problems.add("missing setting: " + name));
+        return problems;
     }
 
     @Test
@@ -1050,9 +1606,10 @@ class PrivacyArchitectureTest {
         assertThat(users).containsExactlyInAnyOrderElementsOf(JACKSON_USERS.keySet());
         assertThat(JACKSON_USERS.values())
                 .allSatisfy(reason -> assertThat(reason).isNotBlank());
-        // Nor a setting (Maven runs the tests from backend/).
-        assertThat(jacksonSettings(java.nio.file.Path.of("src", "main", "resources")))
-                .isEqualTo(JACKSON_SETTINGS);
+        // Nor a setting (Maven runs the tests from backend/), in any file or document (code review round 3, 8).
+        Map<String, Set<String>> settings = jacksonSettings(java.nio.file.Path.of("src", "main", "resources"));
+        assertThat(settingProblems(settings, JACKSON_SETTINGS)).isEmpty();
+        assertThat(settings.keySet()).containsExactlyInAnyOrderElementsOf(JACKSON_SETTINGS.keySet());
 
         JavaClasses planted = new ClassFileImporter()
                 .withImportOption(ImportOption.Predefined.ONLY_INCLUDE_TESTS)
@@ -1100,10 +1657,81 @@ class PrivacyArchitectureTest {
                         "spring.jackson.serialization.writeenumsusingtostring");
     }
 
+    /**
+     * Code review round 3, suggestion 8: a pinned key set otherwise in a profile file, or in a second document of the
+     * base file, is refused, whatever order the files are walked in (on NTFS {@code application-dev.yaml} sorts before
+     * {@code application.yaml}, so the old reader, which kept the last value, let the base value win); and suggestion 4:
+     * the actuator's exposure and health details are pinned the same way, groups included.
+     */
+    @Test
+    void everyOccurrenceOfAPinnedSettingIsHeldInEveryFileAndDocument(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws java.io.IOException {
+        // The divergent values come first in walk and document order, the reviewed ones last: a reader that keeps the
+        // last value read would see only the reviewed ones (on NTFS application-dev.yaml is walked first).
+        java.nio.file.Files.writeString(root.resolve("application.yaml"), """
+                spring:
+                  config:
+                    activate:
+                      on-profile: planted
+                  jackson:
+                    time-zone: America/Guyana
+                ---
+                spring:
+                  jackson:
+                    time-zone: UTC
+                    datatype:
+                      datetime:
+                        write-dates-as-timestamps: false
+                        write-durations-as-timestamps: false
+                management:
+                  endpoints:
+                    web:
+                      exposure:
+                        include: health,info
+                """);
+        java.nio.file.Files.writeString(root.resolve("application-dev.yaml"), """
+                spring:
+                  jackson:
+                    datatype:
+                      datetime:
+                        write-dates-as-timestamps: true
+                """);
+        java.nio.file.Files.createDirectories(root.resolve("config"));
+        java.nio.file.Files.writeString(root.resolve("config").resolve("application-demo.properties"), """
+                management.endpoints.web.exposure.include=*
+                management.endpoint.health.show-details=always
+                management.endpoint.health.group.readiness.show-components=always
+                """);
+
+        assertThat(settingProblems(jacksonSettings(root), JACKSON_SETTINGS))
+                .containsExactlyInAnyOrder(
+                        "setting spring.jackson.timezone = America/Guyana (reviewed: UTC)",
+                        "setting spring.jackson.datatype.datetime.writedatesastimestamps = true (reviewed: false)");
+        assertThat(settingProblems(managementSettings(root), MANAGEMENT_SETTINGS))
+                .containsExactlyInAnyOrder(
+                        "setting management.endpoints.web.exposure.include = * (reviewed: health,info)",
+                        "unreviewed setting: management.endpoint.health.showdetails = always",
+                        "unreviewed setting: management.endpoint.health.group.readiness.showcomponents = always");
+    }
+
+    /** Suggestion 4: the actuator settings of the main configuration files equal the reviewed ones. */
+    @Test
+    void theActuatorExposesOnlyTheReviewedEndpointsWithoutDetails() throws java.io.IOException {
+        Map<String, Set<String>> settings = managementSettings(java.nio.file.Path.of("src", "main", "resources"));
+        assertThat(settingProblems(settings, MANAGEMENT_SETTINGS)).isEmpty();
+        assertThat(settings.keySet()).containsExactlyInAnyOrderElementsOf(MANAGEMENT_SETTINGS.keySet());
+    }
+
     // ------------------------------------------------------------------ before round 3 of unit M4-C2 (the fresh
     // reading)
 
     private static final String ROUND_3 = "privacyplantedround3.";
+
+    /** The planted packages of code review round 3 (a fourth set of planted classes, hence the name). */
+    private static final String ROUND_4 = "privacyplantedround4.";
+
+    /** The planted packages of code review round 4 (a fifth set of planted classes). */
+    private static final String ROUND_5 = "privacyplantedround5.";
 
     private static final String HANDLERS = PLANTED_WEB_TREE + ".handlers";
 
@@ -1149,8 +1777,35 @@ class PrivacyArchitectureTest {
                 typeRule(new ClassFileImporter().importClasses(controls), packages, List.of(), Map.of(), Map.of());
         assertThat(control.problems()).isEmpty();
         assertThat(control.checkedTypes()).contains(serialised + "SealedImpl", serialised + "RecordView");
-        // Named from outside, the same interface is an API root: walked, not refused.
-        assertThat(round3("serialised").problems()).containsExactly(refusal);
+        // Named from outside, the same interface is an API root: walked, not refused. Code review round 3, suggestion
+        // 6:
+        // the whole-package assertion could not fail (DirectController gives the same line, and problems are a set), so
+        // the API-root interface is imported alone and must give nothing; a second API interface imported alone shows
+        // the walk does go through such an interface's methods (its raw count is found, the interface is not refused).
+        assertThat(typeRule(
+                                new ClassFileImporter()
+                                        .importClasses(
+                                                gy.gov.moh.nphrl.labplatform.privacyplantedround3.serialised
+                                                        .PlantedSerialised.SummaryView.class),
+                                packages,
+                                List.of(),
+                                Map.of(),
+                                Map.of())
+                        .problems())
+                .isEmpty();
+        assertThat(typeRule(
+                                new ClassFileImporter()
+                                        .importClasses(
+                                                gy.gov.moh.nphrl.labplatform.privacyplantedround3.serialised
+                                                        .PlantedSerialised.CountingView.class),
+                                packages,
+                                List.of(),
+                                Map.of(),
+                                Map.of())
+                        .problems())
+                .containsExactly("number: " + serialised + "RawPart.count");
+        assertThat(round3("serialised").problems())
+                .containsExactlyInAnyOrder(refusal, "number: " + serialised + "RawPart.count");
     }
 
     /**
@@ -1178,22 +1833,74 @@ class PrivacyArchitectureTest {
                         "number: " + internal + "AdviceAnswers$AdvicePending.open",
                         "number: " + internal + "Bodies$RawBody.count",
                         "number: " + internal + "Bodies$RawDefault.count",
-                        "response parameter: " + internal + "WritesItsOwnBody#own"
+                        // Since code review round 3 (item 10) each planted controller is nested in a
+                        // @TestConfiguration holder, so the test filter leaves it out of any component scan.
+                        "response parameter: " + internal + "WritesItsOwnBody$Controller#own"
                                 + " (jakarta.servlet.http.HttpServletResponse)",
-                        "response parameter: " + internal + "WritesItsOwnBody#stream (java.io.OutputStream)");
+                        "response parameter: " + internal
+                                + "WritesItsOwnBody$Controller#stream (java.io.OutputStream)");
         assertThat(result.checkedTypes())
                 .contains(
                         internal + "ExceptionAnswers$ShownPending",
                         internal + "AdviceAnswers$ShownAdvice",
-                        internal + "Bodies$ShownBody");
+                        internal + "Bodies$ShownBody",
+                        // The mapped default method's control (code review round 3, suggestion 6).
+                        internal + "Bodies$ShownDefault");
         // The roots are the methods Spring registers, computed the same way.
         assertThat(
                         handlerMethods(
                                         gy.gov.moh.nphrl.labplatformtest.privacy.handlers.internal.InheritedFigures
-                                                .class)
+                                                .Controller.class)
                                 .stream()
                                 .map(method -> method.getDeclaringClass().getSimpleName() + "#" + method.getName()))
                 .containsExactly("FigureController#figure");
+        // The holders are no handlers: they carry no mapping.
+        assertThat(handlerMethods(gy.gov.moh.nphrl.labplatformtest.privacy.handlers.internal.ExceptionAnswers.class))
+                .isEmpty();
+    }
+
+    /**
+     * Code review round 3, findings 2 and 5 and suggestion 6: handler methods Spring registers that the guard once
+     * skipped or never planted, each refused with a raw count and passing with a shown one: a STATIC {@code @GetMapping}
+     * and a STATIC {@code @ExceptionHandler}; {@code @HttpExchange} directly and through {@code @GetExchange}; a mapping
+     * on an abstract interface method of another package, implemented with no annotation; a home-made annotation
+     * carrying {@code @RequestMapping}.
+     */
+    @Test
+    void staticExchangeAbstractAndHomeMadeMappingsAreRoots() {
+        String registered = PLANTED_WEB_TREE + ".registered";
+        String holder = registered + ".internal.RegisteredHandlers$";
+
+        TypeRuleResult result = typeRule(
+                new ClassFileImporter()
+                        .withImportOption(ImportOption.Predefined.ONLY_INCLUDE_TESTS)
+                        .importPackages(registered),
+                List.of(registered),
+                List.of(),
+                Map.of(),
+                Map.of());
+
+        assertThat(result.problems())
+                .containsExactlyInAnyOrder(
+                        "number: " + holder + "StaticRaw.count",
+                        "number: " + holder + "StaticPending.open",
+                        "number: " + holder + "Exchanged.count",
+                        "number: " + holder + "ExchangedDirect.count",
+                        "number: " + holder + "RawAbstract.count",
+                        "number: " + holder + "RawMeta.count");
+        assertThat(result.checkedTypes())
+                .contains(
+                        holder + "ShownStatic",
+                        holder + "ShownStaticPending",
+                        holder + "ShownExchanged",
+                        holder + "ShownAbstract",
+                        holder + "ShownMeta");
+        assertThat(handlerMethods(
+                                gy.gov.moh.nphrl.labplatformtest.privacy.registered.internal.RegisteredHandlers
+                                        .StaticHandlers.class)
+                        .stream()
+                        .map(Method::getName))
+                .containsExactlyInAnyOrder("count", "tooMany");
     }
 
     /** Suggestion 4: an enum whose constant has a body is refused unless reviewed; a plain enum passes. */
@@ -1258,32 +1965,84 @@ class PrivacyArchitectureTest {
             "org.springframework.web.reactive.",
             "java.net.http.",
             "org.springframework.boot.actuate.",
+            // Code review round 3, suggestion 4: Boot 4 moved health contributors and the error controller and its
+            // attributes out of the actuator package (a health detail or an error attribute can carry a count).
+            "org.springframework.boot.health.",
+            "org.springframework.boot.webmvc.error.",
             "org.springframework.messaging.",
             "org.springframework.web.socket.",
             "org.springframework.web.servlet.ModelAndView",
             "org.springframework.web.servlet.View",
             "org.springframework.ui.");
 
-    /** Classes of the listed packages that may use another route to a body, each with its reason. Empty. */
+    /**
+     * Classes of the listed packages that may use another route to a body, each with its reason, keyed by the class and
+     * the route type it may use (code review round 3, suggestion 9): {@code route: <class> as <route type's full name>},
+     * the class below the application's package (a nested class by its own name). Empty.
+     */
+    // Known collision (code review round 4, suggestion 2): when step M4.11c lists analytics,
+    // analytics.internal.RollupsHealthIndicator needs a reviewed route: entry (status only; details unset, held by
+    // MANAGEMENT_SETTINGS).
     static final Map<String, String> WRITE_ROUTE_ALLOW_LIST = Map.of();
 
+    /**
+     * The interface and class types the route prefixes stand for (code review round 4, suggestion 3): a listed class
+     * assignable to one is refused even when its only dependency is an application supertype outside the list (a base
+     * in {@code shared} carrying the route). Each must load, so a misspelt name fails the test.
+     */
+    static final List<String> WRITE_ROUTE_SUPERTYPES = List.of(
+            "jakarta.servlet.ServletResponse",
+            "jakarta.servlet.Filter",
+            "org.springframework.web.servlet.HandlerInterceptor",
+            "org.springframework.web.servlet.function.HandlerFunction",
+            "org.springframework.web.servlet.function.RouterFunction",
+            "org.springframework.web.servlet.mvc.method.annotation.ResponseBodyEmitter",
+            "org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody",
+            "org.springframework.web.servlet.View",
+            "org.springframework.boot.health.contributor.HealthContributor",
+            "org.springframework.boot.webmvc.error.ErrorAttributes",
+            "org.springframework.boot.webmvc.error.ErrorController");
+
     static ArchRule noOtherWriteRouteIn(List<String> packages, Set<String> allowed) {
+        List<Class<?>> supertypes = WRITE_ROUTE_SUPERTYPES.stream()
+                .<Class<?>>map(PrivacyArchitectureTest::load)
+                .toList();
         return noClasses()
-                .that(DescribedPredicate.describe(
-                        "are in " + packages + " and whose top-level class is not on " + allowed,
-                        (JavaClass type) -> packages.stream()
-                                        .anyMatch(prefix ->
-                                                relative(type.getPackageName()).equals(prefix)
-                                                        || relative(type.getPackageName())
-                                                                .startsWith(prefix + "."))
-                                && !allowed.contains(topLevel(type))))
-                .should()
-                .dependOnClassesThat(DescribedPredicate.describe(
-                        "are another route to a body",
-                        (JavaClass type) -> WRITE_ROUTE_PREFIXES.stream()
-                                .anyMatch(prefix -> type.getBaseComponentType()
-                                        .getFullName()
-                                        .startsWith(prefix))))
+                .that(DescribedPredicate.describe("are in " + packages, (JavaClass type) -> inPackages(type, packages)))
+                .should(
+                        new ArchCondition<JavaClass>(
+                                "depend on another route to a body, unless reviewed for that class and that route "
+                                        + allowed) {
+                            @Override
+                            public void check(JavaClass type, ConditionEvents events) {
+                                for (Dependency dependency : type.getDirectDependenciesFromSelf()) {
+                                    String target = dependency
+                                            .getTargetClass()
+                                            .getBaseComponentType()
+                                            .getName();
+                                    boolean route =
+                                            WRITE_ROUTE_PREFIXES.stream().anyMatch(target::startsWith);
+                                    if (route
+                                            && !allowed.contains(
+                                                    "route: " + relative(type.getName()) + " as " + target)) {
+                                        events.add(SimpleConditionEvent.satisfied(type, dependency.getDescription()));
+                                    }
+                                }
+                                // By assignability (code review round 4, suggestion 3): the route carried by a
+                                // supertype, at any depth, wherever the supertype lives.
+                                Class<?> loaded = load(type.getName());
+                                for (Class<?> supertype : supertypes) {
+                                    if (supertype.isAssignableFrom(loaded)
+                                            && !allowed.contains("route: " + relative(type.getName()) + " as "
+                                                    + supertype.getName())) {
+                                        events.add(SimpleConditionEvent.satisfied(
+                                                type,
+                                                "Class <" + type.getName() + "> is assignable to <"
+                                                        + supertype.getName() + ">"));
+                                    }
+                                }
+                            }
+                        })
                 .because("only handler answers and named writers carry figures, and the type rule reads those"
                         + " (before round 3 of unit M4-C2)");
     }
@@ -1302,6 +2061,70 @@ class PrivacyArchitectureTest {
                 .containsExactlyInAnyOrder(
                         routes + "ServletWriter", routes + "FunctionalRoute", routes + "Outbound", routes + "Emitter");
         assertThat(String.join("\n", result.getFailureReport().getDetails())).doesNotContain("NoRoute");
+        // Keyed by class AND route (code review round 3, suggestion 9): the reviewed route admits that class's use of
+        // it; a key for another route admits nothing.
+        String servlet = "route: " + ROUND_3 + "routes.PlantedRoutes$ServletWriter as ";
+        assertThat(violatingClasses(
+                        noOtherWriteRouteIn(
+                                        List.of(ROUND_3 + "routes"),
+                                        Set.of(servlet + "jakarta.servlet.http.HttpServletResponse"))
+                                .evaluate(planted),
+                        planted))
+                .containsExactlyInAnyOrder(routes + "FunctionalRoute", routes + "Outbound", routes + "Emitter");
+        assertThat(violatingClasses(
+                        noOtherWriteRouteIn(
+                                        List.of(ROUND_3 + "routes"),
+                                        Set.of(servlet + "org.springframework.web.client.RestClient"))
+                                .evaluate(planted),
+                        planted))
+                .contains(routes + "ServletWriter");
+    }
+
+    /**
+     * Code review round 3, suggestion 4: a health contributor and Boot's error attributes are routes to a body in the
+     * listed packages; each is refused, the control is not.
+     */
+    @Test
+    void healthDetailsAndErrorAttributesAreRoutesToABody() {
+        JavaClasses planted = new ClassFileImporter()
+                .withImportOption(ImportOption.Predefined.ONLY_INCLUDE_TESTS)
+                .importPackages(APP + "." + ROUND_4 + "routes");
+        String routes = APP + "." + ROUND_4 + "routes.PlantedBootRoutes$";
+
+        EvaluationResult result =
+                noOtherWriteRouteIn(List.of(ROUND_4 + "routes"), Set.of()).evaluate(planted);
+
+        assertThat(violatingClasses(result, planted))
+                .containsExactlyInAnyOrder(routes + "OpenAlertsHealth", routes + "CountingErrorAttributes");
+        assertThat(String.join("\n", result.getFailureReport().getDetails())).doesNotContain("NoBootRoute");
+    }
+
+    /**
+     * Code review round 4, suggestion 3: a listed class whose only dependency is an application base outside the list
+     * that implements {@code HealthIndicator} is refused by assignability; a subclass of a base with no route is not.
+     */
+    @Test
+    void aRouteInheritedFromAnApplicationBaseOutsideTheListIsRefused() {
+        JavaClasses planted = new ClassFileImporter()
+                .withImportOption(ImportOption.Predefined.ONLY_INCLUDE_TESTS)
+                .importPackages(APP + "." + ROUND_5 + "base", APP + "." + ROUND_5 + "routes");
+        String routes = APP + "." + ROUND_5 + "routes.PlantedInheritedRoutes$";
+
+        EvaluationResult result =
+                noOtherWriteRouteIn(List.of(ROUND_5 + "routes"), Set.of()).evaluate(planted);
+
+        assertThat(violatingClasses(result, planted)).containsExactly(routes + "OpenAlerts");
+        assertThat(result.getFailureReport().getDetails())
+                .containsExactly("Class <" + routes + "OpenAlerts> is assignable to"
+                        + " <org.springframework.boot.health.contributor.HealthContributor>");
+        // The reviewed key admits it, by class and route type.
+        assertThat(noOtherWriteRouteIn(
+                                List.of(ROUND_5 + "routes"),
+                                Set.of("route: " + ROUND_5 + "routes.PlantedInheritedRoutes$OpenAlerts as"
+                                        + " org.springframework.boot.health.contributor.HealthContributor"))
+                        .evaluate(planted)
+                        .hasViolation())
+                .isFalse();
     }
 
     // ------------------------------------------------------------------ rule A: who may use an audience
@@ -1362,8 +2185,9 @@ class PrivacyArchitectureTest {
                                     String name = access.getTarget().getName();
                                     boolean audience =
                                             owner.equals(AUDIENCE) && !AUDIENCE_MEMBERS_IN_PRIVACY.contains(name);
-                                    boolean reflection = ENUM_REFLECTION.getOrDefault(owner, Set.of()).stream()
-                                                    .anyMatch(member -> member.equals("*") || member.equals(name))
+                                    boolean reflection = (isEnumReflection(access)
+                                                    || isReflectionByName(owner, name)
+                                                    || isClassOfAnEnumOrObject(access))
                                             && !isAnEnumsOwnValueOf(access);
                                     if (audience || reflection) {
                                         events.add(SimpleConditionEvent.satisfied(
@@ -1373,7 +2197,13 @@ class PrivacyArchitectureTest {
                                     }
                                 }
                                 for (ReferencedClassObject reference : type.getReferencedClassObjects()) {
-                                    if (reference.getValue().getFullName().equals(AUDIENCE)) {
+                                    // The base component type (code review round 4, suggestion 5 (a)): Audience[].class
+                                    // names the type as well.
+                                    if (reference
+                                            .getValue()
+                                            .getBaseComponentType()
+                                            .getFullName()
+                                            .equals(AUDIENCE)) {
                                         events.add(SimpleConditionEvent.satisfied(
                                                 type,
                                                 "<" + reference.getOwner().getFullName()
@@ -1401,12 +2231,256 @@ class PrivacyArchitectureTest {
     /** What a class inside {@code privacy} not on the list may access of {@code Audience}, by member name. */
     static final Set<String> AUDIENCE_MEMBERS_IN_PRIVACY = Set.of("FIGURES_ONLY", "leavingDepartment");
 
-    /** Enum reflection, by owner and member name ({@code *}: every member, constructors included). */
+    /**
+     * Enum reflection, by owner and member name ({@code *}: every member, constructors included). Matched by TYPE since
+     * code review round 3 (the self-attack's V20): an owner assignable to the listed type counts, so the static
+     * {@code Enum.valueOf(Class, String)} called through another enum ({@code ChangeBasis.valueOf(type, name)}, whose
+     * owner in the class file is {@code ChangeBasis}) and {@code getDeclaringClass()} on another enum's constant are
+     * refused; see {@link #isEnumReflection}.
+     */
     static final Map<String, Set<String>> ENUM_REFLECTION = Map.of(
             "java.util.EnumSet", Set.of("*"),
             "java.util.EnumMap", Set.of("*"),
             "java.lang.Enum", Set.of("valueOf", "getDeclaringClass"),
             "java.lang.Class", Set.of("getEnumConstants"));
+
+    /**
+     * Whether an access is enum reflection: its owner is assignable to a type on {@link #ENUM_REFLECTION} and its member
+     * is listed there. An enum's own one-argument {@code valueOf(String)}, called through that enum's name, is its own
+     * member and not reflection (it can answer only that enum's constants).
+     */
+    static boolean isEnumReflection(JavaAccess<?> access) {
+        String name = access.getTarget().getName();
+        for (Map.Entry<String, Set<String>> entry : ENUM_REFLECTION.entrySet()) {
+            boolean member = entry.getValue().contains("*") || entry.getValue().contains(name);
+            if (!member || !assignableTo(access.getTargetOwner(), load(entry.getKey()))) {
+                continue;
+            }
+            boolean ownValueOf = name.equals("valueOf")
+                    && !access.getTargetOwner().getName().equals(Enum.class.getName())
+                    && access.getTarget() instanceof AccessTarget.CodeUnitAccessTarget unit
+                    && unit.getRawParameterTypes().size() == 1;
+            if (!ownValueOf) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Reflection that reaches a constant by its name (code review round 3, suggestion 7 (b), and the self-attack's
+     * careless spellings of it), refused inside {@code privacy} for every class not on the list: any member of
+     * {@code java.lang.reflect} ({@code Field.get*}, {@code Method.invoke}, {@code Constructor.newInstance},
+     * {@code RecordComponent}) and of {@code java.lang.invoke} ({@code MethodHandles.Lookup.find*}, {@code unreflect*},
+     * a {@code VarHandle}); and, of {@code java.lang.Class}, the members whose names start as in
+     * {@link #CLASS_REFLECTION_PREFIXES}. Read on 24 Dec 2026: no class of {@code privacy} uses any of them.
+     */
+    static final List<String> REFLECTION_PACKAGES = List.of("java.lang.reflect.", "java.lang.invoke.");
+
+    /** The members of {@code java.lang.Class} that find a class, a field, a method or a constructor by name. */
+    static final List<String> CLASS_REFLECTION_PREFIXES = List.of(
+            "forName",
+            "getField",
+            "getDeclaredField",
+            "getMethod",
+            "getDeclaredMethod",
+            "getConstructor",
+            "getDeclaredConstructor",
+            "getRecordComponents",
+            "getEnumConstants");
+
+    /**
+     * {@code getClass()} on a value typed {@code Object} or an enum (code review round 4, suggestion 5 (c)): the class of
+     * an audience held as {@code Object} or {@code Enum<?>}, which a converter could then use to reach a constant by
+     * name. No class of {@code privacy} calls it today (read 24 Dec 2026).
+     */
+    static boolean isClassOfAnEnumOrObject(JavaAccess<?> access) {
+        return access.getTarget().getName().equals("getClass")
+                && (access.getTargetOwner().getName().equals(Object.class.getName())
+                        || assignableTo(access.getTargetOwner(), Enum.class));
+    }
+
+    /** Whether an access by owner and member name is reflection by name ({@link #REFLECTION_PACKAGES}, {@code Class}). */
+    static boolean isReflectionByName(String owner, String name) {
+        return REFLECTION_PACKAGES.stream().anyMatch(owner::startsWith)
+                || (owner.equals(Class.class.getName())
+                        && CLASS_REFLECTION_PREFIXES.stream().anyMatch(name::startsWith));
+    }
+
+    /**
+     * Reviewed exceptions to {@link #audienceHeldOrBoundInPrivacy}, keyed exactly as its lines. Empty: no type of
+     * {@code privacy} holds or binds an audience (read 24 Dec 2026).
+     */
+    static final Map<String, String> BOUND_AUDIENCE_ALLOW_LIST = Map.of();
+
+    /**
+     * Rule A, inside half, what no bytecode access shows (code review round 3, suggestion 7 (a)): configuration or JSON
+     * sets a field, a record component or a setter by reflection, so {@code RECORD_READER} could be chosen by a setting
+     * with no access to {@code Audience} at all. Deny by default, matched by type (generic arguments and arrays walked),
+     * in every class of {@code privacy} but {@code Audience}: an instance field or record component that holds an
+     * audience ({@code audience field: <class>.<field>}); a public method named {@code set...} with one parameter that
+     * holds one, which a binder or Jackson calls ({@code audience binding: <class>#<method>}); a parameter carrying
+     * {@code @Value}, directly or as a meta-annotation, that holds one (code review round 4, suggestion 5 (b)); and, in a type
+     * configuration or Jackson binds ({@code @ConfigurationProperties} on it or its hierarchy, directly or as a
+     * meta-annotation, or any Jackson annotation on it or a member), any constructor or method parameter that holds one.
+     * An audience passed to a method as a parameter, as the engine takes it, is not refused.
+     */
+    static Set<String> audienceHeldOrBoundInPrivacy(JavaClasses classes, Set<String> allowed) {
+        Set<String> found = new TreeSet<>();
+        for (JavaClass javaClass : classes) {
+            if (!inPrivacy(javaClass) || javaClass.getName().equals(AUDIENCE)) {
+                continue;
+            }
+            Class<?> type = load(javaClass.getName());
+            String name = relative(type.getName());
+            for (Field field : type.getDeclaredFields()) {
+                if (!Modifier.isStatic(field.getModifiers()) && holdsAudience(field.getGenericType())) {
+                    found.add("audience field: " + name + "." + field.getName());
+                }
+            }
+            boolean bound = AnnotatedElementUtils.hasAnnotation(type, ConfigurationProperties.class)
+                    || Arrays.stream(type.getDeclaredAnnotations()).anyMatch(PrivacyArchitectureTest::isJackson)
+                    || jacksonOnAMember(type);
+            List<Executable> executables = new ArrayList<>(Arrays.asList(type.getDeclaredMethods()));
+            executables.addAll(Arrays.asList(type.getDeclaredConstructors()));
+            for (Executable executable : executables) {
+                if (executable.isSynthetic()) {
+                    continue;
+                }
+                boolean holds = Arrays.stream(executable.getGenericParameterTypes())
+                        .anyMatch(PrivacyArchitectureTest::holdsAudience);
+                boolean setter = executable instanceof Method method
+                        && Modifier.isPublic(method.getModifiers())
+                        && !Modifier.isStatic(method.getModifiers())
+                        && method.getName().startsWith("set")
+                        && method.getParameterCount() == 1;
+                // A parameter Spring fills from a setting (code review round 4, suggestion 5 (b)): @Value, directly
+                // or as a meta-annotation, on a parameter that holds an audience.
+                boolean injected = Arrays.stream(executable.getParameters())
+                        .anyMatch(parameter -> holdsAudience(parameter.getParameterizedType())
+                                && AnnotatedElementUtils.hasAnnotation(
+                                        parameter, org.springframework.beans.factory.annotation.Value.class));
+                if (injected || (holds && (bound || setter))) {
+                    String member = executable instanceof Method ? executable.getName() : "<init>";
+                    found.add("audience binding: " + name + "#" + member);
+                }
+            }
+        }
+        found.removeAll(allowed);
+        return found;
+    }
+
+    /** Whether any field, method, constructor or parameter of the type carries a Jackson annotation. */
+    private static boolean jacksonOnAMember(Class<?> type) {
+        List<AnnotatedElement> elements = new ArrayList<>();
+        elements.addAll(Arrays.asList(type.getDeclaredFields()));
+        elements.addAll(Arrays.asList(type.getDeclaredMethods()));
+        elements.addAll(Arrays.asList(type.getDeclaredConstructors()));
+        for (AnnotatedElement element : elements) {
+            if (Arrays.stream(element.getDeclaredAnnotations()).anyMatch(PrivacyArchitectureTest::isJackson)) {
+                return true;
+            }
+            if (element instanceof Executable executable) {
+                for (Annotation[] parameter : executable.getParameterAnnotations()) {
+                    if (Arrays.stream(parameter).anyMatch(PrivacyArchitectureTest::isJackson)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Whether a declared type holds {@code Audience}: itself, an array of it, a type argument or a bound of one. */
+    static boolean holdsAudience(Type type) {
+        Deque<Type> queue = new ArrayDeque<>(List.of(type));
+        Set<Type> seen = new HashSet<>();
+        while (!queue.isEmpty()) {
+            Type current = queue.pop();
+            if (!seen.add(current)) {
+                continue;
+            }
+            switch (current) {
+                case Class<?> plain when plain.isArray() -> queue.add(plain.getComponentType());
+                case Class<?> plain -> {
+                    if (plain.getName().equals(AUDIENCE)) {
+                        return true;
+                    }
+                }
+                case ParameterizedType parameterized ->
+                    queue.addAll(Arrays.asList(parameterized.getActualTypeArguments()));
+                case GenericArrayType array -> queue.add(array.getGenericComponentType());
+                case WildcardType wildcard -> {
+                    queue.addAll(Arrays.asList(wildcard.getUpperBounds()));
+                    queue.addAll(Arrays.asList(wildcard.getLowerBounds()));
+                }
+                case TypeVariable<?> variable -> queue.addAll(Arrays.asList(variable.getBounds()));
+                default -> throw new IllegalStateException("A kind of type the rule does not know: " + current);
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Code review round 3, suggestion 7: inside {@code privacy} an audience is neither held nor bound by configuration
+     * or JSON (main classes: nothing; planted: the reviewer's settings component, a setter that keeps no field, a map of
+     * audiences; the control takes one as a parameter only), and reflection by name ({@code Class.forName},
+     * {@code Field.get}, {@code MethodHandles.Lookup.find*}, {@code unreflectGetter}) is refused like enum reflection,
+     * which is now matched by type (enum reflection called through another enum, the self-attack's V20).
+     */
+    @Test
+    void insidePrivacyNoAudienceIsBoundAndNoConstantIsReachedByReflection() {
+        assertThat(audienceHeldOrBoundInPrivacy(PRODUCTION, BOUND_AUDIENCE_ALLOW_LIST.keySet()))
+                .isEmpty();
+        assertThat(BOUND_AUDIENCE_ALLOW_LIST.values())
+                .allSatisfy(reason -> assertThat(reason).isNotBlank());
+
+        String bound = "privacy.PlantedBoundAudience$";
+        JavaClasses boundPlants = new ClassFileImporter()
+                .importClasses(
+                        gy.gov.moh.nphrl.labplatform.privacy.PlantedBoundAudience.class,
+                        gy.gov.moh.nphrl.labplatform.privacy.PlantedBoundAudience.DefaultAudience.class,
+                        gy.gov.moh.nphrl.labplatform.privacy.PlantedBoundAudience.Setter.class,
+                        gy.gov.moh.nphrl.labplatform.privacy.PlantedBoundAudience.HeldInAMap.class,
+                        gy.gov.moh.nphrl.labplatform.privacy.PlantedBoundAudience.ValueInjected.class,
+                        gy.gov.moh.nphrl.labplatform.privacy.PlantedBoundAudience.MetaValueInjected.class,
+                        gy.gov.moh.nphrl.labplatform.privacy.PlantedBoundAudience.ParameterOnly.class);
+        assertThat(audienceHeldOrBoundInPrivacy(boundPlants, Set.of()))
+                .containsExactlyInAnyOrder(
+                        "audience field: " + bound + "DefaultAudience.defaultAudience",
+                        "audience binding: " + bound + "DefaultAudience#<init>",
+                        "audience binding: " + bound + "Setter#setAudience",
+                        "audience field: " + bound + "HeldInAMap.byName",
+                        // Code review round 4, suggestion 5 (b): @Value, directly and through a home-made annotation.
+                        "audience binding: " + bound + "ValueInjected#<init>",
+                        "audience binding: " + bound + "MetaValueInjected#<init>");
+
+        JavaClasses reflection = new ClassFileImporter()
+                .importClasses(
+                        PlantedRecordReaderUse.ByClassForName.class,
+                        PlantedRecordReaderUse.ByFieldGet.class,
+                        PlantedRecordReaderUse.ByMethodHandles.class,
+                        PlantedRecordReaderUse.ByUnreflect.class,
+                        PlantedRecordReaderUse.ThroughAnotherEnum.class,
+                        PlantedRecordReaderUse.ThroughTheArrayLiteral.class,
+                        PlantedRecordReaderUse.ThroughGetClass.class,
+                        PlantedRecordReaderUse.ThroughEnumGetClass.class,
+                        PlantedRecordReaderUse.UsesFiguresOnlyAndTheEngine.class);
+        EvaluationResult result = recordReaderReadInPrivacyOnlyBy(RECORD_READER_ACCESSORS_IN_PRIVACY.keySet())
+                .evaluate(reflection);
+        assertThat(violatingClasses(result, reflection))
+                .containsExactlyInAnyOrder(
+                        PlantedRecordReaderUse.ByClassForName.class.getName(),
+                        PlantedRecordReaderUse.ByFieldGet.class.getName(),
+                        PlantedRecordReaderUse.ByMethodHandles.class.getName(),
+                        PlantedRecordReaderUse.ByUnreflect.class.getName(),
+                        // The self-attack's V20: enum reflection through another enum, matched by type.
+                        PlantedRecordReaderUse.ThroughAnotherEnum.class.getName(),
+                        // Code review round 4, suggestion 5 (a) and (c).
+                        PlantedRecordReaderUse.ThroughTheArrayLiteral.class.getName(),
+                        PlantedRecordReaderUse.ThroughGetClass.class.getName(),
+                        PlantedRecordReaderUse.ThroughEnumGetClass.class.getName());
+    }
 
     /**
      * The public methods of {@code privacy} whose answer holds an {@code Audience}, each with the reason it cannot carry a
@@ -1602,6 +2676,32 @@ class PrivacyArchitectureTest {
         return type.getPackageName().equals(PRIVACY) || type.getPackageName().startsWith(PRIVACY + ".");
     }
 
+    /** Whether the class is in one of the packages below the application's named by {@code packages}, or below one. */
+    static boolean inPackages(JavaClass type, List<String> packages) {
+        String relative = relative(type.getPackageName());
+        return packages.stream().anyMatch(prefix -> relative.equals(prefix) || relative.startsWith(prefix + "."));
+    }
+
+    /** A class by its binary name, not initialised; a class that cannot load fails the test (fail closed). */
+    static Class<?> load(String name) {
+        try {
+            return Class.forName(name, false, PrivacyArchitectureTest.class.getClassLoader());
+        } catch (ClassNotFoundException missing) {
+            throw new IllegalStateException("cannot load " + name, missing);
+        }
+    }
+
+    private static final Map<String, Boolean> ASSIGNABLE = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Whether the class (never an array or a primitive) is assignable to {@code supertype}, by its loaded class. */
+    static boolean assignableTo(JavaClass type, Class<?> supertype) {
+        if (type.isArray() || type.isPrimitive()) {
+            return false;
+        }
+        return ASSIGNABLE.computeIfAbsent(
+                type.getName() + ">" + supertype.getName(), key -> supertype.isAssignableFrom(load(type.getName())));
+    }
+
     /** The full name of a class's top-level class, following the class files' enclosing classes. */
     static String topLevel(JavaClass type) {
         JavaClass current = type;
@@ -1789,8 +2889,8 @@ class PrivacyArchitectureTest {
     }
 
     /**
-     * The type rule over {@code classes}. Roots: the answers of every handler method (a method carrying
-     * {@code @RequestMapping} or one of its shortcuts), the parameters of every non-private method of the named writers
+     * The type rule over {@code classes}. Roots: the answers of every handler method as Spring registers it
+     * ({@link #handlerMethods}), the parameters of every non-private method of the named writers
      * (the writers' side), and every type of a listed package's top-level package that code outside the package can
      * name (a public top-level type, and a nested type public or protected all the way out, by the class files' flags
      * and enclosing classes).
@@ -1900,11 +3000,15 @@ class PrivacyArchitectureTest {
      * The handler methods of a class as Spring registers them (before round 3, finding 2): for a class Spring treats as a
      * controller ({@code @Controller} on it or its hierarchy, as {@code RequestMappingHandlerMapping.isHandler} and
      * {@code WebArchitectureTest.springWebClasses} decide), every method of its whole hierarchy (superclasses and
-     * interfaces, default methods included) that carries {@code @RequestMapping} or {@code @ExceptionHandler} on any
+     * interfaces, default methods included) that carries {@code @RequestMapping} or {@code @HttpExchange} (code review
+     * round 3, suggestion 5: {@code RequestMappingHandlerMapping} registers both) or {@code @ExceptionHandler} on any
      * declaration of it, directly or as a meta-annotation; for a controller advice, the {@code @ExceptionHandler}
-     * methods. Deny by default beyond Spring: any other concrete class with such a method is read the same way (the
-     * planted handlers carry no stereotype). Each method once, its most specific declaration (the class's own before a
-     * superclass's before an interface's). Interfaces and abstract classes are no roots: Spring makes no bean of them.
+     * methods. Static methods count (code review round 3, finding 2): Spring's {@code MethodIntrospector} skips only
+     * bridge and synthetic methods and those {@code Object} declares, and neither the mapping nor the exception resolver
+     * tests {@code static}; so this skips only bridge and synthetic methods ({@code Object} is never walked). Deny by
+     * default beyond Spring: any other concrete class with such a method is read the same way. Each method once, its
+     * most specific declaration (the class's own before a superclass's before an interface's). Interfaces and abstract
+     * classes are no roots: Spring makes no bean of them.
      */
     static List<Method> handlerMethods(Class<?> type) {
         if (type.isInterface() || Modifier.isAbstract(type.getModifiers()) || type.isAnnotation()) {
@@ -1916,12 +3020,13 @@ class PrivacyArchitectureTest {
         Set<String> handlers = new HashSet<>();
         for (Class<?> current : typesInOrder(type)) {
             for (Method method : current.getDeclaredMethods()) {
-                if (Modifier.isStatic(method.getModifiers()) || method.isSynthetic() || method.isBridge()) {
+                if (method.isSynthetic() || method.isBridge()) {
                     continue;
                 }
                 String key = method.getName() + Arrays.toString(method.getParameterTypes());
                 mostSpecific.putIfAbsent(key, method);
-                boolean mapping = AnnotatedElementUtils.hasAnnotation(method, RequestMapping.class);
+                boolean mapping = AnnotatedElementUtils.hasAnnotation(method, RequestMapping.class)
+                        || AnnotatedElementUtils.hasAnnotation(method, HttpExchange.class);
                 boolean exceptions = AnnotatedElementUtils.hasAnnotation(method, ExceptionHandler.class);
                 if (exceptions || (mapping && (controller || !advice))) {
                     handlers.add(key);
@@ -2255,7 +3360,7 @@ class PrivacyArchitectureTest {
                         String full = annotation.annotationType().getName();
                         refuse(
                                 jacksonAllowances,
-                                "jackson: " + name + "@" + full,
+                                "jackson: " + name + " as " + full,
                                 "jackson: " + name + " (@" + simple + ")");
                     }
                 }
@@ -2280,7 +3385,7 @@ class PrivacyArchitectureTest {
                                             : member.getName());
                             refuse(
                                     jacksonAllowances,
-                                    "jackson: " + where + "@"
+                                    "jackson: " + where + " as "
                                             + annotation.annotationType().getName(),
                                     "jackson: " + where + " (@" + simple + ")");
                         }
@@ -2294,7 +3399,7 @@ class PrivacyArchitectureTest {
                                 String where = name + "." + component.getName();
                                 refuse(
                                         jacksonAllowances,
-                                        "jackson: " + where + "@"
+                                        "jackson: " + where + " as "
                                                 + annotation.annotationType().getName(),
                                         "jackson: " + where + " (@" + simple + ")");
                             }
