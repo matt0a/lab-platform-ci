@@ -14,8 +14,9 @@ import org.junit.jupiter.api.Test;
  * {@code MARKERS}, k 2, N 3, S 1, held {1, 3}, code {@code ESBL}, label {@code Resistance marker}, path and current path
  * {@code reference/markers.json}.
  *
- * <p>The cross-kind row ("Release k of stem names code in field, which is not a code of target list") is added with its
- * method by step M6.4b, which builds that check (Erratum 1, E22).
+ * <p>The cross-kind row ("Release k of stem names code in field, which is not a code of target list") came with its
+ * method in step M6.4b, which built that check (Erratum 1, E22), with E5's two further fixed arguments: field
+ * {@code eligibleGroups}, target list {@code organism groups}.
  */
 class ReferenceReleaseMessagesTest {
 
@@ -212,6 +213,18 @@ class ReferenceReleaseMessagesTest {
         assertThat(ReferenceReleaseLoader.membershipDiffers(KIND, 1))
                 .isEqualTo("The membership rows of release 1 of markers differ from its file; they are written only by"
                         + " the loader.");
+    }
+
+    /**
+     * The cross-kind row (Erratum 1 to 5e, E5's row from M6.4b; E22): E5's fixed arguments, field
+     * {@code eligibleGroups} and target list {@code organism groups}.
+     */
+    @Test
+    void aReleaseThatNamesACodeItsTargetListDoesNotHold() {
+        assertThat(ReferenceReleaseLoader.unknownReference(
+                        KIND, 2, CODE, "eligibleGroups", ReferenceFields.TargetList.ORGANISM_GROUP))
+                .isEqualTo("Release 2 of markers names ESBL in eligibleGroups, which is not a code of organism"
+                        + " groups.");
     }
 
     @Test

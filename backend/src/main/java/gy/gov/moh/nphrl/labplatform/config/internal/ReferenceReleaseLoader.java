@@ -3,6 +3,7 @@ package gy.gov.moh.nphrl.labplatform.config.internal;
 import gy.gov.moh.nphrl.labplatform.config.ReferenceKind;
 import gy.gov.moh.nphrl.labplatform.config.ReferenceReleaseLoaded;
 import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.ReleaseFile;
+import gy.gov.moh.nphrl.labplatform.config.internal.ReferenceFields.TargetList;
 import gy.gov.moh.nphrl.labplatform.shared.CanonicalJson;
 import gy.gov.moh.nphrl.labplatform.shared.UuidV7;
 import java.time.Instant;
@@ -16,6 +17,8 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
@@ -32,7 +35,9 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p>For each enabled kind, in the order of {@link ReferenceKind}'s values:
  * <ol>
- *   <li>its files were read and checked by {@link ReferenceReleaseReader} (header, entries, numbers 1 to N);
+ *   <li>its files were read and checked by {@link ReferenceReleaseReader} (header, entries, numbers 1 to N); then,
+ *       on every one of them, <b>the shared reference check</b> ({@link #refuseUnknownReferences}, M6.4b): each field
+ *       {@link ReferenceFields} declares for the kind names only codes of its target list;
  *   <li><b>the stored releases:</b> each stored release {@code k} must have its file ({@code k <= N}) with an equal
  *       checksum, stored content that the checksum describes and the file's three header values
  *       ({@link #storedEqualsFile}), so the stored releases are 1 to S, a prefix of the files;
@@ -124,6 +129,13 @@ class ReferenceReleaseLoader {
     private final ApplicationEventPublisher events;
     private final Map<ReferenceKind, Projection> projections;
 
+    /**
+     * For each target list a reference of another kind may name, the codes of its rows that came from a release
+     * ({@code release_id} not null), active and retired (M6.4b). The seed's {@code DEMO-} facilities never come from a
+     * release, so they are never a valid target.
+     */
+    private final Map<TargetList, Supplier<Set<String>>> releasedCodes;
+
     ReferenceReleaseLoader(
             ReferenceReleaseRepository releases,
             ApplicationEventPublisher events,
@@ -131,9 +143,33 @@ class ReferenceReleaseLoader {
             FacilityRepository facilities,
             Environment environment,
             OrganismProjection organisms,
-            MarkerProjection markers) {
+            MarkerProjection markers,
+            OrganismGroupRepository organismGroups,
+            OrganismRepository organismRows) {
         this.releases = releases;
         this.events = events;
+        EnumMap<TargetList, Supplier<Set<String>>> lookups = new EnumMap<>(TargetList.class);
+        // Grown with ReferenceFields' rows: each target list a row of another kind names (M6.6 adds markers, M6.7
+        // antibiotics and screening tests, M6.8 the rest).
+        lookups.put(
+                TargetList.ORGANISM_GROUP,
+                () -> organismGroups.findByReleaseIdIsNotNull().stream()
+                        .map(OrganismGroup::getCode)
+                        .collect(Collectors.toSet()));
+        lookups.put(
+                TargetList.ORGANISM,
+                () -> organismRows.findByReleaseIdIsNotNull().stream()
+                        .map(Organism::getCode)
+                        .collect(Collectors.toSet()));
+        for (ReferenceFields.Row row : ReferenceFields.ROWS) {
+            ReferenceKind target = row.target().kind();
+            if (target != row.kind() && (target.compareTo(row.kind()) > 0 || !lookups.containsKey(row.target()))) {
+                throw new IllegalStateException(
+                        "A reference to another kind needs a kind loaded earlier and a lookup of"
+                                + " its released codes: " + row);
+            }
+        }
+        this.releasedCodes = Collections.unmodifiableMap(lookups);
         EnumMap<ReferenceKind, Projection> byKind = new EnumMap<>(ReferenceKind.class);
         // Grown step by step with ReferenceReleaseReader.ENABLED: M6.2 antibiotics, M6.3 facilities, M6.4 organisms
         // and markers' real projection, M6.6 screening tests and the expert vocabulary, M6.7 cards, M6.8 code maps.
@@ -184,6 +220,10 @@ class ReferenceReleaseLoader {
                 throw new IllegalStateException("The release files of " + kind.fileStem() + " are not in order.");
             }
         }
+
+        // Before steps 2 to 4: every declared reference of every release file of the kind, history copies and the
+        // current file alike, against its target list (M6.4b).
+        refuseUnknownReferences(kind, files);
 
         // Step 2: every stored release against its own file, current or history.
         List<ReferenceRelease> stored = releases.findByKindOrderByReleaseAsc(kind);
@@ -266,6 +306,40 @@ class ReferenceReleaseLoader {
                 && stored.isConfirmed() == file.header().confirmed();
     }
 
+    /**
+     * <b>The one shared reference check</b> (5e (a), "References between code lists", Erratum 1 to 5e, E22; step M6.4b),
+     * run on every release file of {@code kind} before its steps 2 to 4. Each value of each field {@link ReferenceFields}
+     * declares for the kind must be a code of the field's target <b>list</b> (not merely of the target kind), active or
+     * retired:
+     *
+     * <ul>
+     *   <li>a list of <b>the same kind</b> (an organism's group or successor): that list in the same release file, which
+     *       holds every code ever listed, since every release repeats every code;
+     *   <li>a list of <b>another kind</b>, which {@link ReferenceKind}'s order loads earlier (so its releases of this start
+     *       are already projected): the target table's rows that came from a release ({@code release_id} not null).
+     * </ul>
+     *
+     * A stored release passed this check when it was stored and a target list never loses a code, so walking every file
+     * gives the same result as walking the unseen ones; it is the rule that is simpler to state and to test.
+     */
+    private void refuseUnknownReferences(ReferenceKind kind, List<ReleaseFile> files) {
+        Map<TargetList, Set<String>> otherKinds = new EnumMap<>(TargetList.class);
+        for (ReleaseFile file : files) {
+            for (ReferenceFields.Row row : ReferenceFields.of(kind)) {
+                Set<String> target = row.target().kind() == kind
+                        ? file.lists().get(row.target())
+                        : otherKinds.computeIfAbsent(
+                                row.target(), list -> releasedCodes.get(list).get());
+                for (String code : file.references().get(row)) {
+                    if (!target.contains(code)) {
+                        throw new ConfigLoadException(
+                                unknownReference(kind, file.number(), code, row.field(), row.target()));
+                    }
+                }
+            }
+        }
+    }
+
     /** A code is never dropped (5e (a)): every release repeats every code of the release before it. */
     private static void refuseLeftOut(ReferenceKind kind, ReleaseFile previous, ReleaseFile release) {
         Set<String> kept = Set.copyOf(release.codes());
@@ -313,6 +387,15 @@ class ReferenceReleaseLoader {
     static String missingFromLastStored(String kindLabel, String code, ReferenceKind kind, int release) {
         return kindLabel + " " + code + " is in the database but missing from release " + release + " of "
                 + kind.fileStem() + ", the last stored release.";
+    }
+
+    /**
+     * A release that names, in a declared reference field, a code its target list does not hold (Erratum 1 to 5e, E5's
+     * row from M6.4b): {@code field} is the field's name in the file, {@code target} the list, named by its plural label.
+     */
+    static String unknownReference(ReferenceKind kind, int release, String code, String field, TargetList target) {
+        return "Release " + release + " of " + kind.fileStem() + " names " + code + " in " + field
+                + ", which is not a code of " + target.label() + ".";
     }
 
     static String membershipDiffers(ReferenceKind kind, int release) {

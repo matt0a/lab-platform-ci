@@ -4,7 +4,9 @@ import gy.gov.moh.nphrl.labplatform.config.Organisms;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -33,7 +35,8 @@ import tools.jackson.databind.JsonNode;
  * </ul>
  *
  * <p>Whether an organism's {@code groupCode} and {@code replacedBy} name a code of the right list is the loader's one
- * shared reference check (5e (a), "References between code lists", step M6.4b); here they are checked for format only.
+ * shared reference check (5e (a), "References between code lists", step M6.4b), which reads them from
+ * {@link Parsed#forReader}; here they are checked for format only.
  * Every refusal names the file and, where it has one, a code; never a name or a label.
  */
 final class OrganismReleaseFile {
@@ -117,6 +120,27 @@ final class OrganismReleaseFile {
         /** The organism codes of the release, in file order. */
         List<String> organismCodes() {
             return organisms.stream().map(OrganismEntry::code).toList();
+        }
+
+        /**
+         * What the reader hands the loader (M6.4b): the codes, the file's two code lists (groups and organisms, each
+         * whole, active and retired) and the values of the kind's two declared reference fields, every organism's
+         * {@code groupCode} and every {@code replacedBy} that is not null (rows 1 and 2 of E22's "The references").
+         */
+        ReferenceReleaseReader.Parsed forReader() {
+            return new ReferenceReleaseReader.Parsed(
+                    codes(),
+                    Map.of(
+                            ReferenceFields.TargetList.ORGANISM_GROUP, new LinkedHashSet<>(groupCodes()),
+                            ReferenceFields.TargetList.ORGANISM, new LinkedHashSet<>(organismCodes())),
+                    Map.of(
+                            ReferenceFields.ORGANISM_GROUP_CODE,
+                            organisms.stream().map(OrganismEntry::groupCode).toList(),
+                            ReferenceFields.ORGANISM_REPLACED_BY,
+                            organisms.stream()
+                                    .map(OrganismEntry::replacedBy)
+                                    .filter(Objects::nonNull)
+                                    .toList()));
         }
     }
 

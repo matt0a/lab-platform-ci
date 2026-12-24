@@ -34,7 +34,10 @@ import tools.jackson.databind.node.ObjectNode;
  * M6.4). The shipped {@code reference/organisms.json} and {@code reference/markers.json} are
  * release 1 of their kinds, stored at the start; a later release is projected onto the stable rows
  * ({@code organism_group}, {@code organism}, {@code resistance_marker}) by the one ordered path, and each markers
- * release inserts its complete membership set ({@code resistance_marker_group}) under its own id.
+ * release inserts its complete membership set ({@code resistance_marker_group}) under its own id. Step M6.4b adds the
+ * cases of the references between the two kinds' lists that E22 names beside {@code ReferenceFieldsIT}'s: an unknown
+ * group in the current and in an intermediate release, a retired group, a group added and used in one release, and a
+ * group added by an organisms release of the same start.
  *
  * <p>Shares the isolation tests' database, where release 1 of each kind was stored at the start: every change is loaded
  * inside one rolled-back transaction ({@link ReferenceReleaseTx}), so the shared database keeps release 1 alone. Every
@@ -367,7 +370,145 @@ class OrganismReleasesIT extends DepartmentIsolationIT {
         assertThat(releaseNumbers(ReferenceKind.ORGANISMS)).containsExactly(1);
     }
 
+    // ---- references between code lists (step M6.4b; Erratum 1 to 5e, E22) ----
+
+    /**
+     * An unknown group in the current release (E6's case, moved to M6.4b): a markers release whose
+     * {@code eligibleGroups} names a code no organism group holds is refused with the cross-kind message; nothing is
+     * written.
+     */
+    @Test
+    void aMarkersReleaseNamingAnUnknownGroupIsRefused(@TempDir Path temp) {
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp);
+        int next = MarkersFixture.currentNumber(tree) + 1;
+        tree.addRelease("markers", addingEligibility("VRE", "UNKNOWN_GROUP"));
+        long auditBefore = releaseAudits();
+
+        transactions.rollbackAfter(() -> assertThatThrownBy(() -> transactions.load(tree))
+                .isInstanceOf(ConfigLoadException.class)
+                .hasMessage("Release " + next + " of markers names UNKNOWN_GROUP in eligibleGroups, which is not a code"
+                        + " of organism groups."));
+
+        assertThat(releaseNumbers(ReferenceKind.MARKERS)).containsExactly(1);
+        assertThat(releaseAudits()).isEqualTo(auditBefore);
+    }
+
+    /**
+     * An unknown reference in an unseen intermediate release (row 3's declaration case, written out): release k+1 adds
+     * {@code NO_SUCH_GROUP} to VRE's {@code eligibleGroups}, and release k+2, the current one, removes it again. The
+     * check runs on every release file, not only the current one, so the load is refused naming release k+1.
+     */
+    @Test
+    void anUnknownGroupInAnUnseenIntermediateMarkersReleaseIsRefused(@TempDir Path temp) {
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp);
+        int intermediate = MarkersFixture.currentNumber(tree) + 1;
+        tree.addRelease("markers", addingEligibility("VRE", "NO_SUCH_GROUP"))
+                .addRelease("markers", removingEligibility("VRE", "NO_SUCH_GROUP"));
+
+        transactions.rollbackAfter(() -> assertThatThrownBy(() -> transactions.load(tree))
+                .isInstanceOf(ConfigLoadException.class)
+                .hasMessage("Release " + intermediate + " of markers names NO_SUCH_GROUP in eligibleGroups, which is"
+                        + " not a code of organism groups."));
+
+        assertThat(releaseNumbers(ReferenceKind.MARKERS)).containsExactly(1);
+    }
+
+    /**
+     * A retired code is a valid reference: an organisms release retires the group {@code E_FAECALIS_FAECIUM}
+     * ({@code active: false}, its organisms unchanged), and a note-only markers release still names it for VRE. The load
+     * succeeds; the group's row is inactive; the new markers release's eligibility set holds VRE with it. Rolled back.
+     */
+    @Test
+    void aRetiredGroupIsAValidReference(@TempDir Path temp) {
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp);
+        int markersRelease = MarkersFixture.currentNumber(tree) + 1;
+        tree.addRelease("organisms", group("E_FAECALIS_FAECIUM", entry -> entry.put("active", false)))
+                .addRelease("markers", MarkersFixture.noteOnly("A markers release over a retired group, note only."));
+
+        transactions.rollbackAfter(() -> {
+            transactions.load(tree);
+
+            assertThat(jdbc.sql("SELECT active FROM organism_group WHERE code = 'E_FAECALIS_FAECIUM'")
+                            .query(Boolean.class)
+                            .single())
+                    .isFalse();
+            assertThat(membershipRows(markersRelease)).contains("VRE|E_FAECALIS_FAECIUM");
+        });
+    }
+
+    /**
+     * A reference within one release: an organisms release adds the group {@code TEST_GROUP} and moves one organism into
+     * it. The organism's group is checked against the same file's groups, not the stored rows, so the load succeeds and
+     * the organism's row names {@code TEST_GROUP}. Rolled back.
+     */
+    @Test
+    void aGroupAddedAndUsedInOneReleaseLoads(@TempDir Path temp) {
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp)
+                .addRelease("organisms", addingGroup("TEST_GROUP").andThen(moving(MOVED, "TEST_GROUP")));
+
+        transactions.rollbackAfter(() -> {
+            transactions.load(tree);
+
+            assertThat(organisms.find(MOVED).orElseThrow().groupCode()).isEqualTo("TEST_GROUP");
+        });
+    }
+
+    /**
+     * A reference to a list loaded earlier in the same start: one load of an organisms release adding
+     * {@code TEST_GROUP_B} and a markers release naming it as an eligible group. Organisms load before markers
+     * ({@link ReferenceKind}'s order), so the group's row exists when the markers release is checked; the load succeeds.
+     * Rolled back.
+     */
+    @Test
+    void aGroupAddedByAnOrganismsReleaseOfTheSameStartIsAValidReference(@TempDir Path temp) {
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp);
+        int markersRelease = MarkersFixture.currentNumber(tree) + 1;
+        tree.addRelease("organisms", addingGroup("TEST_GROUP_B"))
+                .addRelease("markers", addingEligibility("VRE", "TEST_GROUP_B"));
+
+        transactions.rollbackAfter(() -> {
+            transactions.load(tree);
+
+            assertThat(membershipRows(markersRelease)).contains("VRE|TEST_GROUP_B");
+        });
+    }
+
     // ---- helpers: the releases' edits ----
+
+    /** The edit of a markers release that adds {@code group} to {@code marker}'s eligible groups. */
+    static Consumer<ObjectNode> addingEligibility(String marker, String group) {
+        return file -> {
+            for (JsonNode entry : file.get("markers")) {
+                if (entry.get("code").asString().equals(marker)) {
+                    ((ArrayNode) entry.get("eligibleGroups")).add(group);
+                }
+            }
+        };
+    }
+
+    /** The edit of an organisms release that changes the group entry {@code code}. */
+    static Consumer<ObjectNode> group(String code, Consumer<ObjectNode> change) {
+        return file -> {
+            for (JsonNode entry : file.get("groups")) {
+                if (entry.get("code").asString().equals(code)) {
+                    change.accept((ObjectNode) entry);
+                }
+            }
+        };
+    }
+
+    /** The edit of an organisms release that adds a test-only group {@code code}, labelled as test data. */
+    static Consumer<ObjectNode> addingGroup(String code) {
+        return file -> {
+            ObjectNode group = ((ArrayNode) file.get("groups")).addObject();
+            group.put("code", code);
+            group.putArray("label")
+                    .addObject()
+                    .put("text", "Test group (test only)")
+                    .put("italic", false);
+            group.put("active", true);
+        };
+    }
 
     /** The edit of an organisms release that moves {@code code} to {@code group}. */
     static Consumer<ObjectNode> moving(String code, String group) {

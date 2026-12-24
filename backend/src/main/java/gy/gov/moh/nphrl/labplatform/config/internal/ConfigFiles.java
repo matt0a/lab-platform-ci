@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import tools.jackson.databind.JsonNode;
@@ -247,6 +248,11 @@ record ConfigFiles(
      * @param content the whole file, header included (stored as the release's content); must not be modified
      * @param checksum lower-case hexadecimal SHA-256 of the file's canonical JSON
      * @param codes the codes of the release's entries in file order (for the "leaves out" check); empty for code maps
+     * @param lists every code list the file holds, by target list, each with all its codes, active and retired (the
+     *     target of a same-kind reference, M6.4b: every release repeats every code, so the file holds every code ever
+     *     listed)
+     * @param references the values of each field {@link ReferenceFields} declares for the kind, by row, in file order
+     *     (exactly the kind's declared rows; a row with no value in this file maps to an empty list)
      */
     record ReleaseFile(
             ReferenceKind kind,
@@ -255,7 +261,9 @@ record ConfigFiles(
             ReleaseHeader header,
             JsonNode content,
             String checksum,
-            List<String> codes) {
+            List<String> codes,
+            Map<ReferenceFields.TargetList, Set<String>> lists,
+            Map<ReferenceFields.Row, List<String>> references) {
 
         ReleaseFile {
             Objects.requireNonNull(kind, "kind");
@@ -264,6 +272,8 @@ record ConfigFiles(
             Objects.requireNonNull(content, "content");
             Objects.requireNonNull(checksum, "checksum");
             codes = List.copyOf(codes);
+            lists = Map.copyOf(lists);
+            references = Map.copyOf(references);
         }
     }
 

@@ -56,10 +56,39 @@ import tools.jackson.databind.JsonNode;
  */
 final class ReferenceReleaseReader {
 
-    /** A kind's entry parser: checks the entries of one release file and returns their codes in file order. */
+    /**
+     * A kind's entry parser: checks the entries of one release file and returns what the loader needs of them: their
+     * codes in file order, the code lists the file holds and the values of the kind's declared reference fields
+     * (step M6.4b).
+     */
     @FunctionalInterface
     interface ReleaseParser {
-        List<String> codes(JsonNode root, String path);
+        Parsed parse(JsonNode root, String path);
+    }
+
+    /**
+     * What a kind's parser returns for one release file.
+     *
+     * @param codes the codes of the release's entries in file order (the "leaves out" check)
+     * @param lists every code list the file holds, by target list, with all its codes (active and retired)
+     * @param references the values of each field {@link ReferenceFields} declares for the kind, by row, in file order:
+     *     exactly the kind's declared rows ({@link ReferenceFields#of}), each present even when it has no value
+     */
+    record Parsed(
+            List<String> codes,
+            Map<ReferenceFields.TargetList, Set<String>> lists,
+            Map<ReferenceFields.Row, List<String>> references) {
+
+        Parsed {
+            codes = List.copyOf(codes);
+            lists = Map.copyOf(lists);
+            references = Map.copyOf(references);
+        }
+
+        /** A kind with one code list and no declared reference field (antibiotics, facilities). */
+        static Parsed oneList(ReferenceFields.TargetList list, List<String> codes) {
+            return new Parsed(codes, Map.of(list, new java.util.LinkedHashSet<>(codes)), Map.of());
+        }
     }
 
     /** The release header's key (5e (a)). */
@@ -175,20 +204,25 @@ final class ReferenceReleaseReader {
         // M6.2: the antibiotic list's own entry parsing, on any release file of the kind.
         enabled.put(
                 ReferenceKind.ANTIBIOTICS,
-                (root, path) -> ConfigFileReader.antibioticList(root, path).antibiotics().stream()
-                        .map(ConfigFiles.AntibioticFile::code)
-                        .toList());
+                (root, path) -> Parsed.oneList(
+                        ReferenceFields.TargetList.ANTIBIOTIC,
+                        ConfigFileReader.antibioticList(root, path).antibiotics().stream()
+                                .map(ConfigFiles.AntibioticFile::code)
+                                .toList()));
         // M6.3: the facility list's own entry parsing (the DEMO- prefix refused there too), on any release file.
         enabled.put(
                 ReferenceKind.FACILITIES,
-                (root, path) -> ConfigFileReader.facilityList(root, path).stream()
-                        .map(ConfigFiles.FacilityFile::code)
-                        .toList());
-        // M6.4: the organism list, its groups and organisms in one file.
+                (root, path) -> Parsed.oneList(
+                        ReferenceFields.TargetList.FACILITY,
+                        ConfigFileReader.facilityList(root, path).stream()
+                                .map(ConfigFiles.FacilityFile::code)
+                                .toList()));
+        // M6.4: the organism list, its groups and organisms in one file; M6.4b: its two declared fields.
         enabled.put(
                 ReferenceKind.ORGANISMS,
-                (root, path) -> OrganismReleaseFile.parse(root, path).codes());
-        enabled.put(ReferenceKind.MARKERS, ReferenceReleaseReader::markers);
+                (root, path) -> OrganismReleaseFile.parse(root, path).forReader());
+        // M6.1's markers parser; M6.4b: its declared field, the eligible groups.
+        enabled.put(ReferenceKind.MARKERS, ReferenceReleaseReader::parseMarkers);
         return Collections.unmodifiableMap(enabled);
     }
 
@@ -286,9 +320,35 @@ final class ReferenceReleaseReader {
         }
         // The reference text scan (M6.1a): every text field, names included, before the kind's parser.
         scan.scan(root, kind, header.number(), path);
-        List<String> codes = parser.codes(root, path);
+        Parsed parsed = parser.parse(root, path);
+        requireDeclaredShape(kind, parsed);
         String checksum = CanonicalJson.sha256(CanonicalJson.write(root));
-        return new ReleaseFile(kind, header.number(), path, header, root, checksum, codes);
+        return new ReleaseFile(
+                kind,
+                header.number(),
+                path,
+                header,
+                root,
+                checksum,
+                parsed.codes(),
+                parsed.lists(),
+                parsed.references());
+    }
+
+    /**
+     * A parser returns exactly the code lists of its kind and exactly its kind's declared reference fields (M6.4b): a
+     * declared row whose values no parser returns, or values for an undeclared field, are a fault of the code, not of
+     * the file.
+     */
+    private static void requireDeclaredShape(ReferenceKind kind, Parsed parsed) {
+        Set<ReferenceFields.TargetList> lists = Arrays.stream(ReferenceFields.TargetList.values())
+                .filter(list -> list.kind() == kind)
+                .collect(Collectors.toSet());
+        if (!parsed.lists().keySet().equals(lists)
+                || !parsed.references().keySet().equals(Set.copyOf(ReferenceFields.of(kind)))) {
+            throw new IllegalStateException("The parser of " + kind.fileStem()
+                    + " must return exactly its kind's code lists and declared reference fields.");
+        }
     }
 
     private static ReleaseHeader header(JsonNode root, String path) {
@@ -422,6 +482,23 @@ final class ReferenceReleaseReader {
             codes.add(code);
         }
         return codes;
+    }
+
+    /**
+     * The markers kind's parser for the reader (M6.1's checks, {@link #markers}), with the values of its one declared
+     * reference field, every marker's {@code eligibleGroups} in file order (row 3 of E22's "The references", M6.4b),
+     * whose existence the loader's shared check proves against the organism groups.
+     */
+    static Parsed parseMarkers(JsonNode root, String path) {
+        List<String> codes = markers(root, path);
+        List<String> eligibleGroups = new ArrayList<>();
+        for (JsonNode entry : root.path("markers")) {
+            entry.get("eligibleGroups").forEach(group -> eligibleGroups.add(group.asString()));
+        }
+        return new Parsed(
+                codes,
+                Map.of(ReferenceFields.TargetList.RESISTANCE_MARKER, new java.util.LinkedHashSet<>(codes)),
+                Map.of(ReferenceFields.MARKER_ELIGIBLE_GROUPS, eligibleGroups));
     }
 
     /**

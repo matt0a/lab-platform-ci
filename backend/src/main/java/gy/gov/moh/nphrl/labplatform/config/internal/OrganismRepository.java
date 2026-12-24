@@ -11,4 +11,10 @@ interface OrganismRepository extends JpaRepository<Organism, String> {
 
     /** Every organism in the current release's order. */
     List<Organism> findAllByOrderByDisplayOrderAsc();
+
+    /**
+     * Every organism that came from a release ({@code release_id} not null), active and retired: the target list of a
+     * reference from another kind (the loader's shared reference check, M6.4b).
+     */
+    List<Organism> findByReleaseIdIsNotNull();
 }
