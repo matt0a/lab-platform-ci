@@ -43,7 +43,7 @@ class FacilityController {
             description = "The facilities that send samples, ordered by name: the active ones (offered at sample"
                     + " registration), or with include=inactive also those no longer offered, which older samples may"
                     + " still name. Send a facility's code when registering a sample. Illustrative list until the head"
-                    + " of Microbiology confirms it.")
+                    + " of Microbiology supplies the laboratory's facility list.")
     @ApiResponse(responseCode = "200", description = "The facilities")
     @ApiResponse(
             responseCode = "400",

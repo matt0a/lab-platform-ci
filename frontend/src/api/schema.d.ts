@@ -173,7 +173,7 @@ export interface paths {
         };
         /**
          * Facilities
-         * @description The facilities that send samples, ordered by name: the active ones (offered at sample registration), or with include=inactive also those no longer offered, which older samples may still name. Send a facility's code when registering a sample. Illustrative list until the head of Microbiology confirms it.
+         * @description The facilities that send samples, ordered by name: the active ones (offered at sample registration), or with include=inactive also those no longer offered, which older samples may still name. Send a facility's code when registering a sample. Illustrative list until the head of Microbiology supplies the laboratory's facility list.
          */
         get: operations["listFacilities"];
         put?: never;

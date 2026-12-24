@@ -61,8 +61,8 @@ class AntibioticReleasesIT extends DepartmentIsolationIT {
     @Test
     void theReleaseKeysOfAntibioticAndFacilityRestrictTheDeleteOfTheirRelease() {
         assertThat(jdbc.sql("""
-                        SELECT conname || '|' || conrelid::regclass::text || '|' || confrelid::regclass::text || '|'
-                               || confdeltype
+                        SELECT conname::text || '|' || conrelid::regclass::text || '|' || confrelid::regclass::text || '|'
+                               || confdeltype::text
                           FROM pg_constraint
                          WHERE contype = 'f' AND conname IN ('antibiotic_release_id_fkey', 'facility_release_id_fkey')
                          ORDER BY conname
