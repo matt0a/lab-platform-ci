@@ -11,6 +11,7 @@ import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
 import gy.gov.moh.nphrl.labplatform.identity.Permission;
 import gy.gov.moh.nphrl.labplatform.jobs.JobsClock;
 import gy.gov.moh.nphrl.labplatform.shared.UuidV7;
+import gy.gov.moh.nphrl.labplatform.testsupport.AuditInsertFailure;
 import java.sql.Types;
 import java.time.Duration;
 import java.time.Instant;
@@ -37,6 +38,7 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.config.CronTask;
 import org.springframework.scheduling.config.ScheduledTask;
@@ -325,6 +327,26 @@ class JobMaintenanceIT {
         assertThat(retentionRowsSince(auditBefore))
                 .as("M4.16a: a refused purge records nothing")
                 .isEmpty();
+    }
+
+    /**
+     * M4.16a (privacy review of unit M4-C1c, note 2): the purge and its two audit rows commit or roll back together.
+     * With every audit insert refused, the purge fails, the old {@code DONE} and {@code FAILED} rows stay, and no
+     * {@code RETENTION_PURGED} row is written. The listener's {@code MANDATORY} would catch a publication made outside
+     * any transaction; this case also catches one moved into a second, new transaction after the deletion.
+     */
+    @Test
+    void whenTheAuditRowsCannotBeWrittenThePurgeRollsBack() {
+        UUID oldDone = row("DONE", HAEM_CHEM, ago(Duration.ofDays(8)));
+        UUID oldFailed = row("FAILED", SEROLOGY, ago(Duration.ofDays(31)));
+        Set<UUID> auditBefore = retentionEventIds();
+
+        try (AuditInsertFailure refused = AuditInsertFailure.install(jdbc)) {
+            assertThatThrownBy(maintenance::purge).isInstanceOf(DataAccessException.class);
+        }
+
+        assertThat(ids()).as("the deletions rolled back with their records").contains(oldDone, oldFailed);
+        assertThat(retentionRowsSince(auditBefore)).isEmpty();
     }
 
     @Test

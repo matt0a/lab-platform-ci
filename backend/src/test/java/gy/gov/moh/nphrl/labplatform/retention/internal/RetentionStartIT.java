@@ -50,20 +50,25 @@ import org.springframework.transaction.PlatformTransactionManager;
  *       target's code) in the "APPLICATION FAILED TO START" report.
  *   <li>The same application with a {@code @TestConfiguration} {@link RetentionPeriods} bean, {@code @Primary}, that
  *       supplies {@value #PLANTED}'s period and otherwise asks {@link RetentionProperties} starts; its job then purges
- *       that target and publishes its {@link RetentionPurged} (the audit row it becomes, on the database, is
- *       {@code RetentionJobIT}'s, through the same seam).
+ *       that target and publishes its record, the {@link RetentionPurged} event. The transaction manager is mocked, so
+ *       no audit row is written here: the row a test-only target's purge becomes, on the database and through the same
+ *       seam, is {@code RetentionJobIT}'s ({@code eachTargetRemovesOnlyRowsOlderThanItsCutoffAndWritesOneRowAlsoWithZero}).
  *   <li>{@code labplatform.retention.projection-acks=P91D} is refused, and the start's whole output and every message
  *       of the failure's chain are free of the value.
+ *   <li>{@code labplatform.retention.cron=-} with no active profile is refused by the switch guard, with its report.
+ *   <li>A target whose name is not a kebab-case code, or is longer than 64 characters, is refused with the report
+ *       naming its class and never the name; two targets with one name are refused with {@link RetentionJob#NAME_TWICE}.
  *   <li>Each case runs eagerly and under {@code spring.main.lazy-initialization=true}.
  *   <li>Main code has exactly one {@link RetentionPeriods} implementation, {@link RetentionProperties} (an ArchUnit
  *       line), and no main-code method returns that type (a lambda-made second one would need such a method).
  * </ul>
  *
- * <p>No profile and no configuration name is given ({@code DotEnvStandInScanTest} allows neither here): the
- * {@code test} profile Failsafe sets stays active, and the configuration files load as for every test start. Their
- * retention settings are only {@code application-test.yaml}'s {@code cron: "-"}, which each start overrides with a
- * schedule that never fires during a run ({@value #NEVER_DURING_A_TEST_RUN}), so the switch guard is not what these
- * cases test; the keeping times are the record's defaults unless a case sets one.
+ * <p>No profile name and no configuration name is given ({@code DotEnvStandInScanTest} allows neither here): the
+ * {@code test} profile Failsafe sets stays active (the switch case alone empties it), and the configuration files load
+ * as for every test start. Their retention settings are only {@code application-test.yaml}'s {@code cron: "-"}, which
+ * every other start overrides with a schedule that never fires during a run ({@value #NEVER_DURING_A_TEST_RUN}; the
+ * {@code test} profile exempts it from the rare-schedule refusal); the keeping times are the record's defaults unless a
+ * case sets one.
  */
 @ExtendWith(OutputCaptureExtension.class)
 class RetentionStartIT {
@@ -108,7 +113,7 @@ class RetentionStartIT {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void theTestSeamSuppliesThePeriodAndTheJobPurgesAndRecordsTheTarget(boolean lazy) {
+    void theTestSeamSuppliesThePeriodAndTheJobPurgesTheTargetAndPublishesItsRecord(boolean lazy) {
         try (ConfigurableApplicationContext context = run(lazy, RetentionOnly.class, PlantedPeriod.class)) {
             PlantedTarget target = context.getBean(PlantedTarget.class);
             Published published = context.getBean(Published.class);
@@ -155,6 +160,72 @@ class RetentionStartIT {
                     .as("the value in a message of %s", cause.getClass().getSimpleName())
                     .isFalse();
         }
+    }
+
+    // ==== The switch through a real start (code review of unit M4-C1c, finding 6; privacy review, note 9) ====
+
+    /**
+     * {@code -} with no active profile (the empty argument overrides the {@code test} profile Failsafe sets), eagerly
+     * and under lazy initialisation: the switch guard refuses the start, and the report carries its fixed description
+     * and action. This also pins {@code ENVIRONMENT.md}'s claim that lazy initialisation does not postpone the check.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theSwitchWithNoProfileRefusesTheStart(boolean lazy, CapturedOutput output) {
+        int start = output.getAll().length();
+
+        Throwable failure = refusal(() -> start(
+                List.of(
+                        "--spring.profiles.active=",
+                        "--labplatform.retention.cron=" + RetentionProperties.CRON_DISABLED,
+                        "--spring.main.lazy-initialization=" + lazy),
+                RetentionOnly.class,
+                PlantedPeriod.class));
+
+        assertThat(causes(failure)).anyMatch(RetentionStartRefusedException.class::isInstance);
+        assertThat(output.getAll().substring(start).lines().toList())
+                .containsSequence(
+                        "Description:",
+                        "",
+                        RetentionSwitchGuard.SWITCH_REFUSED,
+                        "",
+                        "Action:",
+                        "",
+                        RetentionSwitchGuard.SWITCH_REFUSED_ACTION);
+    }
+
+    // ==== The start's refusals of a bad or doubled name (code review of unit M4-C1c, finding 2; decision D-3) ====
+
+    /** A name that is not a kebab-case code: the report names the target's class, never the name. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aTargetWhoseNameIsNotACodeRefusesTheStartNamingItsClass(boolean lazy, CapturedOutput output) {
+        assertNameRefused(
+                lazy,
+                output,
+                BadlyNamed.class,
+                String.format(RetentionJob.NAME_NOT_A_CODE, BadlyNamedTarget.class.getSimpleName()),
+                BadlyNamedTarget.NAME);
+    }
+
+    /** A kebab-case name of 65 characters (the limit is 64): refused, the name not printed. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aTargetWhoseNameIsTooLongRefusesTheStart(boolean lazy, CapturedOutput output) {
+        assertThat(LongNamedTarget.NAME).hasSize(65).matches("[a-z][a-z0-9]*(-[a-z0-9]+)*");
+        assertNameRefused(
+                lazy,
+                output,
+                LongNamed.class,
+                String.format(RetentionJob.NAME_NOT_A_CODE, LongNamedTarget.class.getSimpleName()),
+                LongNamedTarget.NAME);
+    }
+
+    /** Two targets with one name: refused with {@link RetentionJob#NAME_TWICE}, which names the code (a fixed one). */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void twoTargetsWithOneNameRefuseTheStart(boolean lazy, CapturedOutput output) {
+        assertNameRefused(lazy, output, Twin.class, String.format(RetentionJob.NAME_TWICE, PLANTED), null);
     }
 
     // ==== One implementation in main code ====
@@ -255,20 +326,124 @@ class RetentionStartIT {
         }
     }
 
+    /** A target named with upper case and an underscore: not a kebab-case code. */
+    static final class BadlyNamedTarget implements RetentionTarget {
+
+        static final String NAME = "Badly_Named_Marker";
+
+        @Override
+        public String name() {
+            return NAME;
+        }
+
+        @Override
+        public long purgeOlderThan(Instant cutoff) {
+            return 0;
+        }
+    }
+
+    /** A target whose kebab-case name has 65 characters. */
+    static final class LongNamedTarget implements RetentionTarget {
+
+        static final String NAME = "long-" + "x".repeat(60);
+
+        @Override
+        public String name() {
+            return NAME;
+        }
+
+        @Override
+        public long purgeOlderThan(Instant cutoff) {
+            return 0;
+        }
+    }
+
+    /** A second target named {@value #PLANTED}. */
+    static final class TwinTarget implements RetentionTarget {
+
+        @Override
+        public String name() {
+            return PLANTED;
+        }
+
+        @Override
+        public long purgeOlderThan(Instant cutoff) {
+            return 0;
+        }
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class BadlyNamed {
+
+        @Bean
+        BadlyNamedTarget badlyNamedTarget() {
+            return new BadlyNamedTarget();
+        }
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class LongNamed {
+
+        @Bean
+        LongNamedTarget longNamedTarget() {
+            return new LongNamedTarget();
+        }
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class Twin {
+
+        @Bean
+        TwinTarget twinTarget() {
+            return new TwinTarget();
+        }
+    }
+
     // ==== Helpers ====
+
+    /**
+     * Starts {@link RetentionOnly} with the seam and {@code extra}'s target, which the start must refuse with
+     * {@code description} and {@link RetentionJob#NAME_ACTION}; {@code unprinted}, when given, appears nowhere in the
+     * output or in a message of the failure's chain.
+     */
+    private static void assertNameRefused(
+            boolean lazy, CapturedOutput output, Class<?> extra, String description, String unprinted) {
+        int start = output.getAll().length();
+
+        Throwable failure = refusal(() -> run(lazy, RetentionOnly.class, PlantedPeriod.class, extra));
+
+        String logged = output.getAll().substring(start);
+        assertThat(causes(failure)).anyMatch(RetentionStartRefusedException.class::isInstance);
+        assertThat(logged.lines().toList())
+                .containsSequence("Description:", "", description, "", "Action:", "", RetentionJob.NAME_ACTION);
+        if (unprinted != null) {
+            assertThat(logged.contains(unprinted)).as("the name in the output").isFalse();
+            for (Throwable cause : causes(failure)) {
+                assertThat(String.valueOf(cause.getMessage()).contains(unprinted))
+                        .as("the name in a message of %s", cause.getClass().getSimpleName())
+                        .isFalse();
+            }
+        }
+    }
 
     private static ConfigurableApplicationContext run(boolean lazy, Class<?>... sources) {
         return run(lazy, List.of(), sources);
     }
 
+    /** A start with the schedule that never fires during a run, lazily or not, and {@code extra} arguments. */
     private static ConfigurableApplicationContext run(boolean lazy, List<String> extra, Class<?>... sources) {
-        SpringApplication application = new SpringApplication(sources);
-        application.setWebApplicationType(WebApplicationType.NONE);
-        application.setRegisterShutdownHook(false);
         List<String> arguments = new ArrayList<>(List.of(
                 "--labplatform.retention.cron=" + NEVER_DURING_A_TEST_RUN,
                 "--spring.main.lazy-initialization=" + lazy));
         arguments.addAll(extra);
+        return start(arguments, sources);
+    }
+
+    /** A start with exactly these arguments (no schedule added: an argument given twice would be joined). */
+    private static ConfigurableApplicationContext start(List<String> arguments, Class<?>... sources) {
+        SpringApplication application = new SpringApplication(sources);
+        application.setWebApplicationType(WebApplicationType.NONE);
+        application.setRegisterShutdownHook(false);
         return application.run(arguments.toArray(String[]::new));
     }
 

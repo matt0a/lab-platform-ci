@@ -6,7 +6,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import gy.gov.moh.nphrl.labplatform.TestcontainersConfiguration;
 import gy.gov.moh.nphrl.labplatform.config.SeededDepartments;
+import gy.gov.moh.nphrl.labplatform.identity.AccessContext;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
+import gy.gov.moh.nphrl.labplatform.identity.DepartmentCatalog;
+import gy.gov.moh.nphrl.labplatform.identity.Permission;
 import gy.gov.moh.nphrl.labplatform.retention.RetentionClock;
 import gy.gov.moh.nphrl.labplatform.retention.RetentionPeriods;
 import gy.gov.moh.nphrl.labplatform.retention.internal.RetentionJob.Outcome;
@@ -21,6 +24,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -50,6 +54,8 @@ import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.mock.env.MockEnvironment;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * The retention job on PostgreSQL 17 (main-application plan, section 5d, part (g); step M4.16a, with Erratum 2, E2-6),
@@ -291,6 +297,16 @@ class RetentionJobIT {
     @Autowired
     private BlockingTarget blocking;
 
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
+    /** Every target of the context, the real {@code projection-acks} among them (its class is another module's). */
+    @Autowired
+    private List<RetentionTarget> targets;
+
+    /** The job's refusal of a run inside a scope or a transaction. */
+    static final String JOB_REFUSAL = RetentionJob.RUN_REFUSED;
+
     @BeforeEach
     void startClean() {
         jdbc.sql("CREATE TABLE IF NOT EXISTS retention_it_marker (target text NOT NULL, at timestamptz NOT NULL)")
@@ -462,6 +478,72 @@ class RetentionJobIT {
         assertThat(markers(DAYS)).hasSize(1);
     }
 
+    // ==== The guards that refuse a run, and the first target's own (code review of unit M4-C1c, finding 3) ====
+
+    /**
+     * Inside a caller's transaction the job refuses with its own text. {@code AccessContextHolder}'s scope opening would
+     * refuse too (a scope is never opened inside a transaction), with another text: the message isolates the job's line.
+     */
+    @Test
+    void theJobRefusesInsideACallersTransactionAndDeletesNothing() {
+        UUID ackOld = ack(Instant.parse("2026-06-01T00:00:00Z"));
+        Set<UUID> before = retentionEventIds();
+
+        assertThatThrownBy(() -> new TransactionTemplate(transactionManager).executeWithoutResult(status -> job.run()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage(JOB_REFUSAL);
+
+        assertThat(acks()).contains(ackOld);
+        assertThat(retentionRowsSince(before)).isEmpty();
+    }
+
+    /** Inside a user's scope the job refuses with its own text (the scope opening's "do not nest" is the second line). */
+    @Test
+    void theJobRefusesInsideAUsersScopeAndDeletesNothing() {
+        UUID ackOld = ack(Instant.parse("2026-06-01T00:00:00Z"));
+        Set<UUID> before = retentionEventIds();
+
+        try (AccessContextHolder.OpenScope scope = AccessContextHolder.openUserScope(user())) {
+            assertThatThrownBy(job::run)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage(JOB_REFUSAL);
+        }
+
+        assertThat(acks()).contains(ackOld);
+        assertThat(retentionRowsSince(before)).isEmpty();
+    }
+
+    /** {@code projection-acks} outside a transaction, though in a system scope: refused, nothing deleted. */
+    @Test
+    void theFirstTargetRefusesOutsideATransaction() {
+        UUID ackOld = ack(Instant.parse("2026-06-01T00:00:00Z"));
+        RetentionTarget target = projectionAcks();
+
+        try (AccessContextHolder.OpenScope scope = AccessContextHolder.openSystemScope("retention-job-it")) {
+            assertThatThrownBy(() -> target.purgeOlderThan(T0))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("The purge of projection acknowledgements runs inside a transaction.");
+        }
+
+        assertThat(acks()).contains(ackOld);
+    }
+
+    /** {@code projection-acks} in a transaction under a user's scope: refused, nothing deleted. */
+    @Test
+    void theFirstTargetRefusesOutsideASystemScope() {
+        UUID ackOld = ack(Instant.parse("2026-06-01T00:00:00Z"));
+        RetentionTarget target = projectionAcks();
+
+        try (AccessContextHolder.OpenScope scope = AccessContextHolder.openUserScope(user())) {
+            assertThatThrownBy(() -> new TransactionTemplate(transactionManager)
+                            .executeWithoutResult(status -> target.purgeOlderThan(T0)))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("The purge of projection acknowledgements runs only in a system scope.");
+        }
+
+        assertThat(acks()).contains(ackOld);
+    }
+
     // ==== E2-6: years in Guyana calendar time ====
 
     @Test
@@ -542,6 +624,23 @@ class RetentionJobIT {
     }
 
     // ==== Helpers ====
+
+    /** A signed-in user's context (a role login's grant in one department): not a system scope. */
+    private static AccessContext user() {
+        return AccessContext.forUser(
+                UUID.randomUUID(),
+                List.of(AccessContext.Grant.inDepartment(
+                        SeededDepartments.HAEM_CHEM_ID, EnumSet.of(Permission.RESULT_READ))),
+                DepartmentCatalog.unrestricted(List.of(SeededDepartments.HAEM_CHEM_ID)));
+    }
+
+    /** The real first target, found by its name among the context's targets. */
+    private RetentionTarget projectionAcks() {
+        return targets.stream()
+                .filter(target -> target.name().equals(PROJECTION_ACKS))
+                .findFirst()
+                .orElseThrow();
+    }
 
     /** One {@code RETENTION_PURGED} row: its target, cutoff and count (actor, department, source and keys checked). */
     record AuditRow(String target, Instant cutoff, long rows) {}

@@ -103,7 +103,7 @@ class RetentionJob implements SmartInitializingSingleton {
 
     /** Refusal: a target whose name has no keeping time. Formatted with the target's code. */
     static final String NO_PERIOD =
-            "The retention target %s has no keeping time: no labplatform.retention setting has" + " that name.";
+            "The retention target %s has no keeping time: no labplatform.retention setting has that name.";
 
     static final String NO_PERIOD_ACTION =
             "Add the setting to RetentionProperties in the step that adds the target, or,"
@@ -116,6 +116,9 @@ class RetentionJob implements SmartInitializingSingleton {
     static final String NAME_TWICE = "Two retention targets are named %s.";
 
     static final String NAME_ACTION = "Give every RetentionTarget its own fixed kebab-case name.";
+
+    /** Refusal of a run inside an access scope or a transaction: the job is the scheduler's (and the tests'). */
+    static final String RUN_REFUSED = "The retention job runs without an access scope and outside any transaction.";
 
     private final List<RetentionTarget> targets;
     private final RetentionPeriods periods;
@@ -212,8 +215,7 @@ class RetentionJob implements SmartInitializingSingleton {
     List<TargetRun> run() {
         if (AccessContextHolder.current().isPresent()
                 || TransactionSynchronizationManager.isActualTransactionActive()) {
-            throw new IllegalStateException(
-                    "The retention job runs without an access scope and outside any transaction.");
+            throw new IllegalStateException(RUN_REFUSED);
         }
         return AccessContextHolder.callInSystemScope(SCOPE_REASON, () -> {
             Instant now = clock.now().truncatedTo(ChronoUnit.MICROS);

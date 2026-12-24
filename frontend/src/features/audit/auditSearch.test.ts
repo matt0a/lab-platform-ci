@@ -209,6 +209,8 @@ describe('words for the table', () => {
 
   it('names the kinds of record, and an unknown one from its code', () => {
     expect(entityText('AUDIT_LOG')).toBe('Audit log')
+    // M4.16a: the retention purges' rows.
+    expect(entityText('RETENTION')).toBe('Retention')
     expect(entityText('QC_MEASUREMENT')).toBe('QC reading')
     expect(entityText('NOTIFICATION')).toBe('Alert')
     expect(entityText('SEED_BATCH')).toBe('Seed batch')

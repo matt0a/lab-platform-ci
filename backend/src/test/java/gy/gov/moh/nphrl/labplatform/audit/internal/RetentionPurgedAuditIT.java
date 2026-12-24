@@ -4,11 +4,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import gy.gov.moh.nphrl.labplatform.TestcontainersConfiguration;
+import gy.gov.moh.nphrl.labplatform.config.SeededDepartments;
+import gy.gov.moh.nphrl.labplatform.identity.AccessContext;
+import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
+import gy.gov.moh.nphrl.labplatform.identity.DepartmentCatalog;
+import gy.gov.moh.nphrl.labplatform.identity.Permission;
 import gy.gov.moh.nphrl.labplatform.shared.RetentionPurged;
 import gy.gov.moh.nphrl.labplatform.shared.RetentionSource;
 import gy.gov.moh.nphrl.labplatform.shared.UuidV7;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -103,6 +109,30 @@ class RetentionPurgedAuditIT {
         assertThatThrownBy(() -> events.publishEvent(
                         new RetentionPurged(eventId, OCCURRED, "planted-target", CUTOFF, 0L, RetentionSource.JOBS)))
                 .isInstanceOf(IllegalTransactionStateException.class);
+        assertThat(rowsOf(eventId)).isEmpty();
+    }
+
+    /**
+     * The listener's own line (privacy review of unit M4-C1c, note 7): published inside a user's scope, even in a
+     * transaction, the event is refused and writes nothing. The publishers' own refusals are not on this path (the test
+     * publishes the event itself), so this case holds the listener's line alone.
+     */
+    @Test
+    void insideAUsersScopeTheListenerRefusesAndWritesNothing() {
+        UUID eventId = UuidV7.next();
+        AccessContext user = AccessContext.forUser(
+                UUID.randomUUID(),
+                List.of(AccessContext.Grant.inDepartment(
+                        SeededDepartments.HAEM_CHEM_ID, EnumSet.of(Permission.RESULT_READ))),
+                DepartmentCatalog.unrestricted(List.of(SeededDepartments.HAEM_CHEM_ID)));
+
+        try (AccessContextHolder.OpenScope scope = AccessContextHolder.openUserScope(user)) {
+            assertThatThrownBy(() -> new TransactionTemplate(transactionManager)
+                            .executeWithoutResult(status -> events.publishEvent(new RetentionPurged(
+                                    eventId, OCCURRED, "planted-target", CUTOFF, 0L, RetentionSource.RETENTION))))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage(AuditLog.RETENTION_IN_A_USER_SCOPE);
+        }
         assertThat(rowsOf(eventId)).isEmpty();
     }
 
