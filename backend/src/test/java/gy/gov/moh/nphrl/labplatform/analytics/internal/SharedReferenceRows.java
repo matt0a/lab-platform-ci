@@ -19,7 +19,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  *   <li>{@code department}, {@code test_definition}, {@code facility}, {@code antibiotic}: how many of those rows are
  *       still there, and an MD5 digest of their configured columns (code, name, flags, the test's current form; never
  *       the optimistic-locking version, which a restored row may have moved on); for {@code antibiotic} also, since
- *       stage 6's M6.2, its {@code display_order} and {@code release_id};
+ *       stage 6's M6.2, its {@code display_order} and {@code release_id}, and for {@code facility}, since M6.3, its
+ *       {@code kind} and {@code release_id};
  *   <li>{@code form_schema}: per test that existed before the class, the number of stored versions and the newest
  *       version number (the 27 Nov leak was a newer version of a configured test);
  *   <li>{@code reference_release} (main-application plan, stage 6, M6.1): how many of the stored releases are still
@@ -86,7 +87,9 @@ final class SharedReferenceRows {
                         """, before.tests()));
         fingerprints.put("facility", fingerprint(jdbc, """
                         SELECT count(*) || '/' || coalesce(md5(string_agg(
-                                   concat_ws('|', id, code, name, region, active, is_synthetic), ',' ORDER BY id)), '')
+                                   concat_ws('|', id, code, name, region, active, is_synthetic, kind,
+                                             coalesce(release_id::text, '-')),
+                                   ',' ORDER BY id)), '')
                           FROM facility WHERE id = ANY(:ids)
                         """, before.facilities()));
         fingerprints.put("antibiotic", fingerprint(jdbc, """

@@ -46,9 +46,9 @@ import tools.jackson.databind.JsonNode;
  *
  * <p><b>Which kinds</b> ({@link #ENABLED}): a kind is read as releases only from the step that brings it, so that no
  * earlier start refuses today's files. M6.1 read {@link ReferenceKind#MARKERS} only, which has no shipped file yet;
- * M6.2 added antibiotics ({@code antibiotics.json}, release 1); M6.3 adds facilities, M6.4 organisms, M6.6 screening
- * tests and the expert vocabulary, M6.7 cards, M6.8 code maps. The other kinds' files are read exactly as before (by
- * {@link ConfigFileReader}) or not at all.
+ * M6.2 added antibiotics ({@code antibiotics.json}, release 1), M6.3 facilities ({@code facilities.json}, release 1);
+ * M6.4 adds organisms, M6.6 screening tests and the expert vocabulary, M6.7 cards, M6.8 code maps. The other kinds'
+ * files are read exactly as before (by {@link ConfigFileReader}) or not at all.
  *
  * <p>{@link ReferenceTextScan} (M6.1a) runs on every file here, history copies too, after the header and the
  * illustrative note and before the kind's parser. Every problem throws {@link ConfigLoadException} with a fixed message
@@ -177,6 +177,12 @@ final class ReferenceReleaseReader {
                 ReferenceKind.ANTIBIOTICS,
                 (root, path) -> ConfigFileReader.antibioticList(root, path).antibiotics().stream()
                         .map(ConfigFiles.AntibioticFile::code)
+                        .toList());
+        // M6.3: the facility list's own entry parsing (the DEMO- prefix refused there too), on any release file.
+        enabled.put(
+                ReferenceKind.FACILITIES,
+                (root, path) -> ConfigFileReader.facilityList(root, path).stream()
+                        .map(ConfigFiles.FacilityFile::code)
                         .toList());
         enabled.put(ReferenceKind.MARKERS, ReferenceReleaseReader::markers);
         return Collections.unmodifiableMap(enabled);

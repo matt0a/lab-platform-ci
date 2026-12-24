@@ -141,6 +141,32 @@ class SharedDatabaseHygieneIT extends MetricsApiSupport {
     }
 
     /**
+     * Stage 6, M6.3: a facility whose {@code release_id} or {@code kind} moved fails the class, though its name, region
+     * and flag are unchanged (the two columns migration R3 adds).
+     */
+    @Test
+    void aFacilityWhoseReleaseIdOrKindMovedFailsTheClass() {
+        SharedReferenceRows.Snapshot before = SharedReferenceRows.take(jdbc);
+
+        assertGuardFails(
+                before,
+                afterRolledBack(
+                        before,
+                        () -> jdbc.sql("UPDATE facility SET release_id = NULL WHERE code = 'GPH'")
+                                .update()),
+                "facility",
+                "GPH");
+        assertGuardFails(
+                before,
+                afterRolledBack(
+                        before,
+                        () -> jdbc.sql("UPDATE facility SET kind = 'HOSPITAL' WHERE code = 'GPH'")
+                                .update()),
+                "facility",
+                "GPH");
+    }
+
+    /**
      * Main-application plan, stage 6, M6.1: the guard's database holds exactly one stored release per (kind, number) of
      * the shipped tree, as the loader's own reader lists them from {@code classpath:config/}. Relative to the tree, so
      * no later step that ships a release changes this case. In M6.1 both sides are empty (no shipped file is of a kind

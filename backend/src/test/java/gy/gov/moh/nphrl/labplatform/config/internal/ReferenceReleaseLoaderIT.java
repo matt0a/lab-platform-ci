@@ -46,7 +46,8 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>The markers fixture is written by {@link MarkersFixture#release} and added with {@link ConfigTree#addRelease},
  * which numbers it after whatever the tree holds: in M6.1 to M6.3 release 1, culture v3's six markers read from the
  * shipped form; from M6.4, when {@code markers.json} ships, release 2, a note-only release over it, so its counts stay
- * 0, 0, 0 (Erratum 1 to 5e, E6). The profile is {@code test} (no user seeding). Who may read the release rows is proven
+ * 0, 0, 0 (Erratum 1 to 5e, E6). The profile is {@code test} (no user seeding), except in M6.3's registration case,
+ * which needs the seeded role logins and so starts under {@code ci}. Who may read the release rows is proven
  * in {@code AuditEventsApiIT} (E9); this class pins that the loader's row has exactly the columns that case reads.
  * Synthetic only: a fake test-only secret.
  */
@@ -462,12 +463,115 @@ class ReferenceReleaseLoaderIT {
         return union;
     }
 
+    // ---- M6.3: a facility retired by a committed release, at registration ----
+
+    /** Fake, test-only seed password of the case below (the ci profile seeds the role logins with it). */
+    private static final String SEED_PASSWORD = "fake-test-only-reference-release-seed-password";
+
+    /**
+     * Main-application plan, stage 6, M6.3: the registration refusal of an inactive facility, through a committed
+     * release. A start with a facility release 2 that retires MDRH commits it; registering a Microbiology sample with
+     * MDRH through the API is then refused with the list message, and no sample is written. The refusal of a facility
+     * made inactive by SQL stays proven in {@code FacilitiesIT}. This start uses the ci profile, which seeds the role
+     * logins with a fake password, and the request carries a token signed with this start's own secret (by logging
+     * in, as {@code DepartmentIsolationIT}'s token helper does).
+     */
+    @Test
+    void aFacilityRetiredByACommittedReleaseIsRefusedAtRegistration() throws Exception {
+        ConfigTree tree = ConfigTree.copyOfRealConfig(Files.createDirectory(temp.resolve("retired")))
+                .addRelease("facilities", file -> {
+                    for (JsonNode facility : file.get("facilities")) {
+                        if (facility.get("code").asString().equals("MDRH")) {
+                            ((tools.jackson.databind.node.ObjectNode) facility).put("active", false);
+                        }
+                    }
+                });
+
+        try (ConfigurableApplicationContext context = start(tree, "ci")) {
+            List<String> mdrh = query("""
+                    SELECT f.active || '|' || r.release FROM facility f
+                      JOIN reference_release r ON r.id = f.release_id WHERE f.code = 'MDRH'""");
+            assertThat(mdrh).as("release 2 retired MDRH and is committed").containsExactly("false|2");
+            String base = "http://127.0.0.1:" + context.getEnvironment().getProperty("local.server.port");
+            java.net.http.HttpResponse<String> login = post(
+                    base + "/api/v1/auth/login",
+                    null,
+                    null,
+                    Map.of("username", "micro.entry", "password", SEED_PASSWORD));
+            assertThat(login.statusCode()).as("login").isEqualTo(200);
+            String token = JSON.readTree(login.body()).get("accessToken").asString();
+            java.net.http.HttpResponse<String> issued =
+                    post(base + "/api/v1/operations", token, null, Map.of("kind", "sample", "department", "micro"));
+            assertThat(issued.statusCode()).as("idempotency key").isEqualTo(201);
+            String key = JSON.readTree(issued.body()).get("key").asString();
+
+            java.net.http.HttpResponse<String> refused =
+                    post(base + "/api/v1/samples", token, key, microSample("MDRH"));
+
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(400);
+            assertThat(refused.headers().firstValue("Content-Type"))
+                    .hasValueSatisfying(type -> assertThat(type).startsWith("application/problem+json"));
+            JsonNode errors = JSON.readTree(refused.body()).get("errors");
+            assertThat(errors).hasSize(1);
+            assertThat(errors.get(0).get("field").asString()).isEqualTo("facilityCode");
+            assertThat(errors.get(0).get("message").asString()).isEqualTo("Choose a facility from the list");
+            assertThat(single("SELECT count(*)::text FROM sample"))
+                    .as("no sample written")
+                    .isEqualTo("0");
+        }
+    }
+
+    /** A valid Microbiology registration body naming {@code facilityCode} (synthetic: a made-up patient code). */
+    private static Map<String, Object> microSample(String facilityCode) {
+        java.time.Instant received = java.time.Instant.now()
+                .minus(2, java.time.temporal.ChronoUnit.HOURS)
+                .truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("department", "micro");
+        body.put("patientCode", "P-7F3K9Q");
+        body.put("sex", "F");
+        body.put("ageBand", "25-34");
+        body.put("region", 4);
+        body.put(
+                "collectedAt",
+                received.minus(1, java.time.temporal.ChronoUnit.HOURS).toString());
+        body.put("receivedAt", received.toString());
+        body.put("priority", "ROUTINE");
+        body.put("facilityCode", facilityCode);
+        return body;
+    }
+
+    /** {@code POST url} with a JSON body, an optional bearer token and an optional idempotency key. */
+    private static java.net.http.HttpResponse<String> post(String url, String token, String key, Object body)
+            throws Exception {
+        java.net.http.HttpRequest.Builder request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
+                .header("Content-Type", "application/json")
+                .POST(java.net.http.HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)));
+        if (token != null) {
+            request.header("Authorization", "Bearer " + token);
+        }
+        if (key != null) {
+            request.header("Idempotency-Key", key);
+        }
+        try (java.net.http.HttpClient client = java.net.http.HttpClient.newHttpClient()) {
+            return client.send(request.build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+        }
+    }
+
     /** Starts the application on this method's container with the tree as its configuration location. */
     private ConfigurableApplicationContext start(ConfigTree tree) {
+        return start(tree, "test");
+    }
+
+    /**
+     * The same under {@code profile}: {@code test} (no user seeding) for every case but one; {@code ci} for the
+     * registration case, which needs the seeded role logins (their password is a fake one of this class).
+     */
+    private ConfigurableApplicationContext start(ConfigTree tree, String profile) {
         SpringApplication application = new SpringApplication(LabPlatformApplication.class);
         application.setRegisterShutdownHook(false);
         List<String> args = new ArrayList<>(List.of(
-                "--spring.profiles.active=test",
+                "--spring.profiles.active=" + profile,
                 "--spring.datasource.url=" + postgres.getJdbcUrl(),
                 "--spring.datasource.username=" + postgres.getUsername(),
                 "--spring.datasource.password=" + postgres.getPassword(),
@@ -476,6 +580,13 @@ class ReferenceReleaseLoaderIT {
                 "--labplatform.jobs.worker.enabled=false",
                 "--labplatform.security.jwt-secret=" + JWT_SECRET,
                 "--labplatform.config.location=" + tree.location()));
+        if (profile.equals("ci")) {
+            // As DepartmentIsolationIT's properties: the seed password, and no background recovery or purge.
+            args.addAll(List.of(
+                    "--labplatform.seed.user-password=" + SEED_PASSWORD,
+                    "--labplatform.events.recovery-cron=-",
+                    "--labplatform.jobs.purge-cron=-"));
+        }
         return application.run(args.toArray(String[]::new));
     }
 

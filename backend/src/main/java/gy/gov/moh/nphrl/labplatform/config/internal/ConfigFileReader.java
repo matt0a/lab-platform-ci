@@ -90,7 +90,13 @@ final class ConfigFileReader {
     /** The facility list (S3b.2). */
     static final String FACILITIES_FILE = "facilities.json";
 
-    private static final Set<String> FACILITIES_KEYS = Set.of("x-illustrative", "facilities");
+    /**
+     * The facility file's keys. {@code x-release} is its release header (stage 6, M6.3), read and required by
+     * {@link ReferenceReleaseReader}.
+     */
+    private static final Set<String> FACILITIES_KEYS =
+            Set.of("x-illustrative", ReferenceReleaseReader.RELEASE_HEADER, "facilities");
+
     private static final Set<String> FACILITY_KEYS = Set.of("code", "name", "region", "active");
 
     /** {@code facility_code_format_check} (V27). */
@@ -310,50 +316,57 @@ final class ConfigFileReader {
         if (!file.exists()) {
             throw new ConfigLoadException("The facility list is missing (" + FACILITIES_FILE + ").");
         }
-        JsonNode root = readObject(file, FACILITIES_FILE);
+        return facilityList(readObject(file, FACILITIES_FILE), FACILITIES_FILE);
+    }
+
+    /**
+     * The entry parsing of a facility list, callable on any release file of the kind (main-application plan, stage 6,
+     * M6.3: a history copy is read exactly as the current file), {@code path} naming the file in every message. The
+     * rules are those of {@code facilities.json} (S3b.2), unchanged, the reserved {@code DEMO-} prefix included; the
+     * release header is read by {@link ReferenceReleaseReader}.
+     */
+    static List<FacilityFile> facilityList(JsonNode root, String path) {
         if (!FACILITIES_KEYS.containsAll(root.propertyNames())
                 || !root.path("facilities").isArray()) {
             throw new ConfigLoadException(
-                    "The facility list must be an object with a \"facilities\" array only: " + FACILITIES_FILE + ".");
+                    "The facility list must be an object with a \"facilities\" array only: " + path + ".");
         }
         JsonNode note = root.path("x-illustrative");
         if (!note.isMissingNode() && !note.isString()) {
-            throw new ConfigLoadException("\"x-illustrative\" must be text: " + FACILITIES_FILE + ".");
+            throw new ConfigLoadException("\"x-illustrative\" must be text: " + path + ".");
         }
         List<FacilityFile> facilities = new ArrayList<>();
         Set<String> codes = new HashSet<>();
         Set<String> names = new HashSet<>();
         for (JsonNode entry : root.path("facilities")) {
-            FacilityFile facility = facility(entry);
+            FacilityFile facility = facility(entry, path);
             if (facility.code().startsWith(Facilities.SYNTHETIC_CODE_PREFIX)) {
                 throw new ConfigLoadException("Facility codes starting with " + Facilities.SYNTHETIC_CODE_PREFIX
                         + " are reserved for the synthetic seed's made-up facilities: " + facility.code() + " in "
-                        + FACILITIES_FILE + ".");
+                        + path + ".");
             }
             if (!codes.add(facility.code())) {
-                throw new ConfigLoadException(
-                        "Facility code listed twice: " + facility.code() + " in " + FACILITIES_FILE + ".");
+                throw new ConfigLoadException("Facility code listed twice: " + facility.code() + " in " + path + ".");
             }
             if (!names.add(facility.name().strip().toLowerCase(Locale.ROOT))) {
-                throw new ConfigLoadException(
-                        "Facility name listed twice: " + facility.code() + " in " + FACILITIES_FILE + ".");
+                throw new ConfigLoadException("Facility name listed twice: " + facility.code() + " in " + path + ".");
             }
             facilities.add(facility);
         }
         return facilities;
     }
 
-    private static FacilityFile facility(JsonNode entry) {
+    private static FacilityFile facility(JsonNode entry, String path) {
         if (!entry.isObject() || !FACILITY_KEYS.equals(Set.copyOf(entry.propertyNames()))) {
-            throw new ConfigLoadException("A facility needs exactly \"code\", \"name\", \"region\" and"
-                    + " \"active\": " + FACILITIES_FILE + ".");
+            throw new ConfigLoadException(
+                    "A facility needs exactly \"code\", \"name\", \"region\" and \"active\": " + path + ".");
         }
         JsonNode code = entry.path("code");
         if (!code.isString() || !FACILITY_CODE.matcher(code.asString()).matches()) {
             throw new ConfigLoadException(
-                    "A facility code must be 1 to 32 capital letters, digits, - or _: " + FACILITIES_FILE + ".");
+                    "A facility code must be 1 to 32 capital letters, digits, - or _: " + path + ".");
         }
-        String where = "facility " + code.asString() + " in " + FACILITIES_FILE;
+        String where = "facility " + code.asString() + " in " + path;
         JsonNode name = entry.path("name");
         if (!name.isString() || name.asString().isBlank() || name.asString().length() > MAX_FACILITY_NAME_LENGTH) {
             throw new ConfigLoadException(

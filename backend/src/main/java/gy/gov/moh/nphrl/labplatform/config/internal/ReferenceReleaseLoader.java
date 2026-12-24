@@ -19,6 +19,7 @@ import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -136,13 +137,21 @@ class ReferenceReleaseLoader {
     private final Map<ReferenceKind, Projection> projections;
 
     ReferenceReleaseLoader(
-            ReferenceReleaseRepository releases, ApplicationEventPublisher events, AntibioticRepository antibiotics) {
+            ReferenceReleaseRepository releases,
+            ApplicationEventPublisher events,
+            AntibioticRepository antibiotics,
+            FacilityRepository facilities,
+            Environment environment) {
         this.releases = releases;
         this.events = events;
         EnumMap<ReferenceKind, Projection> byKind = new EnumMap<>(ReferenceKind.class);
         // Grown step by step with ReferenceReleaseReader.ENABLED: M6.2 antibiotics, M6.3 facilities, M6.4 organisms
         // and markers' real projection, M6.6 screening tests and the expert vocabulary, M6.7 cards, M6.8 code maps.
         byKind.put(ReferenceKind.ANTIBIOTICS, new AntibioticProjection(antibiotics));
+        // The seed's made-up facilities may exist only under the dev, demo and ci profiles (S3b.2; the seed's rule).
+        byKind.put(
+                ReferenceKind.FACILITIES,
+                new FacilityProjection(facilities, ConfigLoader.syntheticFacilitiesAllowed(environment)));
         byKind.put(ReferenceKind.MARKERS, Projection.NONE);
         if (!byKind.keySet().equals(ReferenceReleaseReader.ENABLED.keySet())) {
             throw new IllegalStateException("Every kind read as releases needs a projection, and only those.");
