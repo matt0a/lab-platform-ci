@@ -33,7 +33,9 @@ import tools.jackson.databind.JsonNode;
  *       base letter), format characters and the other default-ignorable code points removed, every dash to "-",
  *       every space separator and control character to a space, runs of white space collapsed. The stored content and
  *       its checksum are the file's own; only the copy is normalised. Not caught, by design: look-alike letters of
- *       other scripts, a word split across two fields, a word written without its separator ("firstline").
+ *       other scripts, a word split across two fields, a word written without its separator ("firstline"). Also missed,
+ *       and pinned by no test: an unassigned default-ignorable code point (category Cn, for example U+2065) inside a
+ *       word, which the copy does not remove (it is neither a format character nor named by {@code isIgnorable}).
  *   <li><b>The message</b> names the kind, the release, the field's JSON pointer and the file, never the field's
  *       text. A pointer token repeats a key only when the key is a short plain name ({@link #PLAIN_KEY}) that holds no
  *       word of the list itself; any other key is written {@code <member n>} (its place in its object), so no file text

@@ -33,10 +33,10 @@ class PublishedReleaseChecksumsTest {
 
     /** One line per shipped release: {@code <stem>/r<N>} to the SHA-256 of its canonical JSON. */
     private static final Map<String, String> PUBLISHED = Map.ofEntries(
-            // M6.2: antibiotics.json, release 1.
-            Map.entry("antibiotics/r1", "9f0f4a34d101b87d13a57fcbd79a2a6a23f0571f51d2073e71e23825c328832e"),
-            // M6.3: facilities.json, release 1.
-            Map.entry("facilities/r1", "f212caef969e9785283a9ddea97675921d7b4f222973ed48b6516169375c70e4"));
+            // M6.2: antibiotics.json, release 1 (its header corrected in place before the unit merged, D320).
+            Map.entry("antibiotics/r1", "eea8596f88460ee934e81da72a54d49efdfd25e089a0c63116bb9209c2686252"),
+            // M6.3: facilities.json, release 1 (its header corrected in place before the unit merged, D320).
+            Map.entry("facilities/r1", "7c74437b1acf741697d46f29a279fad57188d4e81cdc59bbd8743b6920e5a202"));
 
     @Test
     void everyShippedReleaseKeepsItsPublishedChecksumAndEveryLineHasItsFile() {

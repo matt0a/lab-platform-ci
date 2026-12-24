@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.function.Function;
 
 /**
  * The facilities' projection onto {@code facility} (main-application plan, stage 6, 5e (a) and (d); step M6.3), run by
@@ -56,7 +57,11 @@ final class FacilityProjection implements ReferenceReleaseLoader.Projection {
         List<FacilityFile> entries = entries(stored);
         Rows rows = rows();
         refuseSyntheticCodes(rows, stored, entries);
-        refuseRowsNotIn(rows, entries, unseenAfter ? stored.number() : 0);
+        int number = stored.number();
+        refuseRowsNotIn(
+                rows,
+                entries,
+                unseenAfter ? code -> missingFromLastStored(code, number) : FacilityProjection::missingFromFile);
         Set<String> restored = new LinkedHashSet<>();
         for (FacilityFile entry : entries) {
             Facility row = rows.real().get(entry.code());
@@ -76,11 +81,14 @@ final class FacilityProjection implements ReferenceReleaseLoader.Projection {
     }
 
     @Override
-    public void refuseRowsOutside(ReleaseFile first) {
+    public void refuseRowsOutside(ReleaseFile first, boolean moreThanOneFile) {
         List<FacilityFile> entries = entries(first);
         Rows rows = rows();
         refuseSyntheticCodes(rows, first, entries);
-        refuseRowsNotIn(rows, entries, 0);
+        refuseRowsNotIn(
+                rows,
+                entries,
+                moreThanOneFile ? FacilityProjection::missingFromRelease1 : FacilityProjection::missingFromFile);
     }
 
     @Override
@@ -132,16 +140,17 @@ final class FacilityProjection implements ReferenceReleaseLoader.Projection {
     }
 
     /**
-     * Refuses a real row whose code the release does not hold: with {@code lastStored} 0 (no unseen release follows the
-     * one compared, or none is stored) in S3b.2's words naming the file; otherwise naming the last stored release.
+     * Refuses a real row whose code the release does not hold, with {@code message} for that code: the words of the
+     * release the row was checked against (Erratum 2 to 5e, E32): S3b.2's words naming the file when that release is
+     * the current file (S = N, or none stored and one release file); the last stored release when unseen releases
+     * follow (S &lt; N); release 1 when none is stored and more than one release file exists.
      */
-    private static void refuseRowsNotIn(Rows rows, List<FacilityFile> entries, int lastStored) {
+    private static void refuseRowsNotIn(Rows rows, List<FacilityFile> entries, Function<String, String> message) {
         Set<String> listed = new TreeSet<>();
         entries.forEach(entry -> listed.add(entry.code()));
         for (String code : new TreeSet<>(rows.real().keySet())) {
             if (!listed.contains(code)) {
-                throw new ConfigLoadException(
-                        lastStored == 0 ? missingFromFile(code) : missingFromLastStored(code, lastStored));
+                throw new ConfigLoadException(message.apply(code));
             }
         }
     }
@@ -150,6 +159,15 @@ final class FacilityProjection implements ReferenceReleaseLoader.Projection {
     static String missingFromFile(String code) {
         return "Facility " + code + " is in the database but missing from " + ConfigFileReader.FACILITIES_FILE + ". "
                 + NEVER_REMOVED;
+    }
+
+    /**
+     * The same when no release is stored and more than one release file exists (S = 0, N &gt; 1): the row was checked
+     * against release 1, not the current file (Erratum 2 to 5e, E32, New (3)).
+     */
+    static String missingFromRelease1(String code) {
+        return "Facility " + code + " is in the database but missing from release 1 of "
+                + ReferenceKind.FACILITIES.fileStem() + ". " + NEVER_REMOVED;
     }
 
     /** The same when unseen releases follow the last stored release {@code lastStored} (5e (a), step 3; E5). */

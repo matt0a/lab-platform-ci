@@ -1104,6 +1104,23 @@ class ConfigFileReaderTest {
         }
     }
 
+    /**
+     * Not blank by the reference text scan's normalised copy (draft Erratum 2 to 5e, E42, a named change of this
+     * reader test): a name that is empty, only spaces, only no-break spaces or only a zero-width space is refused with
+     * the name message, unchanged. The last two pass {@code String.isBlank()}, the check before unit M6-U1b's second
+     * batch.
+     */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"", "   ", "\u00A0\u00A0", "\u200B"})
+    void anAntibioticNameBlankInItsNormalisedCopyFails(String blank) {
+        ConfigTree tree = editAntibiotics(list -> ((ObjectNode) list.get(0)).put("name", blank));
+
+        assertThatThrownBy(() -> read(tree))
+                .isInstanceOf(ConfigLoadException.class)
+                .hasMessage("An antibiotic needs a name of at most 200 characters: antibiotic AMP in"
+                        + " antibiotics.json.");
+    }
+
     @Test
     void aNonBooleanActiveFlagOfAnAntibioticFails() {
         ConfigTree tree = editAntibiotics(list -> ((ObjectNode) list.get(0)).put("active", "yes"));

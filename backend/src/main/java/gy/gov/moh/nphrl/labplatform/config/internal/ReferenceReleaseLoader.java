@@ -58,7 +58,8 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p>Every refusal of the ordered path is built by one of the static message methods below (5e (a), "The fixed
  * messages"), which {@code ReferenceReleaseMessagesTest} pins word for word. Logs counts only: one line per processed
- * release, and one line per kind with restored rows.
+ * release (INFO), and one line per kind with restored rows (WARN: a row deleted or edited by hand is a tampering
+ * signal). A restore writes no audit row; whether a system audit action should record one is register item 127.
  */
 @Component
 class ReferenceReleaseLoader {
@@ -82,8 +83,15 @@ class ReferenceReleaseLoader {
          */
         Set<String> reconcile(ReleaseFile stored, UUID storedId, boolean unseenAfter);
 
-        /** With no stored release (S = 0): refuses a stable row whose code is not in release 1. */
-        void refuseRowsOutside(ReleaseFile first);
+        /**
+         * With no stored release (S = 0): refuses a stable row whose code is not in release 1. The refusal names the
+         * release it was checked against: with one release file, release 1 is the current file (an antibiotic's or a
+         * facility's refusal keeps today's words naming it); with more than one, it names release 1 (Erratum 2 to 5e,
+         * E32, New (3)).
+         *
+         * @param moreThanOneFile whether the kind has more than one release file (N &gt; 1)
+         */
+        void refuseRowsOutside(ReleaseFile first, boolean moreThanOneFile);
 
         /** Step 4: projects one unseen release onto the rows as the release before it left them. */
         Counts project(ReleaseFile release, UUID releaseId);
@@ -96,7 +104,7 @@ class ReferenceReleaseLoader {
             }
 
             @Override
-            public void refuseRowsOutside(ReleaseFile first) {
+            public void refuseRowsOutside(ReleaseFile first, boolean moreThanOneFile) {
                 // no rows
             }
 
@@ -217,10 +225,13 @@ class ReferenceReleaseLoader {
                     files.get(lastStored - 1), stored.get(lastStored - 1).getId(), lastStored < highest);
             if (!restored.isEmpty()) {
                 written.addAll(restored);
-                log.info("Reference rows restored: {} {}", kind.fileStem(), restored.size());
+                // WARN: a row deleted or edited by hand and put back is a tampering signal. Counts only, no code. No
+                // audit row is written for a restore (whether one should be is register item 127, stage 4's audit
+                // vocabulary).
+                log.warn("Reference rows restored: {} {}", kind.fileStem(), restored.size());
             }
         } else if (highest >= 1) {
-            projection.refuseRowsOutside(files.getFirst());
+            projection.refuseRowsOutside(files.getFirst(), highest > 1);
         }
 
         // Step 4: each unseen release, one at a time, in ascending number.
