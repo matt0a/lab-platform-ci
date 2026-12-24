@@ -11,8 +11,11 @@ import java.util.Map;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.transaction.PlatformTransactionManager;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -279,7 +282,54 @@ class AntibioticSkippedReleasesIT extends DepartmentIsolationIT {
         });
     }
 
+    /**
+     * (j) A stable row deleted by hand is created again as a restore (draft Erratum 2 to 5e, E38): with release 1
+     * stored and the tree at release 1, FOS (which no result names: checked first) is deleted by SQL before the
+     * transaction's first load. The load creates it again with release 1's content and release 1's id as its
+     * {@code release_id}; it counts as a restore in {@code antibioticsWritten} (1) and in the one restore log line
+     * ("Reference rows restored: antibiotics 1", counts only, at WARN since point f of the batch: a tampering signal);
+     * no release row and no audit row is written.
+     */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void aRowDeletedByHandIsCreatedAgainAsARestore(@TempDir Path temp, CapturedOutput output) {
+        ConfigTree same = ConfigTree.copyOfRealConfig(temp);
+        assertThat(jdbc.sql("SELECT count(*) FROM result_isolate_susceptibility WHERE antibiotic_code = 'FOS'")
+                        .query(Long.class)
+                        .single())
+                .as("no result names FOS, so its row can be deleted")
+                .isZero();
+        assertThat(release1Rows).contains("FOS|Fosfomycin (oral)|WATCH|true|12|r1");
+
+        transactions.rollbackAfter(() -> {
+            long releases = releaseCount();
+            long audit = releaseAuditCount();
+            jdbc.sql("DELETE FROM antibiotic WHERE code = 'FOS'").update();
+            assertThat(rowsInOrder()).hasSize(16);
+            int logBefore = output.getAll().length();
+
+            assertThat(transactions.load(same).antibioticsWritten()).isEqualTo(1);
+
+            assertThat(rowsInOrder()).isEqualTo(release1Rows);
+            assertThat(releaseCount()).isEqualTo(releases);
+            assertThat(releaseAuditCount()).isEqualTo(audit);
+            assertThat(restoreLines(output.getAll().substring(logBefore)))
+                    .singleElement()
+                    .satisfies(line -> assertThat(line)
+                            .endsWith("Reference rows restored: antibiotics 1")
+                            .as("logged at WARN, a tampering signal")
+                            .containsPattern("\\sWARN\\b"));
+        });
+    }
+
     // ---- helpers ----
+
+    /** The lines of {@code log} that report restored reference rows. */
+    private static List<String> restoreLines(String log) {
+        return log.lines()
+                .filter(line -> line.contains("Reference rows restored: "))
+                .toList();
+    }
 
     private static void publishV4(ConfigTree tree) {
         CultureSusceptibilityFixture.publish(tree, 4, CultureSusceptibilityFixture.Spec.invented(), schema -> {}, true);

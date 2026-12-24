@@ -166,6 +166,47 @@ class ReferenceReleaseMessagesTest {
                         + " stored release.");
     }
 
+    /**
+     * The antibiotics' own S &lt; N wording (Erratum 2 to 5e, E32, New (1)): the loader's sentence for the kind, then
+     * S3b.13's second sentence. The release argument is 2, so the text shows which number reached the method.
+     */
+    @Test
+    void anAntibioticRowMissingFromTheLastStoredReleaseWhenUnseenReleasesFollow() {
+        assertThat(AntibioticProjection.missingFromLastStored("TST", 2))
+                .isEqualTo("Antibiotic TST is in the database but missing from release 2 of antibiotics, the last"
+                        + " stored release. Antibiotics are never removed (results and older form versions keep them):"
+                        + " set \"active\": false instead.");
+    }
+
+    /** The facilities' own S &lt; N wording, as the antibiotics' row above, with S3b.2's second sentence. */
+    @Test
+    void aFacilityRowMissingFromTheLastStoredReleaseWhenUnseenReleasesFollow() {
+        assertThat(FacilityProjection.missingFromLastStored("TST-F", 2))
+                .isEqualTo("Facility TST-F is in the database but missing from release 2 of facilities, the last"
+                        + " stored release. Facilities are never removed (samples keep them): set \"active\": false to"
+                        + " stop offering one.");
+    }
+
+    /**
+     * The antibiotics' wording with no release stored and more than one release file (S = 0, N &gt; 1): the row was
+     * checked against release 1, which the refusal names (draft Erratum 2 to 5e, E32, New (3)).
+     */
+    @Test
+    void anAntibioticRowMissingFromRelease1WhenNoneIsStoredAndMoreThanOneFileExists() {
+        assertThat(AntibioticProjection.missingFromRelease1("TST"))
+                .isEqualTo("Antibiotic TST is in the database but missing from release 1 of antibiotics. Antibiotics"
+                        + " are never removed (results and older form versions keep them): set \"active\": false"
+                        + " instead.");
+    }
+
+    /** The facilities' wording in the same case, as the antibiotics' row above. */
+    @Test
+    void aFacilityRowMissingFromRelease1WhenNoneIsStoredAndMoreThanOneFileExists() {
+        assertThat(FacilityProjection.missingFromRelease1("TST-F"))
+                .isEqualTo("Facility TST-F is in the database but missing from release 1 of facilities. Facilities are"
+                        + " never removed (samples keep them): set \"active\": false to stop offering one.");
+    }
+
     @Test
     void membershipRowsThatDifferFromTheFile() {
         assertThat(ReferenceReleaseLoader.membershipDiffers(KIND, 1))

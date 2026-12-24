@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.function.Function;
 
 /**
  * The antibiotics' projection onto {@code antibiotic} (main-application plan, stage 6, 5e (a); step M6.2), run by
@@ -50,7 +51,11 @@ final class AntibioticProjection implements ReferenceReleaseLoader.Projection {
     public Set<String> reconcile(ReleaseFile stored, UUID storedId, boolean unseenAfter) {
         List<Entry> entries = entries(stored);
         Map<String, Antibiotic> rows = rows();
-        refuseRowsNotIn(rows, entries, unseenAfter ? stored.number() : 0);
+        int number = stored.number();
+        refuseRowsNotIn(
+                rows,
+                entries,
+                unseenAfter ? code -> missingFromLastStored(code, number) : AntibioticProjection::missingFromFile);
         Set<String> restored = new LinkedHashSet<>();
         for (Entry entry : entries) {
             Antibiotic row = rows.get(entry.file().code());
@@ -72,8 +77,11 @@ final class AntibioticProjection implements ReferenceReleaseLoader.Projection {
     }
 
     @Override
-    public void refuseRowsOutside(ReleaseFile first) {
-        refuseRowsNotIn(rows(), entries(first), 0);
+    public void refuseRowsOutside(ReleaseFile first, boolean moreThanOneFile) {
+        refuseRowsNotIn(
+                rows(),
+                entries(first),
+                moreThanOneFile ? AntibioticProjection::missingFromRelease1 : AntibioticProjection::missingFromFile);
     }
 
     @Override
@@ -107,16 +115,18 @@ final class AntibioticProjection implements ReferenceReleaseLoader.Projection {
     }
 
     /**
-     * Refuses a row whose code the release does not hold: with {@code lastStored} 0 (no unseen release follows the one
-     * compared, or none is stored) in S3b.13's words naming the file; otherwise naming the last stored release.
+     * Refuses a row whose code the release does not hold, with {@code message} for that code: the words of the release
+     * the row was checked against (Erratum 2 to 5e, E32): S3b.13's words naming the file when that release is the
+     * current file (S = N, or none stored and one release file); the last stored release when unseen releases follow
+     * (S &lt; N); release 1 when none is stored and more than one release file exists.
      */
-    private static void refuseRowsNotIn(Map<String, Antibiotic> rows, List<Entry> entries, int lastStored) {
+    private static void refuseRowsNotIn(
+            Map<String, Antibiotic> rows, List<Entry> entries, Function<String, String> message) {
         Set<String> listed = new TreeSet<>();
         entries.forEach(entry -> listed.add(entry.file().code()));
         for (String code : new TreeSet<>(rows.keySet())) {
             if (!listed.contains(code)) {
-                throw new ConfigLoadException(
-                        lastStored == 0 ? missingFromFile(code) : missingFromLastStored(code, lastStored));
+                throw new ConfigLoadException(message.apply(code));
             }
         }
     }
@@ -125,6 +135,15 @@ final class AntibioticProjection implements ReferenceReleaseLoader.Projection {
     static String missingFromFile(String code) {
         return "Antibiotic " + code + " is in the database but missing from " + ConfigFileReader.ANTIBIOTICS_FILE + ". "
                 + NEVER_REMOVED;
+    }
+
+    /**
+     * The same when no release is stored and more than one release file exists (S = 0, N &gt; 1): the row was checked
+     * against release 1, not the current file (Erratum 2 to 5e, E32, New (3)).
+     */
+    static String missingFromRelease1(String code) {
+        return "Antibiotic " + code + " is in the database but missing from release 1 of "
+                + ReferenceKind.ANTIBIOTICS.fileStem() + ". " + NEVER_REMOVED;
     }
 
     /** The same when unseen releases follow the last stored release {@code lastStored} (5e (a), step 3; E5). */

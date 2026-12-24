@@ -57,7 +57,8 @@ class MarkerProjection implements ReferenceReleaseLoader.Projection {
     }
 
     @Override
-    public void refuseRowsOutside(ReleaseFile first) {
+    public void refuseRowsOutside(ReleaseFile first, boolean moreThanOneFile) {
+        // A new kind's refusal names release 1 whatever the number of files (draft Erratum 2 to 5e, E32, New (5)).
         markers.refuseRowsOutside(parse(first));
     }
 

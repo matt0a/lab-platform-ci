@@ -54,6 +54,25 @@ class AntibioticReleasesIT extends DepartmentIsolationIT {
     }
 
     /**
+     * Migrations R2 and R3 (draft Erratum 2 to 5e, E36): {@code antibiotic.release_id} and {@code facility.release_id}
+     * are keys to {@code reference_release} with {@code ON DELETE RESTRICT} ({@code confdeltype = 'r'} in the
+     * catalogue), so a release a row names can never be deleted from under it.
+     */
+    @Test
+    void theReleaseKeysOfAntibioticAndFacilityRestrictTheDeleteOfTheirRelease() {
+        assertThat(jdbc.sql("""
+                        SELECT conname || '|' || conrelid::regclass::text || '|' || confrelid::regclass::text || '|'
+                               || confdeltype
+                          FROM pg_constraint
+                         WHERE contype = 'f' AND conname IN ('antibiotic_release_id_fkey', 'facility_release_id_fkey')
+                         ORDER BY conname
+                        """).query(String.class).list())
+                .containsExactly(
+                        "antibiotic_release_id_fkey|antibiotic|reference_release|r",
+                        "facility_release_id_fkey|facility|reference_release|r");
+    }
+
+    /**
      * Release 2 renames CIP and retires LNZ (with a culture version 4 that follows the list): the table shows both; only
      * those two rows take release 2's id, the other 15 keep release 1's; no row lacks its id or order; the order stays the
      * file's; stored release 1 keeps the old name; {@code antibioticsWritten} is 2 and release 2's audit row counts 0

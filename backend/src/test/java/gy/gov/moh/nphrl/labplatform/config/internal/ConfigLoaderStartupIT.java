@@ -451,6 +451,66 @@ class ConfigLoaderStartupIT {
         assertThat(query("SELECT code FROM organism")).containsExactly("TST_ORGANISM");
     }
 
+    /**
+     * No release stored and two release files (S = 0, N = 2), the stored row's code in release 2 only: the row is
+     * checked against release 1, and the refusal names release 1, not the current file, followed by the kind's second
+     * sentence (draft Erratum 2 to 5e, E32, New (3)); for antibiotics, then for facilities, each on a database cleared
+     * as the case above clears it. Nothing is written.
+     */
+    @Test
+    void aRowInRelease2OnlyIsRefusedNamingRelease1WhenNoReleaseIsStoredAndTwoFilesExist() throws SQLException {
+        start(null).close();
+        removeConfigRows();
+        ConfigTree antibiotics = ConfigTree.copyOfRealConfig(temp.resolve("antibiotics"))
+                .addRelease(
+                        "antibiotics",
+                        file -> ((ArrayNode) file.get("antibiotics"))
+                                .addObject()
+                                .put("code", "TST")
+                                .put("name", "Test antibiotic (illustrative)")
+                                .put("aware", "RESERVE")
+                                .put("active", true));
+        execute("INSERT INTO antibiotic (code, name, aware_group, active)"
+                + " VALUES ('TST', 'Test antibiotic (illustrative)', 'RESERVE', true)");
+
+        Throwable antibioticFailure =
+                catchThrowable(() -> start(antibiotics.location()).close());
+
+        assertThat(causes(antibioticFailure))
+                .anySatisfy(cause -> assertThat(cause)
+                        .isInstanceOf(ConfigLoadException.class)
+                        .hasMessage("Antibiotic TST is in the database but missing from release 1 of antibiotics."
+                                + " Antibiotics are never removed (results and older form versions keep them): set"
+                                + " \"active\": false instead."));
+        assertThat(query("SELECT count(*)::text FROM reference_release")).containsExactly("0");
+        assertThat(query("SELECT code FROM antibiotic")).containsExactly("TST");
+
+        removeConfigRows();
+        ConfigTree facilities = ConfigTree.copyOfRealConfig(temp.resolve("facilities"))
+                .addRelease(
+                        "facilities",
+                        file -> ((ArrayNode) file.get("facilities"))
+                                .addObject()
+                                .put("code", "TST-F")
+                                .put("name", "Test facility (illustrative)")
+                                .put("region", 4)
+                                .put("active", true));
+        execute("INSERT INTO facility (id, code, name, region, active) VALUES"
+                + " ('01900000-0000-7000-8000-0000000003f2', 'TST-F', 'Test facility (illustrative)', 4, true)");
+
+        Throwable facilityFailure =
+                catchThrowable(() -> start(facilities.location()).close());
+
+        assertThat(causes(facilityFailure))
+                .anySatisfy(cause -> assertThat(cause)
+                        .isInstanceOf(ConfigLoadException.class)
+                        .hasMessage("Facility TST-F is in the database but missing from release 1 of facilities."
+                                + " Facilities are never removed (samples keep them): set \"active\": false to stop"
+                                + " offering one."));
+        assertThat(query("SELECT count(*)::text FROM reference_release")).containsExactly("0");
+        assertThat(query("SELECT code FROM facility")).containsExactly("TST-F");
+    }
+
     // ---- the upgrade path every existing database takes (unit M6-U1b's review, round 1) ----
 
     /**

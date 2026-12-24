@@ -368,7 +368,11 @@ final class ConfigFileReader {
         }
         String where = "facility " + code.asString() + " in " + path;
         JsonNode name = entry.path("name");
-        if (!name.isString() || name.asString().isBlank() || name.asString().length() > MAX_FACILITY_NAME_LENGTH) {
+        // Not blank by the reference text scan's normalised copy (draft Erratum 2 to 5e, E42), so a name of only
+        // no-break spaces or zero-width characters is no name; the message is unchanged.
+        if (!name.isString()
+                || ReferenceTextScan.normalise(name.asString()).isBlank()
+                || name.asString().length() > MAX_FACILITY_NAME_LENGTH) {
             throw new ConfigLoadException(
                     "A facility needs a name of at most " + MAX_FACILITY_NAME_LENGTH + " characters: " + where + ".");
         }
@@ -455,7 +459,10 @@ final class ConfigFileReader {
         }
         String where = "antibiotic " + code.asString() + " in " + path;
         JsonNode name = entry.path("name");
-        if (!name.isString() || name.asString().isBlank() || name.asString().length() > MAX_ANTIBIOTIC_NAME_LENGTH) {
+        // Not blank by the reference text scan's normalised copy (draft Erratum 2 to 5e, E42); message unchanged.
+        if (!name.isString()
+                || ReferenceTextScan.normalise(name.asString()).isBlank()
+                || name.asString().length() > MAX_ANTIBIOTIC_NAME_LENGTH) {
             throw new ConfigLoadException("An antibiotic needs a name of at most " + MAX_ANTIBIOTIC_NAME_LENGTH
                     + " characters: " + where + ".");
         }

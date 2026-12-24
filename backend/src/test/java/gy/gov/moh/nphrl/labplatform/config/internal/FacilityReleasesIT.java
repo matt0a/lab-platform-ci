@@ -149,6 +149,34 @@ class FacilityReleasesIT extends DepartmentIsolationIT {
     }
 
     /**
+     * A real facility row whose code stored release 1 does not hold, met with an unseen release (S &lt; N): refused in
+     * step 3, naming release 1 as the last stored release, with S3b.2's second sentence (Erratum 1 to 5e, E5; draft
+     * Erratum 2, E32: until this case no test pinned the facilities' S &lt; N words). The whole text is a literal. The row
+     * is inserted by SQL before the transaction's first load, so no clear is needed; nothing is written. Rolled back.
+     */
+    @Test
+    void aRowMissingFromTheLastStoredReleaseIsRefusedNamingItWhenAReleaseFollows(@TempDir Path temp) {
+        ConfigTree ahead = ConfigTree.copyOfRealConfig(temp)
+                .addRelease("facilities", MarkersFixture.noteOnly("Release 2, note only."));
+
+        transactions.rollbackAfter(() -> {
+            jdbc.sql("""
+                            INSERT INTO facility (id, code, name, region, active)
+                            VALUES ('01900000-0000-7000-8000-0000000003f1', 'TST-F', :name, 4, true)
+                            """).param("name", "Test facility (illustrative)").update();
+
+            assertThatThrownBy(() -> transactions.load(ahead))
+                    .isInstanceOf(ConfigLoadException.class)
+                    .hasMessage("Facility TST-F is in the database but missing from release 1 of facilities, the last"
+                            + " stored release. Facilities are never removed (samples keep them): set \"active\":"
+                            + " false to stop offering one.");
+        });
+
+        assertThat(releaseNumbers()).containsExactly(1);
+        assertThat(rowsInOrder()).isEqualTo(release1Rows);
+    }
+
+    /**
      * A code with the prefix reserved for the seed's made-up facilities is refused in a release, through the release
      * reader (S3b.2's rule, re-proven on the new path; M6.3's planted fault): in the current file and in a history copy.
      */
