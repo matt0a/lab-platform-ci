@@ -67,10 +67,13 @@ class ReferenceTextScanTest {
     // ---- the normalised copy (unit M6-U1a's reviews) ----
 
     /**
-     * Typography a pasted document brings cannot hide a word: each value is matched as its normalised copy (NFKC, dashes
-     * to "-", space separators to a space, format characters removed, white space collapsed). Escapes keep the
-     * characters visible in the source: U+2011 non-breaking hyphen, U+2013 en dash, U+00A0 no-break space, U+200B
-     * zero-width space, U+00AD soft hyphen.
+     * Typography a pasted document brings cannot hide a word: each value is matched as its normalised copy (NFKD with
+     * combining marks removed, format characters and the other default-ignorable code points removed, dashes to "-",
+     * space separators and control characters to a space, white space collapsed). Escapes in the string literals keep
+     * the characters visible in the source: U+2011 non-breaking hyphen, U+2013 en dash, U+00A0 no-break space, U+200B
+     * zero-width space, U+00AD soft hyphen; since unit M6-U1b's review, U+034F combining grapheme joiner, U+FE0F and
+     * U+E0100 variation selectors, U+180B Mongolian free variation selector, U+115F, U+1160, U+3164 and U+FFA0 Hangul
+     * fillers, U+0301 combining acute accent, U+00E9 a precomposed accented letter, U+0085 next line and U+0007 bell.
      */
     @Test
     void typographicVariantsOfAListedWordAreRefused() {
@@ -81,7 +84,22 @@ class ReferenceTextScanTest {
                 "Rec\u200Bommended.",
                 "Tre\u00ADatment notes.",
                 "A first  line agent.",
-                "A first\nline agent.")) {
+                "A first\nline agent.",
+                // Unit M6-U1b's review, round 1: combining marks, the other default-ignorable code points, and
+                // control characters as white space.
+                "Recom\u034Fmend.",
+                "First\u034F-line.",
+                "Rec\uFE0Fommended.",
+                "Rec\u180Bommended.",
+                "Rec\uDB40\uDD00ommended.",
+                "Rec\u115Fommended.",
+                "Rec\u1160ommended.",
+                "Rec\u3164ommended.",
+                "Rec\uFFA0ommended.",
+                "Treat\u0301ment notes.",
+                "Tr\u00E9atment notes.",
+                "A first\u0085line agent.",
+                "A first\u0007line agent.")) {
             assertThat(SCAN.holdsAWord(text))
                     .as(text.codePoints()
                             .mapToObj(c -> c < 128 ? Character.toString(c) : String.format("\\u%04X", c))
@@ -114,6 +132,12 @@ class ReferenceTextScanTest {
         assertThat(ReferenceTextScan.normalise("a\u00A0b\u2009c")).isEqualTo("a b c");
         assertThat(ReferenceTextScan.normalise("a\u00ADb\u200Bc\uFEFFd")).isEqualTo("abcd");
         assertThat(ReferenceTextScan.normalise("a \t\n b")).isEqualTo("a b");
+        assertThat(ReferenceTextScan.normalise("Caf\u00E9 \u00C9cole"))
+                .as("accented letters match as their base letters")
+                .isEqualTo("Cafe Ecole");
+        assertThat(ReferenceTextScan.normalise("a\u0085b\u0007c"))
+                .as("control characters")
+                .isEqualTo("a b c");
         assertThat(ReferenceTextScan.normalise("\uFF46\uFF49\uFF52\uFF53\uFF54"))
                 .as("full-width")
                 .isEqualTo("first");

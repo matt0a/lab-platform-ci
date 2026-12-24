@@ -50,7 +50,7 @@ public class Facility {
 
     /**
      * The release that last created or changed the content; null for the seed's made-up facilities (never from a
-     * release), and otherwise only between migration R3 and the next start.
+     * release), and otherwise only between migration R3 and the next successful start.
      */
     @Column(name = "release_id")
     private UUID releaseId;

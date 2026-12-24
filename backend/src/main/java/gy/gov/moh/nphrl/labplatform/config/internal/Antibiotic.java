@@ -36,11 +36,16 @@ public class Antibiotic {
     @Column(nullable = false)
     private boolean active;
 
-    /** The place in the release file's order (0 first); null only between migration R2 and the next start. */
+    /**
+     * The place in the release file's order (0 first); null only between migration R2 and the next successful start.
+     */
     @Column(name = "display_order")
     private Integer displayOrder;
 
-    /** The release that last created or changed the content; null only between migration R2 and the next start. */
+    /**
+     * The release that last created or changed the content; null only between migration R2 and the next successful
+     * start.
+     */
     @Column(name = "release_id")
     private UUID releaseId;
 
@@ -93,7 +98,7 @@ public class Antibiotic {
         this.releaseId = Objects.requireNonNull(newReleaseId, "newReleaseId");
     }
 
-    /** Fills a display order the row did not have yet (the first start after R2); not a content change. */
+    /** Fills a display order the row did not have yet (the first successful start after R2); not a content change. */
     void fillDisplayOrder(int newDisplayOrder) {
         if (newDisplayOrder < 0) {
             throw new IllegalArgumentException("displayOrder must not be negative");

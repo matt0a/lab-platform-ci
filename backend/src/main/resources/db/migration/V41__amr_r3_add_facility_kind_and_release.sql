@@ -10,8 +10,8 @@
 -- kind: what sort of facility a row is (5e (d)). Release 1 sets no kind, so every row, existing and new, takes the
 -- default OTHER; a later facility release may set it. Not exposed by any endpoint in this stage.
 -- release_id: nullable, because this migration cannot fill it (the loader runs after Flyway on the same start); the
--- first start after it sets it on every row that is not made up (a test asserts that no such row keeps a null
--- release_id after a successful start). Filling it is not counted as a change.
+-- first successful start after it sets it on every row that is not made up (a test asserts that no such row keeps a
+-- null release_id after a successful start). Filling it is not counted as a change.
 
 ALTER TABLE facility
     ADD COLUMN kind       text NOT NULL DEFAULT 'OTHER',
@@ -26,4 +26,4 @@ COMMENT ON COLUMN facility.kind IS
 COMMENT ON COLUMN facility.release_id IS
     'The reference release (reference_release.id, kind FACILITIES) that last created or changed this row''s content '
     '(name, region, active); not the current release. Null for the seed''s made-up facilities (is_synthetic), which '
-    'never come from a release, and otherwise only between this column''s migration and the next start.';
+    'never come from a release, and otherwise only between this column''s migration and the next successful start.';

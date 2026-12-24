@@ -29,8 +29,9 @@ import tools.jackson.databind.JsonNode;
  *       reference data. A missing or empty list stops every start with a fixed message (the reader loads it even when
  *       no release file exists).
  *   <li><b>A normalised copy</b> of each value is matched ({@link #normalise}), so that text pasted from a document
- *       cannot pass by its typography: Unicode NFKC, every dash to "-", every space separator to a space, format
- *       characters (soft hyphen, zero-width characters) removed, runs of white space collapsed. The stored content and
+ *       cannot pass by its typography: Unicode NFKD with combining marks removed (an accented letter matches as its
+ *       base letter), format characters and the other default-ignorable code points removed, every dash to "-",
+ *       every space separator and control character to a space, runs of white space collapsed. The stored content and
  *       its checksum are the file's own; only the copy is normalised. Not caught, by design: look-alike letters of
  *       other scripts, a word split across two fields, a word written without its separator ("firstline").
  *   <li><b>The message</b> names the kind, the release, the field's JSON pointer and the file, never the field's
@@ -156,24 +157,49 @@ final class ReferenceTextScan {
     }
 
     /**
-     * The copy a value is matched as: Unicode NFKC; every dash (category Pd, U+2011 among them) to "-"; every space
-     * separator (category Zs, the no-break space among them) to a space; format characters (category Cf: the soft
-     * hyphen and the zero-width characters) removed; runs of white space collapsed to one space.
+     * The copy a value is matched as (the matching copy only: the stored content and its checksum keep the file's own
+     * text): Unicode NFKD, so that an accented letter becomes its base letter and a combining mark; combining marks
+     * (category Mn, the combining grapheme joiner and the variation selectors among them) removed; format characters
+     * (category Cf: the soft hyphen, the zero-width characters) and the other default-ignorable code points that are
+     * neither ({@link #isIgnorable}) removed; every dash (category Pd, U+2011 among them) to "-"; every space separator
+     * (category Zs) and every control character (category Cc, the next-line character among them) to a space; runs of
+     * white space collapsed to one space.
      */
     static String normalise(String text) {
-        String composed = Normalizer.normalize(text, Normalizer.Form.NFKC);
-        StringBuilder out = new StringBuilder(composed.length());
-        composed.codePoints().forEach(codePoint -> {
+        String decomposed = Normalizer.normalize(text, Normalizer.Form.NFKD);
+        StringBuilder out = new StringBuilder(decomposed.length());
+        decomposed.codePoints().forEach(codePoint -> {
             int type = Character.getType(codePoint);
+            if (type == Character.NON_SPACING_MARK || type == Character.FORMAT || isIgnorable(codePoint)) {
+                return;
+            }
             if (type == Character.DASH_PUNCTUATION || codePoint == 0x2011) {
                 out.append('-');
-            } else if (type == Character.SPACE_SEPARATOR) {
+            } else if (type == Character.SPACE_SEPARATOR || type == Character.CONTROL) {
                 out.append(' ');
-            } else if (type != Character.FORMAT) {
+            } else {
                 out.appendCodePoint(codePoint);
             }
         });
         return WHITE_SPACE_RUN.matcher(out).replaceAll(" ");
+    }
+
+    /**
+     * The default-ignorable code points that are neither combining marks nor format characters, which an invisible
+     * character could otherwise hide a word behind: the combining grapheme joiner (U+034F), the Mongolian free
+     * variation selectors and vowel separator (U+180B to U+180F), the variation selectors (U+FE00 to U+FE0F and
+     * U+E0100 to U+E01EF) and the Hangul fillers (U+115F, U+1160, U+3164, U+FFA0). Some of them are also category Mn;
+     * they are named here so that the rule does not depend on that.
+     */
+    static boolean isIgnorable(int codePoint) {
+        return codePoint == 0x034F
+                || (codePoint >= 0x180B && codePoint <= 0x180F)
+                || (codePoint >= 0xFE00 && codePoint <= 0xFE0F)
+                || (codePoint >= 0xE0100 && codePoint <= 0xE01EF)
+                || codePoint == 0x115F
+                || codePoint == 0x1160
+                || codePoint == 0x3164
+                || codePoint == 0xFFA0;
     }
 
     /**

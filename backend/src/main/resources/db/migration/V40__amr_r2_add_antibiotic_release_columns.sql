@@ -5,8 +5,8 @@
 -- config/antibiotics.json is now release 1 of the kind antibiotics (it carries an x-release header), and every later
 -- release is projected onto this table by the config loader's one ordered path (config.internal.ReferenceReleaseLoader),
 -- one release at a time. Two columns, both nullable: this migration cannot fill them, because the loader runs after
--- Flyway on the same start; the first start after it sets both on every row (a test asserts that no row keeps a null
--- release_id after a successful start). Filling them is not counted as a change.
+-- Flyway on the same start; the first successful start after it sets both on every row (a test asserts that no row
+-- keeps a null release_id after a successful start). Filling them is not counted as a change.
 
 ALTER TABLE antibiotic
     ADD COLUMN display_order integer,
@@ -18,8 +18,8 @@ ALTER TABLE antibiotic
 COMMENT ON COLUMN antibiotic.display_order IS
     'The antibiotic''s place in the reviewed file''s order (0 for the first entry), a stored copy of the order the list '
     'is shown in, for SQL readers. Repeats the file''s order and ranks nothing (D51, D71, D75): no figure sets it. Null '
-    'only between this column''s migration and the next start.';
+    'only between this column''s migration and the next successful start.';
 COMMENT ON COLUMN antibiotic.release_id IS
     'The reference release (reference_release.id, kind ANTIBIOTICS) that last created or changed this row''s content '
     '(name, aware_group, active, display_order); not the current release. Null only between this column''s migration '
-    'and the next start.';
+    'and the next successful start.';

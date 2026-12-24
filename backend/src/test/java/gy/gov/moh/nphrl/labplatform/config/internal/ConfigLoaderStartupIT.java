@@ -404,6 +404,54 @@ class ConfigLoaderStartupIT {
         assertThat(query("SELECT code FROM antibiotic")).containsExactly("TSZ");
     }
 
+    // ---- the upgrade path every existing database takes (unit M6-U1b's review, round 1) ----
+
+    /**
+     * The null rule's main case (5e (a)): a database that ran before migrations R2 and R3 holds antibiotic and facility
+     * rows with no release id and no display order, and no stored release (S = 0). Made here on this container (its
+     * superuser): a first start, then the release ids and orders set to null and the releases deleted. The next start
+     * gives every row release 1's id and, for antibiotics, its index in the file; it counts nothing as new or changed,
+     * and release 1's new audit rows count 0, 0 and 0.
+     */
+    @Test
+    void anUpgradedDatabaseGetsRelease1WithoutCountingAnyRow(CapturedOutput output) throws SQLException {
+        start(null).close();
+        execute("UPDATE antibiotic SET display_order = NULL, release_id = NULL");
+        execute("UPDATE facility SET release_id = NULL");
+        execute("DELETE FROM reference_release");
+        assertThat(query("SELECT count(*)::text FROM reference_release")).containsExactly("0");
+        String lastAudit = query("SELECT coalesce(max(occurred_at)::text, '-infinity') FROM audit_event")
+                .getFirst();
+        int before = output.getAll().length();
+
+        start(null).close();
+
+        assertThat(output.getAll().substring(before))
+                .contains("10 facilities (0 new or changed), 17 antibiotics (0 new or changed)");
+        List<String> antibioticFile = new ArrayList<>();
+        for (JsonNode entry : ConfigTree.copyOfRealConfig(temp)
+                .read(ConfigFileReader.ANTIBIOTICS_FILE)
+                .get("antibiotics")) {
+            antibioticFile.add(entry.get("code").asString() + "|" + antibioticFile.size() + "|r1");
+        }
+        assertThat(query("""
+                        SELECT a.code || '|' || a.display_order || '|r' || r.release FROM antibiotic a
+                          JOIN reference_release r ON r.id = a.release_id ORDER BY a.display_order"""))
+                .as("every antibiotic has release 1's id and its index in the file")
+                .containsExactlyElementsOf(antibioticFile);
+        List<String> facilitiesOfRelease1 = query("""
+                SELECT count(*)::text FROM facility f JOIN reference_release r ON r.id = f.release_id
+                 WHERE NOT f.is_synthetic AND r.release = 1 AND r.kind = 'FACILITIES'""");
+        assertThat(facilitiesOfRelease1).as("every facility has release 1's id").containsExactly("10");
+        assertThat(query("""
+                        SELECT diff->>'kind' || ' ' || (diff->>'release') || ' ' || (diff->>'added') || '/'
+                               || (diff->>'changed') || '/' || (diff->>'retired')
+                          FROM audit_event WHERE action = 'REFERENCE_RELEASE_LOADED' AND occurred_at > '%s'::timestamptz
+                         ORDER BY diff->>'kind'""".formatted(lastAudit)))
+                .as("release 1's new audit rows count nothing")
+                .containsExactly("ANTIBIOTICS 1 0/0/0", "FACILITIES 1 0/0/0");
+    }
+
     // ---- the reference text scan at a start (unit M6-U1a's reviews) ----
 
     /**
