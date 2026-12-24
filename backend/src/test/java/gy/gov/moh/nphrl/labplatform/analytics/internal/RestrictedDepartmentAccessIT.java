@@ -436,8 +436,10 @@ class RestrictedDepartmentAccessIT extends RestrictedDepartmentSupport {
                 status.setRollbackOnly();
                 UUID late = UUID.randomUUID();
                 jdbc.sql("""
-                                INSERT INTO department (id, code, name, sensitivity, restricted, sealed)
-                                VALUES (:id, :code, 'Late restricted fixture (test only)', 'SENSITIVE', true, false)
+                                INSERT INTO department
+                                       (id, code, name, sensitivity, restricted, sealed, identified_view)
+                                VALUES (:id, :code, 'Late restricted fixture (test only)', 'SENSITIVE',
+                                        true, false, false)
                                 """)
                         .param("id", late)
                         .param("code", "late-" + Long.toHexString(late.getMostSignificantBits() & Long.MAX_VALUE))

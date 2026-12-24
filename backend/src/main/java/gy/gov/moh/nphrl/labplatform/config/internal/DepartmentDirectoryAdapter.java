@@ -25,7 +25,8 @@ class DepartmentDirectoryAdapter implements DepartmentDirectory {
                         department.getCode(),
                         department.getName(),
                         department.isRestricted(),
-                        department.isSealed()))
+                        department.isSealed(),
+                        department.isIdentifiedView()))
                 .toList();
     }
 }

@@ -172,6 +172,43 @@ class ConfigLoaderIT extends DepartmentIsolationIT {
                 .list();
     }
 
+    /**
+     * Main-application plan M3.8: the loader writes a department file's {@code identifiedView} flag to its row, and
+     * writes it back when the file switches it off again (inside a rolled-back transaction, so the shared database
+     * keeps every shipped department off).
+     */
+    @Test
+    void theIdentifiedViewFlagOfADepartmentFileIsWrittenToItsRow(@TempDir Path temp) {
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp)
+                .edit("departments/serology.json", file -> file.put("identifiedView", true));
+        ConfigFiles switchedOn =
+                new ConfigFileReader(new PathMatchingResourcePatternResolver(), tree.location()).read();
+        ConfigFiles real = new ConfigFileReader(new PathMatchingResourcePatternResolver(), "classpath:config/").read();
+        TransactionTemplate outer = new TransactionTemplate(transactionManager);
+
+        AccessContextHolder.runInSystemScope(
+                "config-test",
+                () -> outer.executeWithoutResult(status -> {
+                    status.setRollbackOnly();
+                    loader.write(switchedOn);
+                    entityManager.flush();
+                    assertThat(identifiedViewFlags())
+                            .containsExactly("haem-chem|false", "micro|false", "serology|true");
+                    loader.write(real);
+                    entityManager.flush();
+                    assertThat(identifiedViewFlags())
+                            .containsExactly("haem-chem|false", "micro|false", "serology|false");
+                }));
+
+        assertThat(identifiedViewFlags()).containsExactly("haem-chem|false", "micro|false", "serology|false");
+    }
+
+    private List<String> identifiedViewFlags() {
+        return jdbc.sql("SELECT code || '|' || identified_view FROM department ORDER BY code")
+                .query(String.class)
+                .list();
+    }
+
     // ---- facilities (S3b.2) ----
 
     @Test
@@ -303,9 +340,10 @@ class ConfigLoaderIT extends DepartmentIsolationIT {
                 () -> outer.executeWithoutResult(status -> {
                     status.setRollbackOnly();
                     jdbc.sql("""
-                                    INSERT INTO department (id, code, name, sensitivity, restricted, sealed)
+                                    INSERT INTO department
+                                           (id, code, name, sensitivity, restricted, sealed, identified_view)
                                     VALUES (:id, 'orphan-fixture', 'Department without a file (test only)', 'STANDARD',
-                                            false, false)
+                                            false, false, false)
                                     """).param("id", UUID.randomUUID()).update();
 
                     Throwable failure = catchThrowable(() -> loader.write(real));

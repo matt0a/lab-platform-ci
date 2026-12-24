@@ -34,6 +34,10 @@ import org.springframework.security.access.AccessDeniedException;
  *   <li>Separation of duties (main-application plan M3.5, {@link SeparationOfDuties}): a user whose grants break a
  *       rule holds neither side of it. An Admin who also holds a Data entry grant keeps the reads but loses
  *       {@code USER_ADMIN} and every lab-data write, in every department.
+ *   <li>The identified view (D139, main-application plan M3.8): {@link Permission#IDENTIFIED_VIEW} is effective only
+ *       through a department grant in a department whose configuration switches it on ({@code identified_view}); never
+ *       through an all-departments grant. {@link #canSeeIdentified} is the check, asked through
+ *       {@link IdentifiedViewGate}.
  *   <li>The allowed departments are those with any effective permission. No user context has
  *       {@link #allDepartments()} (main-application plan M3.6, section 5a (e)): only a system scope does. The
  *       Director, like every user, reads through the explicit allowed list (every unsealed catalog department), so
@@ -109,9 +113,10 @@ public final class AccessContext {
      * @param grants one entry per role grant; no grants means no permissions and no department. A grant without any
      *     permission covers nothing; a department grant never gives a {@link Permission#GLOBAL_ONLY} permission
      *     ({@code AUDIT_READ}, {@code RESTRICTED_DEPARTMENT_ACCESS}, {@code USER_ADMIN}), an all-departments grant
-     *     never gives a {@link Permission#DEPARTMENT_ONLY} one, and no grant gives {@code IDENTIFIED_VIEW} (off until
-     *     M3.8), whatever its role holds
-     * @param catalog the departments that exist and which are restricted, read when the context is built
+     *     never gives a {@link Permission#DEPARTMENT_ONLY} one, and a department grant gives {@code IDENTIFIED_VIEW}
+     *     only in a department of {@code catalog} with the identified view switched on (M3.8), whatever its role holds
+     * @param catalog the departments that exist, which are restricted or sealed and which have the identified view,
+     *     read when the context is built
      */
     public static AccessContext forUser(UUID userId, Collection<Grant> grants, DepartmentCatalog catalog) {
         Objects.requireNonNull(userId, "userId");
@@ -124,7 +129,8 @@ public final class AccessContext {
         // Separation of duties (M3.5, D36, D40): a user whose grants break a rule holds neither side of it.
         for (Grant grant : SeparationOfDuties.enforce(grants)) {
             boolean global = grant.departmentId() == null;
-            EnumSet<Permission> granted = usable(grant);
+            // The identified view (M3.8, D139): only a department grant, only where its department switches it on.
+            EnumSet<Permission> granted = usable(grant, !global && catalog.hasIdentifiedView(grant.departmentId()));
             if (granted.isEmpty()) {
                 continue; // fails closed: a grant that allows nothing covers nothing
             }
@@ -378,18 +384,38 @@ public final class AccessContext {
     }
 
     /**
-     * What one grant can give at all, before any department is looked at (main-application plan M3.4): a department
-     * grant never gives a {@link Permission#GLOBAL_ONLY} permission (D55, S3b.1; {@code USER_ADMIN} included), an
-     * all-departments grant never gives a {@link Permission#DEPARTMENT_ONLY} one ({@code IDENTIFIED_VIEW}), and no grant
-     * gives {@link Permission#IDENTIFIED_VIEW} while {@link #identifiedViewSwitchedOn()} is false.
+     * True if the identified view (D139) is open to the caller in {@code departmentId} (main-application plan M3.8): a
+     * user scope that holds {@link Permission#IDENTIFIED_VIEW} there, which only a department grant (Lab head, Data
+     * entry, Senior scientist) gives, and only in a department whose configuration switches the view on. False for
+     * every all-departments grant (the Director, the Admin), a department task (which never holds it), a system scope
+     * (which holds every department-level permission but is no person; Amendment 23, decision 7), and a department
+     * without the flag. Callers go through {@link IdentifiedViewGate}; the classes allowed to are listed in
+     * {@code DataAccessArchitectureTest} (none yet).
      */
-    static EnumSet<Permission> usable(Grant grant) {
-        return usable(grant, identifiedViewSwitchedOn());
+    public boolean canSeeIdentified(UUID departmentId) {
+        Objects.requireNonNull(departmentId, "departmentId");
+        return scope instanceof ExecutionScope.UserScope
+                && catalog.hasIdentifiedView(departmentId)
+                && permissionsIn(departmentId).contains(Permission.IDENTIFIED_VIEW);
     }
 
     /**
-     * {@link #usable(Grant)} with the identified-view switch given: a seam so a test proves the
-     * {@link Permission#DEPARTMENT_ONLY} rule on its own, which the switch (off) would otherwise hide until M3.8.
+     * What one grant gives in a department <em>without</em> the identified view (main-application plan M3.4): a
+     * department grant never gives a {@link Permission#GLOBAL_ONLY} permission (D55, S3b.1; {@code USER_ADMIN}
+     * included), an all-departments grant never gives a {@link Permission#DEPARTMENT_ONLY} one
+     * ({@code IDENTIFIED_VIEW}), and {@link Permission#IDENTIFIED_VIEW} is left out. Every shipped department is such a
+     * department; {@link #forUser} decides per grant with {@link #usable(Grant, boolean)} (M3.8).
+     */
+    static EnumSet<Permission> usable(Grant grant) {
+        return usable(grant, false);
+    }
+
+    /**
+     * What one grant can give with the identified view switched on or off in its department (main-application plan
+     * M3.8 replaced M3.4's constant "off" by the department's flag): the shape rules of {@link #usable(Grant)}, and
+     * {@link Permission#IDENTIFIED_VIEW} only if {@code identifiedViewOn}. With it on, an all-departments grant still
+     * never gives it ({@link Permission#DEPARTMENT_ONLY}). {@link SeparationOfDuties} reduces grants with it on, since
+     * the identified view is in no separation rule, and leaves the per-department decision to {@link #forUser}.
      */
     static EnumSet<Permission> usable(Grant grant, boolean identifiedViewOn) {
         EnumSet<Permission> granted = EnumSet.noneOf(Permission.class);
@@ -403,19 +429,6 @@ public final class AccessContext {
             granted.remove(Permission.IDENTIFIED_VIEW);
         }
         return granted;
-    }
-
-    /**
-     * The identified view (D139) is off for every user: a constant, so no role yields
-     * {@link Permission#IDENTIFIED_VIEW} in a user context ({@code /me}, the authorities, any check made on a user's
-     * context), whatever the roles hold (plan (e): fail closed from the first step). It applies to user contexts only:
-     * a system scope holds every permission ({@link #forSystem}), {@code IDENTIFIED_VIEW} included, until M3.8's
-     * {@code canSeeIdentified} and {@code IdentifiedViewGate} refuse it there (privacy review of unit M3-U2, P5); no
-     * code checks it in a system scope today. Main-application plan M3.8 replaces this constant by the department's
-     * {@code identified_view} flag.
-     */
-    private static boolean identifiedViewSwitchedOn() {
-        return false;
     }
 
     private static Set<Permission> immutable(Set<Permission> permissions) {

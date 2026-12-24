@@ -5,6 +5,7 @@
   "sensitivity": "standard",
   "restricted": false,
   "sealed": false,
+  "identifiedView": false,
   "tests": [
     {
       "code": "haemoglobin",

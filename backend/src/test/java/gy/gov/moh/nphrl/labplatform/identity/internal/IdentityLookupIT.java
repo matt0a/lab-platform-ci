@@ -70,9 +70,9 @@ class IdentityLookupIT {
         assertThat(loaded.allDepartments()).isFalse();
         assertThat(loaded.departmentIds()).containsExactly(SeededDepartments.SEROLOGY_ID);
         assertThat(loaded.roleCodes()).containsExactly("LAB_HEAD");
-        // The role's permission codes as stored: main-application plan M3.4's migration adds IDENTIFIED_VIEW (off in
-        // the
-        // access context until M3.8) and RESULT_VERIFY.
+        // The role's permission codes as stored: main-application plan M3.4's migration adds IDENTIFIED_VIEW (effective
+        // in the access context only where the department switches the identified view on, M3.8; none shipped) and
+        // RESULT_VERIFY.
         assertThat(loaded.grantedCodesBeforeScoping())
                 .containsExactly(
                         "AI_ASK",
@@ -211,8 +211,8 @@ class IdentityLookupIT {
     void grantScopesOfAnswersWhereEachUserHoldsGrants() {
         UUID sealed = UUID.randomUUID();
         jdbc.sql("""
-                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed)
-                        VALUES (:id, :code, 'Sealed lookup fixture (test only)', 'SENSITIVE', true, true)
+                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed, identified_view)
+                        VALUES (:id, :code, 'Sealed lookup fixture (test only)', 'SENSITIVE', true, true, false)
                         """)
                 .param("id", sealed)
                 .param("code", "sealed-lookup-" + Long.toString(System.nanoTime(), 36))

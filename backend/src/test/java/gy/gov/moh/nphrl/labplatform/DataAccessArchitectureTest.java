@@ -662,6 +662,41 @@ class DataAccessArchitectureTest {
                 .anyMatch(dependency -> dependency.getTargetClass().getName().equals(USER_LOGINS));
     }
 
+    private static final String IDENTIFIED_VIEW_GATE = "gy.gov.moh.nphrl.labplatform.identity.IdentifiedViewGate";
+    private static final String ACCESS_CONTEXT = "gy.gov.moh.nphrl.labplatform.identity.AccessContext";
+
+    /**
+     * The identified view (main-application plan M3.8, D139): the classes allowed to ask whether the caller may see
+     * identified patient details, through {@code IdentifiedViewGate} or {@code AccessContext.canSeeIdentified}. Empty:
+     * no names exist yet, and no screen shows any. A stage that shows names adds its class here as a reviewed change.
+     */
+    static final Set<String> IDENTIFIED_VIEW_ALLOW_LIST = Set.of();
+
+    static final ArchRule IDENTIFIED_VIEW_ONLY_FROM_ALLOW_LIST = noClasses()
+            .that(DescribedPredicate.not(
+                    named(union(IDENTIFIED_VIEW_ALLOW_LIST, Set.of(IDENTIFIED_VIEW_GATE, ACCESS_CONTEXT)))))
+            .should()
+            .dependOnClassesThat()
+            .haveFullyQualifiedName(IDENTIFIED_VIEW_GATE)
+            .orShould()
+            .callMethodWhere(callTo(ACCESS_CONTEXT, Set.of("canSeeIdentified")))
+            .because("the identified view is a gate, off; only reviewed classes may ask it (D139)");
+
+    @Test
+    void theIdentifiedViewIsAskedOnlyByAllowListedClasses() {
+        assertThat(IDENTIFIED_VIEW_ALLOW_LIST).as("no class may ask yet").isEmpty();
+        IDENTIFIED_VIEW_ONLY_FROM_ALLOW_LIST.check(PRODUCTION);
+        assertFails(IDENTIFIED_VIEW_ONLY_FROM_ALLOW_LIST, ArchitectureViolationFixtures.IdentifiedViewReader.class);
+        assertFails(IDENTIFIED_VIEW_ONLY_FROM_ALLOW_LIST, ArchitectureViolationFixtures.IdentifiedViewChecker.class);
+        assertThat(PRODUCTION.contain(IDENTIFIED_VIEW_GATE))
+                .as("the gate exists")
+                .isTrue();
+        assertThat(PRODUCTION.get(IDENTIFIED_VIEW_GATE).getMethodCallsFromSelf())
+                .as("the gate really asks the access context")
+                .anyMatch(call -> call.getTargetOwner().getName().equals(ACCESS_CONTEXT)
+                        && call.getName().equals("canSeeIdentified"));
+    }
+
     @Test
     void systemScopesAreOpenedOnlyByAllowListedEntryPoints() {
         SYSTEM_SCOPE_ONLY_FROM_ALLOW_LIST.check(PRODUCTION);

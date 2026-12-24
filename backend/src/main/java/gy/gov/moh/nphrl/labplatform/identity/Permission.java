@@ -48,9 +48,10 @@ import java.util.Set;
  * department, restricted ones included. Audit reads check it with {@link AccessContext#hasGlobalPermission}, so only
  * an all-departments grant gives it, and the restricted-department rule does not narrow it.
  *
- * <p>{@link #IDENTIFIED_VIEW} is held by three department roles but is <em>off</em>: until the identified-view gate
- * (main-application plan M3.8) {@link AccessContext#forUser} never yields it for anyone, so no role has it in
- * {@code /me} or in any check.
+ * <p>{@link #IDENTIFIED_VIEW} is held by three department roles but is <em>off</em> in every shipped department: since
+ * the identified-view gate (main-application plan M3.8) {@link AccessContext#forUser} yields it only through a
+ * department grant in a department whose configuration sets {@code identifiedView: true}, which none does until a plan
+ * amendment records decision rows 3 and 4. Checks go through {@link IdentifiedViewGate}.
  */
 public enum Permission {
     SAMPLE_REGISTER,
@@ -82,7 +83,8 @@ public enum Permission {
     RESULT_VERIFY,
     /**
      * See identified patient details on a department's screens (D139; M3.4). Only through a department grant
-     * ({@link #DEPARTMENT_ONLY}), and off for everyone until the department flag of M3.8.
+     * ({@link #DEPARTMENT_ONLY}), and only in a department whose identified view is switched on (M3.8); off in every
+     * shipped department.
      */
     IDENTIFIED_VIEW,
     /**

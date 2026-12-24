@@ -34,9 +34,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <ul>
  *   <li>Departments are reference data (migration V4): a department file must match a seeded department by code,
- *       otherwise startup fails. Its name, sensitivity, {@code restricted} flag (S3b.1) and {@code sealed} flag
- *       (main-application plan M3.6) are taken from the file. Conversely every department row needs its file (S3b.2):
- *       a row without one fails startup.
+ *       otherwise startup fails. Its name, sensitivity, {@code restricted} flag (S3b.1), {@code sealed} flag
+ *       (main-application plan M3.6) and {@code identifiedView} flag (main-application plan M3.8) are taken from the
+ *       file. Conversely every department row needs its file (S3b.2): a row without one fails startup.
  *   <li>Tests are created or updated by (department, code): name, and for numeric tests unit and display decimals
  *       from the value field's {@code x-unit}/{@code x-decimals} of the current version (qualitative tests have
  *       none). A test's result type never changes.
@@ -155,8 +155,10 @@ class ConfigLoader implements SmartInitializingSingleton {
             if (!department.getName().equals(file.name())
                     || department.getSensitivity() != file.sensitivity()
                     || department.isRestricted() != file.restricted()
-                    || department.isSealed() != file.sealed()) {
-                department.update(file.name(), file.sensitivity(), file.restricted(), file.sealed());
+                    || department.isSealed() != file.sealed()
+                    || department.isIdentifiedView() != file.identifiedView()) {
+                department.update(
+                        file.name(), file.sensitivity(), file.restricted(), file.sealed(), file.identifiedView());
             }
             for (TestFile testFile : file.tests()) {
                 TestDefinition test = tests.findByDepartmentIdAndCode(department.getId(), testFile.code())

@@ -5,6 +5,7 @@
   "sensitivity": "standard",
   "restricted": true,
   "sealed": false,
+  "identifiedView": false,
   "hubPanel": true,
   "facilityRequired": true,
   "tests": [

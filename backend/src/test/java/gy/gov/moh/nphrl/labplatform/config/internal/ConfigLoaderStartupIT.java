@@ -302,9 +302,9 @@ class ConfigLoaderStartupIT {
     void aDepartmentRowWithoutAConfigurationFileFailsStartup(CapturedOutput output) throws SQLException {
         start(null).close();
         execute("""
-                INSERT INTO department (id, code, name, sensitivity, restricted, sealed)
+                INSERT INTO department (id, code, name, sensitivity, restricted, sealed, identified_view)
                 VALUES ('01900000-0000-7000-8000-0000000001ee', 'orphan-fixture', 'Department without a file (test only)',
-                        'STANDARD', false, false)""");
+                        'STANDARD', false, false, false)""");
         try {
             execute("""
                     UPDATE test_definition SET current_form_schema_id = NULL;

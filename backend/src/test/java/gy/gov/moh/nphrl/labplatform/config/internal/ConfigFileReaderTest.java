@@ -1672,6 +1672,45 @@ class ConfigFileReaderTest {
                         + " departments/serology.json.");
     }
 
+    // ---- the identified-view flag (main-application plan M3.8) ----
+
+    @Test
+    void theShippedDepartmentsAreReadWithTheIdentifiedViewOffAndASwitchedOnOneIsRead() {
+        assertThat(read(ConfigTree.copyOfRealConfig(temp)).departments())
+                .allSatisfy(department -> assertThat(department.identifiedView())
+                        .as(department.code())
+                        .isFalse());
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp.resolve("identified"))
+                .edit("departments/serology.json", file -> file.put("identifiedView", true));
+
+        assertThat(read(tree).department("serology").orElseThrow().identifiedView())
+                .isTrue();
+    }
+
+    /** As {@code restricted} and {@code sealed}: required and a JSON boolean. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("brokenIdentifiedViewFlags")
+    void aMissingOrNonBooleanIdentifiedViewFlagFails(String name, java.util.function.Consumer<ObjectNode> change) {
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp).edit("departments/serology.json", change);
+
+        assertThatThrownBy(() -> read(tree))
+                .isInstanceOf(ConfigLoadException.class)
+                .hasMessage("Department file needs \"identifiedView\": true or false (a JSON boolean):"
+                        + " departments/serology.json.");
+    }
+
+    static Stream<org.junit.jupiter.params.provider.Arguments> brokenIdentifiedViewFlags() {
+        return Stream.of(
+                org.junit.jupiter.params.provider.Arguments.of(
+                        "missing", (java.util.function.Consumer<ObjectNode>) file -> file.remove("identifiedView")),
+                org.junit.jupiter.params.provider.Arguments.of(
+                        "null", (java.util.function.Consumer<ObjectNode>) file -> file.putNull("identifiedView")),
+                org.junit.jupiter.params.provider.Arguments.of("string", (java.util.function.Consumer<ObjectNode>)
+                        file -> file.put("identifiedView", "false")),
+                org.junit.jupiter.params.provider.Arguments.of(
+                        "number", (java.util.function.Consumer<ObjectNode>) file -> file.put("identifiedView", 0)));
+    }
+
     @Test
     void duplicateJsonKeysAreRejected() throws IOException {
         ConfigTree tree = ConfigTree.copyOfRealConfig(temp);

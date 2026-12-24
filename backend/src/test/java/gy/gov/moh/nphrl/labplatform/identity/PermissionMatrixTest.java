@@ -67,7 +67,8 @@ class PermissionMatrixTest {
 
     /**
      * The Lab head's effective permissions in its department: with RESULT_VERIFY (M3.4); without IDENTIFIED_VIEW,
-     * which the role holds ({@link #LAB_HEAD_ROLE}) but which is off for everyone until M3.8.
+     * which the role holds ({@link #LAB_HEAD_ROLE}) but which is off in every department without the identified-view
+     * flag (M3.8), every shipped one and every department of this test's catalogs.
      */
     static final Set<Permission> LAB_HEAD = EnumSet.of(
             SAMPLE_REGISTER,

@@ -93,8 +93,8 @@ class AuditEventsApiIT extends DepartmentIsolationIT {
     @BeforeEach
     void restrictedDepartmentFixture() {
         jdbc.sql("""
-                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed)
-                        VALUES (:id, :code, :name, 'SENSITIVE', true, false)
+                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed, identified_view)
+                        VALUES (:id, :code, :name, 'SENSITIVE', true, false, false)
                         ON CONFLICT (id) DO NOTHING
                         """)
                 .param("id", RESTRICTED)
@@ -1190,8 +1190,8 @@ class AuditEventsApiIT extends DepartmentIsolationIT {
         UUID late = UUID.randomUUID();
         String lateCode = "late-audit-" + Long.toString(System.nanoTime(), 36);
         jdbc.sql("""
-                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed)
-                        VALUES (:id, :code, 'Late audit fixture (test only)', 'STANDARD', false, false)
+                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed, identified_view)
+                        VALUES (:id, :code, 'Late audit fixture (test only)', 'STANDARD', false, false, false)
                         """).param("id", late).param("code", lateCode).update();
         try {
             insert(at(day, 10), HAEM_CHEM_ENTRY, "RESULT_RECORDED", "RESULT", late, "{}");
@@ -1230,8 +1230,8 @@ class AuditEventsApiIT extends DepartmentIsolationIT {
     /** The sealed fixture department, a lab head granted only there, and one also granted Data entry in Haem/Chem. */
     private void sealedFixture() {
         jdbc.sql("""
-                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed)
-                        VALUES (:id, :code, 'Sealed audit fixture (test only)', 'SENSITIVE', true, true)
+                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed, identified_view)
+                        VALUES (:id, :code, 'Sealed audit fixture (test only)', 'SENSITIVE', true, true, false)
                         ON CONFLICT (id) DO NOTHING
                         """).param("id", SEALED).param("code", SEALED_CODE).update();
         user(SEALED_HEAD, "LAB_HEAD", SEALED);

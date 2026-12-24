@@ -6,6 +6,7 @@ import gy.gov.moh.nphrl.labplatform.identity.AccessContext;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
 import gy.gov.moh.nphrl.labplatform.identity.DepartmentCatalog;
 import gy.gov.moh.nphrl.labplatform.identity.DepartmentFilter;
+import gy.gov.moh.nphrl.labplatform.identity.IdentifiedViewGate;
 import gy.gov.moh.nphrl.labplatform.identity.Permission;
 import gy.gov.moh.nphrl.labplatform.identity.UserLogins;
 import gy.gov.moh.nphrl.labplatform.identity.UserPermissions;
@@ -291,6 +292,20 @@ public final class ArchitectureViolationFixtures {
     public static class LoginReader {
         Object run(UserLogins logins, UUID userId) {
             return logins.loginsOf(Set.of(userId));
+        }
+    }
+
+    /** Wrong: asks the identified view gate (main-application plan M3.8) without being on its allow-list. */
+    public static class IdentifiedViewReader {
+        void run(UUID departmentId) {
+            IdentifiedViewGate.require(departmentId);
+        }
+    }
+
+    /** Wrong too: asks the access context directly, around the gate. */
+    public static class IdentifiedViewChecker {
+        boolean run(UUID departmentId) {
+            return AccessContextHolder.require().canSeeIdentified(departmentId);
         }
     }
 

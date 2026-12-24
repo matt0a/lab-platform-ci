@@ -43,6 +43,14 @@ public class Department {
     @Column(nullable = false)
     private boolean sealed;
 
+    /**
+     * The identified view is switched on in this department (main-application plan M3.8, D139; migration
+     * add_department_identified_view): {@code IDENTIFIED_VIEW} is effective only through a department grant here. Off
+     * in every shipped department until a plan amendment records decision rows 3 and 4.
+     */
+    @Column(name = "identified_view", nullable = false)
+    private boolean identifiedView;
+
     @Version
     private long version;
 
@@ -55,25 +63,47 @@ public class Department {
      *     add_department_sealed, refused before the database sees it)
      */
     public Department(String code, String name, Sensitivity sensitivity, boolean restricted, boolean sealed) {
+        this(code, name, sensitivity, restricted, sealed, false);
+    }
+
+    /**
+     * @param identifiedView the identified view switched on here (M3.8)
+     * @throws IllegalArgumentException if {@code sealed} without {@code restricted} (the CHECK of migration
+     *     add_department_sealed, refused before the database sees it)
+     */
+    public Department(
+            String code,
+            String name,
+            Sensitivity sensitivity,
+            boolean restricted,
+            boolean sealed,
+            boolean identifiedView) {
         this.code = Objects.requireNonNull(code, "code");
         this.name = Objects.requireNonNull(name, "name");
         this.sensitivity = Objects.requireNonNull(sensitivity, "sensitivity");
         requireSealedIsRestricted(restricted, sealed);
         this.restricted = restricted;
         this.sealed = sealed;
+        this.identifiedView = identifiedView;
     }
 
     /**
-     * Updates the fields kept in the department config file (name, sensitivity, restricted, sealed).
+     * Updates the fields kept in the department config file (name, sensitivity, restricted, sealed, identified view).
      *
      * @throws IllegalArgumentException if {@code newSealed} without {@code newRestricted}
      */
-    public void update(String newName, Sensitivity newSensitivity, boolean newRestricted, boolean newSealed) {
+    public void update(
+            String newName,
+            Sensitivity newSensitivity,
+            boolean newRestricted,
+            boolean newSealed,
+            boolean newIdentifiedView) {
         requireSealedIsRestricted(newRestricted, newSealed);
         this.name = Objects.requireNonNull(newName, "newName");
         this.sensitivity = Objects.requireNonNull(newSensitivity, "newSensitivity");
         this.restricted = newRestricted;
         this.sealed = newSealed;
+        this.identifiedView = newIdentifiedView;
     }
 
     private static void requireSealedIsRestricted(boolean restricted, boolean sealed) {
@@ -104,6 +134,10 @@ public class Department {
 
     public boolean isSealed() {
         return sealed;
+    }
+
+    public boolean isIdentifiedView() {
+        return identifiedView;
     }
 
     public long getVersion() {

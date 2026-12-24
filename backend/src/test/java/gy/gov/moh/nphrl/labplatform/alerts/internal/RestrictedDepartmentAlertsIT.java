@@ -54,8 +54,8 @@ class RestrictedDepartmentAlertsIT extends AlertsSupport {
     @BeforeEach
     void restrictedDepartmentFixture() {
         jdbc.sql("""
-                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed)
-                        VALUES (:id, :code, 'Restricted fixture (test only)', 'SENSITIVE', true, false)
+                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed, identified_view)
+                        VALUES (:id, :code, 'Restricted fixture (test only)', 'SENSITIVE', true, false, false)
                         ON CONFLICT (id) DO NOTHING
                         """).param("id", RESTRICTED).param("code", RESTRICTED_CODE).update();
         user(RESTRICTED_HEAD, List.of(new Grant("LAB_HEAD", RESTRICTED)));
@@ -247,8 +247,8 @@ class RestrictedDepartmentAlertsIT extends AlertsSupport {
         accessContexts.catalog(); // read now, before the department exists
         UUID late = UUID.randomUUID();
         jdbc.sql("""
-                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed)
-                        VALUES (:id, :code, 'Late fixture (test only)', 'STANDARD', false, false)
+                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed, identified_view)
+                        VALUES (:id, :code, 'Late fixture (test only)', 'STANDARD', false, false, false)
                         """)
                 .param("id", late)
                 .param("code", "late-" + Long.toString(System.nanoTime(), 36))
@@ -315,13 +315,13 @@ class RestrictedDepartmentAlertsIT extends AlertsSupport {
     /** The sealed and the sealable fixture departments with their lab heads and data entry logins. */
     private void sealedFixtures() {
         jdbc.sql("""
-                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed)
-                        VALUES (:id, :code, 'Sealed fixture (test only)', 'SENSITIVE', true, true)
+                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed, identified_view)
+                        VALUES (:id, :code, 'Sealed fixture (test only)', 'SENSITIVE', true, true, false)
                         ON CONFLICT (id) DO NOTHING
                         """).param("id", SEALED).param("code", SEALED_CODE).update();
         jdbc.sql("""
-                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed)
-                        VALUES (:id, :code, 'Sealable fixture (test only)', 'SENSITIVE', true, false)
+                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed, identified_view)
+                        VALUES (:id, :code, 'Sealable fixture (test only)', 'SENSITIVE', true, false, false)
                         ON CONFLICT (id) DO NOTHING
                         """).param("id", SEALABLE).param("code", SEALABLE_CODE).update();
         user(SEALED_HEAD, List.of(new Grant("LAB_HEAD", SEALED)));

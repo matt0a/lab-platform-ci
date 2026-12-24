@@ -98,8 +98,8 @@ abstract class RestrictedDepartmentSupport extends MetricsApiSupport {
     @BeforeEach
     void restrictedDepartmentFixture() {
         jdbc.sql("""
-                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed)
-                        VALUES (:id, :code, 'Restricted fixture (test only)', 'SENSITIVE', true, false)
+                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed, identified_view)
+                        VALUES (:id, :code, 'Restricted fixture (test only)', 'SENSITIVE', true, false, false)
                         ON CONFLICT (id) DO NOTHING
                         """).param("id", RESTRICTED).param("code", RESTRICTED_CODE).update();
         user(RESTRICTED_HEAD, List.of(new Grant("LAB_HEAD", RESTRICTED)));

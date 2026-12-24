@@ -61,8 +61,8 @@ class SealedDepartmentIT extends MetricsApiSupport {
     @BeforeEach
     void sealedDepartmentFixture() {
         jdbc.sql("""
-                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed)
-                        VALUES (:id, :code, 'Sealed fixture (test only)', 'SENSITIVE', true, true)
+                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed, identified_view)
+                        VALUES (:id, :code, 'Sealed fixture (test only)', 'SENSITIVE', true, true, false)
                         ON CONFLICT (id) DO NOTHING
                         """).param("id", SEALED).param("code", SEALED_CODE).update();
         sealedHead = testUser("sealed.head.", Map.of(SEALED, List.of("LAB_HEAD")));

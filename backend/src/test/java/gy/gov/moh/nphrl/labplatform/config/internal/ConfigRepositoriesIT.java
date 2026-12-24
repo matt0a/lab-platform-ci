@@ -138,7 +138,7 @@ class ConfigRepositoriesIT {
         Department haem = departments.findById(haemChem).orElseThrow();
         long before = haem.getVersion();
 
-        haem.update("Haematology and Chemistry", Sensitivity.STANDARD, false, false);
+        haem.update("Haematology and Chemistry", Sensitivity.STANDARD, false, false, false);
         departments.saveAndFlush(haem);
         entityManager.clear();
 
@@ -437,8 +437,9 @@ class ConfigRepositoriesIT {
     void unknownSensitivityIsRejected() {
         assertViolates(
                 "department_sensitivity_check",
-                () -> jdbc.sql("INSERT INTO department (id, code, name, sensitivity, restricted, sealed)"
-                                + " VALUES (:id, 'hla', 'HLA', 'secret', false, false)")
+                () -> jdbc.sql("INSERT INTO department"
+                                + " (id, code, name, sensitivity, restricted, sealed, identified_view)"
+                                + " VALUES (:id, 'hla', 'HLA', 'secret', false, false, false)")
                         .param("id", UUID.randomUUID())
                         .update());
     }
@@ -481,10 +482,52 @@ class ConfigRepositoriesIT {
                 .isInstanceOf(IllegalArgumentException.class);
         assertViolates(
                 "department_sealed_is_restricted",
-                () -> jdbc.sql("INSERT INTO department (id, code, name, sensitivity, restricted, sealed)"
-                                + " VALUES (:id, 'hla', 'HLA', 'SENSITIVE', false, true)")
+                () -> jdbc.sql("INSERT INTO department"
+                                + " (id, code, name, sensitivity, restricted, sealed, identified_view)"
+                                + " VALUES (:id, 'hla', 'HLA', 'SENSITIVE', false, true, false)")
                         .param("id", UUID.randomUUID())
                         .update());
+    }
+
+    /**
+     * The identified-view migration (working name M3.8) drops its default after filling the existing rows: every new
+     * department states whether the identified view is switched on.
+     */
+    @Test
+    void aDepartmentWithoutTheIdentifiedViewFlagIsRejected() {
+        // PostgreSQL names the column of a NOT NULL violation: null value in column "identified_view".
+        assertViolates(
+                "identified_view",
+                () -> jdbc.sql("INSERT INTO department (id, code, name, sensitivity, restricted, sealed)"
+                                + " VALUES (:id, 'hla', 'HLA', 'SENSITIVE', false, false)")
+                        .param("id", UUID.randomUUID())
+                        .update());
+    }
+
+    /** M3.8: the flag is saved and reloaded; the seeded departments have it off (the migration's fill). */
+    @Test
+    void theIdentifiedViewFlagIsSavedAndReloadedAndOffForTheSeededDepartments() {
+        Department saved = departments.saveAndFlush(
+                new Department("identtest", "Identified fixture", Sensitivity.SENSITIVE, false, false, true));
+        entityManager.clear();
+
+        assertThat(departments.findById(saved.getId()).orElseThrow().isIdentifiedView())
+                .isTrue();
+        assertThat(departments
+                        .findByCode(SeededDepartments.HAEM_CHEM_CODE)
+                        .orElseThrow()
+                        .isIdentifiedView())
+                .isFalse();
+        assertThat(departments
+                        .findByCode(SeededDepartments.SEROLOGY_CODE)
+                        .orElseThrow()
+                        .isIdentifiedView())
+                .isFalse();
+        assertThat(departments
+                        .findByCode(SeededDepartments.MICRO_CODE)
+                        .orElseThrow()
+                        .isIdentifiedView())
+                .isFalse();
     }
 
     /** The positive control of the case above, in its own transaction: a sealed, restricted department is saved. */
