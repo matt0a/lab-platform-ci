@@ -1,5 +1,6 @@
 package gy.gov.moh.nphrl.labplatform.accessioning.internal;
 
+import gy.gov.moh.nphrl.labplatform.shared.PatientIdentifier;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -36,6 +37,7 @@ public class Patient {
     @UuidGenerator(style = UuidGenerator.Style.VERSION_7)
     private UUID id;
 
+    @PatientIdentifier
     @Column(name = "patient_code", nullable = false, updatable = false)
     private String patientCode;
 

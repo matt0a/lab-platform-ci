@@ -11,7 +11,7 @@ import org.junit.jupiter.api.Test;
 /**
  * {@link AuditedEvent} is exactly the bare type Amendment 27 (K3) defines for A27-U0: three methods, {@code actorId()}
  * abstract, {@code systemAllowed()} false and {@code source()} null by default. Its enforcement on events is stage 4's
- * ({@code AuditActorRuleTest}, M4.16a).
+ * ({@code AuditLog} and {@code AuditActorRuleTest}, M4.5).
  */
 class AuditedEventTest {
 

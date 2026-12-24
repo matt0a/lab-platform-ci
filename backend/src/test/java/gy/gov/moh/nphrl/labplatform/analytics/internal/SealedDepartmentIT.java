@@ -304,6 +304,93 @@ class SealedDepartmentIT extends MetricsApiSupport {
     }
 
     /**
+     * The read audit (stage 4, unit M4-C1b) against the sealed tier: the Director's and the Admin's by-id reads of the
+     * sealed department's sample and result answer 404 and write no read row ({@code SAMPLE_VIEWED},
+     * {@code RESULT_VIEWED}), and their lookup of its accession number writes only the lookup's refusal row, which
+     * names no record and no department. So nothing the audit log keeps for them names the sealed department, its
+     * records or the number. Positive control: its lab head's reads of the same ids write a {@code SAMPLE_VIEWED} and a
+     * {@code RESULT_VIEWED} row with the sealed department.
+     */
+    @Test
+    void outsidersReadingItsRecordsByIdLeaveNoAuditRowThatNamesThem() throws Exception {
+        UUID result = sealedResults.get(1);
+        UUID sample = jdbc.sql("SELECT sample_id FROM result WHERE id = :id")
+                .param("id", result)
+                .query(UUID.class)
+                .single();
+        String accession = jdbc.sql("SELECT accession_no FROM sample WHERE id = :id")
+                .param("id", sample)
+                .query(String.class)
+                .single();
+        for (String outsider : List.of(DIRECTOR, ADMIN)) {
+            long lookupsBefore = lookupRefusals(outsider);
+
+            assertThat(getAs(outsider, "/api/v1/samples/" + sample)
+                            .getResponse()
+                            .getStatus())
+                    .as("%s reads the sample by id", outsider)
+                    .isEqualTo(404);
+            assertThat(getAs(outsider, "/api/v1/results/" + result)
+                            .getResponse()
+                            .getStatus())
+                    .as("%s reads the result by id", outsider)
+                    .isEqualTo(404);
+            assertThat(lookup(outsider, accession).getResponse().getStatus())
+                    .as("%s looks the number up", outsider)
+                    .isEqualTo(404);
+
+            assertThat(jdbc.sql("""
+                            SELECT count(*) FROM audit_event
+                             WHERE actor_id = :actor
+                               AND (department_id = :sealed OR entity_id IN (:sample, :result)
+                                    OR strpos(diff::text, :accession) > 0)
+                            """)
+                            .param("actor", userId(outsider))
+                            .param("sealed", SEALED)
+                            .param("sample", sample)
+                            .param("result", result)
+                            .param("accession", accession)
+                            .query(Long.class)
+                            .single())
+                    .as("%s: no audit row names the sealed department, its records or the number", outsider)
+                    .isZero();
+            assertThat(lookupRefusals(outsider) - lookupsBefore)
+                    .as("%s: the lookup's one refusal row (no record, no department)", outsider)
+                    .isOne();
+        }
+
+        assertThat(getAs(sealedHead, "/api/v1/samples/" + sample).getResponse().getStatus())
+                .isEqualTo(200);
+        assertThat(getAs(sealedHead, "/api/v1/results/" + result).getResponse().getStatus())
+                .isEqualTo(200);
+        assertThat(jdbc.sql("""
+                        SELECT action || '|' || entity_id FROM audit_event
+                         WHERE actor_id = :actor AND department_id = :sealed AND entity_id IN (:sample, :result)
+                         ORDER BY action
+                        """)
+                        .param("actor", userId(sealedHead))
+                        .param("sealed", SEALED)
+                        .param("sample", sample)
+                        .param("result", result)
+                        .query(String.class)
+                        .list())
+                .as("positive control: its lab head's reads are recorded with the sealed department")
+                .containsExactly("RESULT_VIEWED|" + result, "SAMPLE_VIEWED|" + sample);
+    }
+
+    /**
+     * The caller's lookup refusals: {@code SAMPLE_LOOKED_UP} rows with no record, no department and
+     * {@code found: false}.
+     */
+    private long lookupRefusals(String username) {
+        return jdbc.sql("""
+                        SELECT count(*) FROM audit_event
+                         WHERE actor_id = :actor AND action = 'SAMPLE_LOOKED_UP' AND entity_id IS NULL
+                           AND department_id IS NULL AND diff = '{"found": false}'::jsonb
+                        """).param("actor", userId(username)).query(Long.class).single();
+    }
+
+    /**
      * A Director who may also write QC in Haem/Chem (Lab head there) passes the QC write's coarse gate, but his
      * all-departments grant gives nothing in the sealed department: adding a reading to its run answers the unknown
      * run's 404, the same body, and writes nothing.

@@ -187,6 +187,20 @@ describe('words for the table', () => {
     expect(auditSearchSchema.parse({ action: 'AUDIT_PURGED' }).action).toBe('AUDIT_PURGED')
   })
 
+  it('lists the four patient-level reads as action filters, in words (M4.5)', () => {
+    const reads = ['SAMPLE_VIEWED', 'SAMPLE_LOOKED_UP', 'RESULTS_LISTED', 'RESULT_VIEWED'] as const
+    expect(AUDIT_ACTIONS.slice(-5, -1)).toEqual(reads)
+    for (const action of reads) {
+      expect(auditSearchSchema.parse({ action }).action).toBe(action)
+    }
+    expect(reads.map(actionText)).toEqual([
+      'Sample viewed',
+      'Sample looked up',
+      'Results listed',
+      'Result viewed',
+    ])
+  })
+
   it('names the kinds of record, and an unknown one from its code', () => {
     expect(entityText('AUDIT_LOG')).toBe('Audit log')
     expect(entityText('QC_MEASUREMENT')).toBe('QC reading')

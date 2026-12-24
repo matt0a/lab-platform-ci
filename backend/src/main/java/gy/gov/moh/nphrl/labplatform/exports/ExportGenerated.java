@@ -1,5 +1,6 @@
 package gy.gov.moh.nphrl.labplatform.exports;
 
+import gy.gov.moh.nphrl.labplatform.shared.AuditedEvent;
 import gy.gov.moh.nphrl.labplatform.shared.EventCodes;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -40,7 +41,8 @@ public record ExportGenerated(
         UUID actorId,
         Instant occurredAt,
         boolean cultureExport,
-        String facilityCode) {
+        String facilityCode)
+        implements AuditedEvent {
 
     public ExportGenerated {
         Objects.requireNonNull(eventId, "eventId");

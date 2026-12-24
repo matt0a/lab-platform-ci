@@ -282,26 +282,35 @@ class SampleService {
      * nothing tells whether such a record exists (privacy review of unit M3-U2, P1: accession numbers run in
      * sequence per day). The {@code requireDepartment} behind the filter stays as a second line.
      *
-     * @throws ErrorResponseException 404 for an unknown number or a sample of a department where the caller may not
-     *     read results (the same fixed answer)
+     * <p><b>Every refusal is the same empty result</b> (register item 104, the merge of unit M4-C1b's read auditing
+     * with unit M3-U2): a malformed number (the request's own pattern refuses one first, so only a direct call sends
+     * one), an unknown number (one of an impossible date included), a sample of a department the caller cannot
+     * see and one of a department the caller sees but may not read results in. The controller then records one
+     * {@code found:false} row and answers {@link #sampleNotFound()} for all of them, without depending on what was
+     * thrown, so unknown and refused take the same audit path.
+     *
+     * <p><b>A limit, accepted:</b> the refused-but-existing path (a department the caller sees but may not read results
+     * in) costs one entity load more than the unknown path; no extra query. The answers are the same; the time to
+     * give them may differ by that load.
+     *
+     * @return the sample, or empty for every refusal
      */
     @Transactional(readOnly = true)
-    public SampleResponse findByAccessionNo(String accessionNo) {
+    public Optional<SampleResponse> lookupByAccessionNo(String accessionNo) {
         AccessContext access = AccessContextHolder.require();
         if (!AccessionNumbers.isWellFormed(accessionNo)) {
-            throw sampleNotFound();
+            return Optional.empty();
         }
-        Sample sample = samples.findByAccessionNo(accessionNo)
+        return samples.findByAccessionNo(accessionNo)
                 .filter(found -> access.hasPermission(found.getDepartmentId(), Permission.RESULT_READ))
-                .orElseThrow(SampleService::sampleNotFound);
-        return readable(sample, access);
+                .map(found -> readable(found, access));
     }
 
     /**
      * The sample with this internal id (the {@code resource} of a completed sample operation, S1.13b), if the caller
      * may read results in its department.
      *
-     * <p>The same rule as {@link #findByAccessionNo}: found only where the caller may read results.
+     * <p>The same rule as {@link #lookupByAccessionNo}: found only where the caller may read results.
      *
      * @throws ErrorResponseException 404 for an unknown or malformed id or a sample of a department where the caller
      *     may not read results (the same fixed answer)
@@ -398,8 +407,11 @@ class SampleService {
         }
     }
 
-    /** The fixed 404 (its {@code instance} is the application's path-free one). */
-    private static ErrorResponseException sampleNotFound() {
+    /**
+     * The fixed 404 (its {@code instance} is the application's path-free one); also the lookup's answer to every
+     * refusal ({@code SampleController.lookupSample}).
+     */
+    static ErrorResponseException sampleNotFound() {
         return Problems.notFound(SAMPLE_NOT_FOUND);
     }
 

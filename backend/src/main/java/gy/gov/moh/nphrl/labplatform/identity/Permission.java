@@ -17,7 +17,8 @@ import java.util.Set;
  *
  * <table>
  *   <caption>Plan §2.4, with main-application plan M3.4 (migration
- *       add_permissions_and_roles_for_identity_stage): the roles as seeded</caption>
+ *       add_permissions_and_roles_for_identity_stage) and stage 5, S5.3 and S5.3a (migrations
+ *       create_import_batch_and_row and grant_import_to_senior_scientist): the roles as seeded</caption>
  *   <tr><th>Permission</th><th>Admin</th><th>Director</th><th>Lab head</th><th>Senior scientist</th>
  *       <th>Data entry</th><th>Viewer</th></tr>
  *   <tr><td>SAMPLE_REGISTER</td><td></td><td></td><td>yes</td><td>yes</td><td>yes</td><td></td></tr>
@@ -37,6 +38,8 @@ import java.util.Set;
  *   <tr><td>USER_ADMIN</td><td>yes</td><td></td><td></td><td></td><td></td><td></td></tr>
  *   <tr><td>IDENTIFIED_VIEW</td><td></td><td></td><td>yes (off)</td><td>yes (off)</td><td>yes (off)</td><td></td></tr>
  *   <tr><td>IDENTITY_STORE_READ</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+ *   <tr><td>IMPORT_LOAD</td><td></td><td></td><td>yes</td><td>yes</td><td>yes</td><td></td></tr>
+ *   <tr><td>IMPORT_ACCEPT</td><td></td><td></td><td>yes</td><td>yes</td><td></td><td></td></tr>
  * </table>
  *
  * <p>Admin and Director are all-departments roles; the others are granted per department.
@@ -91,7 +94,21 @@ public enum Permission {
      * Read the separate patient identity store (D40; M3.4). No role holds it yet; whoever holds it may not also
      * hold {@link #RESULT_READ} through an all-departments grant (M3.5).
      */
-    IDENTITY_STORE_READ;
+    IDENTITY_STORE_READ,
+    /**
+     * Load results from a file in a department: upload, read the preview, discard one's own load (main-application
+     * plan stage 5, S5.3, migration {@code create_import_batch_and_row}). Data entry, Lab head and (S5.3a, migration
+     * {@code grant_import_to_senior_scientist}) Senior scientist; never the Admin, the Director or the Viewer (D36). A
+     * laboratory-data write ({@link SeparationOfDuties#LAB_DATA_WRITES}) and department-only
+     * ({@link #DEPARTMENT_ONLY}): plan section 5c (i), errata E50 and E51.
+     */
+    IMPORT_LOAD,
+    /**
+     * Accept or reverse a load of results in a department, and discard any load there (stage 5, S5.3). Lab head and
+     * (S5.3a) Senior scientist; never Data entry, the Admin, the Director or the Viewer (D36). A laboratory-data write
+     * and department-only, as {@link #IMPORT_LOAD}.
+     */
+    IMPORT_ACCEPT;
 
     /**
      * Permissions that make sense inside one department and that a department task scope may hold: everything except
@@ -119,10 +136,14 @@ public enum Permission {
             Collections.unmodifiableSet(EnumSet.of(AUDIT_READ, RESTRICTED_DEPARTMENT_ACCESS, USER_ADMIN));
 
     /**
-     * Permissions only a department grant gives (M3.4): {@link #IDENTIFIED_VIEW}. An all-departments grant whose role
-     * holds one of them does not give it ({@link AccessContext#forUser}).
+     * Permissions only a department grant gives (M3.4): {@link #IDENTIFIED_VIEW}, and (stage 5, plan section 5c (i),
+     * errata E50 and E51) {@link #IMPORT_LOAD} and {@link #IMPORT_ACCEPT}, so neither can be held through a
+     * laboratory-wide grant. An all-departments grant whose role holds one of them does not give it
+     * ({@link AccessContext#forUser}). The two import permissions stay in {@link #DEPARTMENT_LEVEL}: a department task
+     * scope may hold them.
      */
-    public static final Set<Permission> DEPARTMENT_ONLY = Collections.unmodifiableSet(EnumSet.of(IDENTIFIED_VIEW));
+    public static final Set<Permission> DEPARTMENT_ONLY =
+            Collections.unmodifiableSet(EnumSet.of(IDENTIFIED_VIEW, IMPORT_LOAD, IMPORT_ACCEPT));
 
     /** The Spring Security authority for this permission: its plain name, e.g. {@code RESULT_READ}. */
     public String authority() {

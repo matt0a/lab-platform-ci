@@ -243,6 +243,25 @@ class ConfigEndpointsIsolationIT extends DepartmentIsolationIT {
 
     // ---- GET /api/v1/departments/{code}/form-schema?test= ----
 
+    /**
+     * Main-application plan M4.5b, rule 5: {@code DepartmentConfigService}'s one problem property, the test-missing
+     * {@code errors}, had no test. A missing or empty test code answers 400 with exactly one field error.
+     */
+    @Test
+    void aFormReadWithoutATestCodeAnswers400WithExactlyOneFieldError() throws Exception {
+        for (String path :
+                List.of("/api/v1/departments/serology/form-schema?test=", "/api/v1/departments/serology/form-schema")) {
+            MvcResult result = getAs(SEROLOGY_ENTRY, path);
+
+            assertThat(result.getResponse().getStatus()).as(path).isEqualTo(400);
+            JsonNode problem = json(result);
+            assertThat(problem.get("errors"))
+                    .as(path)
+                    .isEqualTo(parse("[{\"field\":\"test\",\"message\":\"Choose a test.\"}]"));
+            assertThat(problem.get("status").asInt()).as(path).isEqualTo(400);
+        }
+    }
+
     @Test
     void serologyEntryGets404ForAHaemChemFormSchemaLikeAnUnknownDepartment() throws Exception {
         MvcResult foreign = getAs(SEROLOGY_ENTRY, "/api/v1/departments/haem-chem/form-schema?test=glucose");

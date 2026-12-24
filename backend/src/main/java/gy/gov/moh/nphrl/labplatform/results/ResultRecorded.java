@@ -1,5 +1,6 @@
 package gy.gov.moh.nphrl.labplatform.results;
 
+import gy.gov.moh.nphrl.labplatform.shared.AuditedEvent;
 import gy.gov.moh.nphrl.labplatform.shared.EventCodes;
 import java.time.Instant;
 import java.util.List;
@@ -28,7 +29,8 @@ public record ResultRecorded(
         List<String> flags,
         Instant receivedAt,
         UUID actorId,
-        Instant occurredAt) {
+        Instant occurredAt)
+        implements AuditedEvent {
 
     public ResultRecorded {
         Objects.requireNonNull(eventId, "eventId");

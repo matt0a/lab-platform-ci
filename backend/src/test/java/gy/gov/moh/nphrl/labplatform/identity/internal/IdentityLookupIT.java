@@ -80,6 +80,9 @@ class IdentityLookupIT {
                         "DASHBOARD_READ",
                         "EXPORT",
                         "IDENTIFIED_VIEW",
+                        // S5.3 (create_import_batch_and_row) grants the Lab head both import permissions (E58).
+                        "IMPORT_ACCEPT",
+                        "IMPORT_LOAD",
                         "QC_CORRECTIVE_ACTION",
                         "QC_ENTER",
                         "QC_READ",

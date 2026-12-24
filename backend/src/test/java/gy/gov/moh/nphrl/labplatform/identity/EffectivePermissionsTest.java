@@ -5,6 +5,8 @@ import static gy.gov.moh.nphrl.labplatform.identity.Permission.EXPORT;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.HUB_READ;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.IDENTIFIED_VIEW;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.IDENTITY_STORE_READ;
+import static gy.gov.moh.nphrl.labplatform.identity.Permission.IMPORT_ACCEPT;
+import static gy.gov.moh.nphrl.labplatform.identity.Permission.IMPORT_LOAD;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.QC_READ;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.RESTRICTED_DEPARTMENT_ACCESS;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.RESULT_ENTER;
@@ -595,6 +597,32 @@ class EffectivePermissionsTest {
     }
 
     /**
+     * Stage 5 (plan section 5c (i), errata E50 and E51): the two import permissions are department-only, so one
+     * all-departments grant holding them and RESULT_READ gives RESULT_READ in an unrestricted department and neither
+     * import permission in any department, nor as an authority. Positive control: a department grant gives both there.
+     */
+    @Test
+    void anAllDepartmentsGrantNeverGivesTheImportPermissions() {
+        AccessContext wide =
+                user(AccessContext.Grant.allDepartments(EnumSet.of(IMPORT_LOAD, IMPORT_ACCEPT, RESULT_READ)));
+
+        assertThat(wide.hasPermission(SEROLOGY, RESULT_READ)).isTrue();
+        for (UUID department : List.of(HAEM_CHEM, SEROLOGY, RESTRICTED)) {
+            assertThat(wide.permissionsIn(department))
+                    .as("no import permission in %s", department)
+                    .doesNotContain(IMPORT_LOAD, IMPORT_ACCEPT);
+        }
+        assertThat(wide.hasPermission(IMPORT_LOAD)).isFalse();
+        assertThat(wide.hasPermission(IMPORT_ACCEPT)).isFalse();
+
+        AccessContext department =
+                user(AccessContext.Grant.inDepartment(SEROLOGY, EnumSet.of(IMPORT_LOAD, IMPORT_ACCEPT, RESULT_READ)));
+        assertThat(department.permissionsIn(SEROLOGY))
+                .as("positive control")
+                .containsExactlyInAnyOrder(IMPORT_LOAD, IMPORT_ACCEPT, RESULT_READ);
+    }
+
+    /**
      * USER_ADMIN from a department grant is dropped (GLOBAL_ONLY): no global permission, no authority, nothing in the
      * department, and a grant holding only it sees nothing. Positive control: the Admin's all-departments grant gives
      * it, globally and as an authority, and still in no department's set.
@@ -768,6 +796,34 @@ class EffectivePermissionsTest {
                 .containsExactly(SEROLOGY);
         assertThatThrownBy(() -> new DepartmentCatalog(Set.of(HAEM_CHEM), Set.of(), Set.of(), Set.of(SEROLOGY)))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /**
+     * The identified-view flag touches IDENTIFIED_VIEW alone (Errata 2 to section 5a, H5 Old (2); stage 5's import
+     * permissions share DEPARTMENT_ONLY with it): a Senior scientist holds both import permissions in a department with
+     * the view off (Haem/Chem in this catalog) exactly as in one with it on (Serology), and Data entry its IMPORT_LOAD;
+     * only IDENTIFIED_VIEW differs between the two departments.
+     */
+    @Test
+    void theIdentifiedViewFlagLeavesTheImportPermissionsAlone() {
+        AccessContext seniorOff = identifiedUser(AccessContext.Grant.inDepartment(HAEM_CHEM, SENIOR_SCIENTIST_ROLE));
+        AccessContext seniorOn = identifiedUser(AccessContext.Grant.inDepartment(SEROLOGY, SENIOR_SCIENTIST_ROLE));
+
+        assertThat(seniorOff.permissionsIn(HAEM_CHEM))
+                .as("the view off: the Senior scientist's set, both import permissions included")
+                .isEqualTo(PermissionMatrixTest.SENIOR_SCIENTIST)
+                .contains(IMPORT_LOAD, IMPORT_ACCEPT)
+                .doesNotContain(IDENTIFIED_VIEW);
+        Set<Permission> withTheView = EnumSet.copyOf(PermissionMatrixTest.SENIOR_SCIENTIST);
+        withTheView.add(IDENTIFIED_VIEW);
+        assertThat(seniorOn.permissionsIn(SEROLOGY))
+                .as("the view on: the same set and the view")
+                .isEqualTo(withTheView);
+        assertThat(identifiedUser(AccessContext.Grant.inDepartment(HAEM_CHEM, DATA_ENTRY_ROLE))
+                        .permissionsIn(HAEM_CHEM))
+                .as("Data entry, the view off")
+                .isEqualTo(DATA_ENTRY)
+                .contains(IMPORT_LOAD);
     }
 
     private static AccessContext user(AccessContext.Grant... grants) {

@@ -113,8 +113,10 @@ public final class AccessContext {
      * @param grants one entry per role grant; no grants means no permissions and no department. A grant without any
      *     permission covers nothing; a department grant never gives a {@link Permission#GLOBAL_ONLY} permission
      *     ({@code AUDIT_READ}, {@code RESTRICTED_DEPARTMENT_ACCESS}, {@code USER_ADMIN}), an all-departments grant
-     *     never gives a {@link Permission#DEPARTMENT_ONLY} one, and a department grant gives {@code IDENTIFIED_VIEW}
-     *     only in a department of {@code catalog} with the identified view switched on (M3.8), whatever its role holds
+     *     never gives a {@link Permission#DEPARTMENT_ONLY} one ({@code IDENTIFIED_VIEW}, {@code IMPORT_LOAD},
+     *     {@code IMPORT_ACCEPT}), and a department grant gives {@code IDENTIFIED_VIEW} only in a department of
+     *     {@code catalog} with the identified view switched on (M3.8), whatever its role holds; the flag touches no
+     *     other permission (the import permissions are given wherever a department grant holds them)
      * @param catalog the departments that exist, which are restricted or sealed and which have the identified view,
      *     read when the context is built
      */
@@ -403,8 +405,9 @@ public final class AccessContext {
      * What one grant gives in a department <em>without</em> the identified view (main-application plan M3.4): a
      * department grant never gives a {@link Permission#GLOBAL_ONLY} permission (D55, S3b.1; {@code USER_ADMIN}
      * included), an all-departments grant never gives a {@link Permission#DEPARTMENT_ONLY} one
-     * ({@code IDENTIFIED_VIEW}), and {@link Permission#IDENTIFIED_VIEW} is left out. Every shipped department is such a
-     * department; {@link #forUser} decides per grant with {@link #usable(Grant, boolean)} (M3.8).
+     * ({@code IDENTIFIED_VIEW}, and from stage 5 {@code IMPORT_LOAD} and {@code IMPORT_ACCEPT}), and
+     * {@link Permission#IDENTIFIED_VIEW} alone is left out (the import permissions stay). Every shipped department is
+     * such a department; {@link #forUser} decides per grant with {@link #usable(Grant, boolean)} (M3.8).
      */
     static EnumSet<Permission> usable(Grant grant) {
         return usable(grant, false);

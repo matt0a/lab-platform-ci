@@ -322,4 +322,31 @@ public final class ArchitectureViolationFixtures {
             return String.valueOf(logins);
         }
     }
+
+    /** Wrong (plan 5c (l), K5): a class outside the imports module that names a load's table in SQL. Never called. */
+    public static class ImportBatchReader {
+        Object run(JdbcClient jdbc) {
+            return jdbc.sql("SELECT count(*) FROM import_batch")
+                    .query(Long.class)
+                    .single();
+        }
+    }
+
+    /** Wrong too: naming the staged rows' table. Never called. */
+    public static class ImportRowReader {
+        Object run(JdbcClient jdbc) {
+            return jdbc.sql("SELECT row_no FROM import_row")
+                    .query(Integer.class)
+                    .list();
+        }
+    }
+
+    /** Right for the table-access rule: {@code import_row_archive} is another table, not {@code import_row}. */
+    public static class ImportRowArchiveReader {
+        Object run(JdbcClient jdbc) {
+            return jdbc.sql("SELECT row_no FROM import_row_archive")
+                    .query(Integer.class)
+                    .list();
+        }
+    }
 }

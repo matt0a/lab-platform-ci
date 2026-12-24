@@ -989,7 +989,7 @@ describe('/admin/audit audit log', () => {
   })
 
   describe('filters', () => {
-    it('lists every action in words, the purge of old records last (M4.2)', async () => {
+    it('lists every action in words, the reads before the purge of old records (M4.2, M4.5)', async () => {
       asUser('admin')
       await openAudit()
       await table()
@@ -1005,6 +1005,10 @@ describe('/admin/audit audit log', () => {
         'Corrective action recorded',
         'Alert acknowledged',
         'Export created',
+        'Sample viewed',
+        'Sample looked up',
+        'Results listed',
+        'Result viewed',
         'Old audit records removed',
       ])
     })

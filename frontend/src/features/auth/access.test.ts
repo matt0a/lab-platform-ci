@@ -434,6 +434,27 @@ describe('entry links by department permission (S1.13b)', () => {
     expect(canInDepartment(ME_FIXTURES['serology.entry'], 'serology', 'RESULT_ENTER')).toBe(true)
     expect(canInDepartment(ME_FIXTURES.director, 'serology', 'SAMPLE_REGISTER')).toBe(false)
   })
+
+  it('reads the import permissions per department, and they add no link yet (S5.3)', () => {
+    // Lab heads load and accept, data entry only loads, the Admin and the Director neither (D36).
+    expect(canInDepartment(ME_FIXTURES['haemchem.head'], 'haem-chem', 'IMPORT_LOAD')).toBe(true)
+    expect(canInDepartment(ME_FIXTURES['haemchem.head'], 'haem-chem', 'IMPORT_ACCEPT')).toBe(true)
+    expect(canInDepartment(ME_FIXTURES['serology.entry'], 'serology', 'IMPORT_LOAD')).toBe(true)
+    expect(canInDepartment(ME_FIXTURES['serology.entry'], 'serology', 'IMPORT_ACCEPT')).toBe(false)
+    expect(canInDepartment(ME_FIXTURES['serology.entry'], 'haem-chem', 'IMPORT_LOAD')).toBe(false)
+    for (const login of ['admin', 'director'] as const) {
+      expect(canInDepartment(ME_FIXTURES[login], 'serology', 'IMPORT_LOAD')).toBe(false)
+      expect(canInDepartment(ME_FIXTURES[login], 'serology', 'IMPORT_ACCEPT')).toBe(false)
+    }
+    // The Imports area is built in S5.18: until then the permissions change no navigation.
+    const withPermissions = (permissions: string[]) => ({
+      ...ME_FIXTURES['serology.entry'],
+      departments: [{ code: 'serology', name: 'Serology', permissions }],
+    })
+    const labels = (permissions: string[]) =>
+      navigationFor(withPermissions(permissions), '/')[0]!.items.map((item) => item.label)
+    expect(labels(['RESULT_READ', 'IMPORT_LOAD', 'IMPORT_ACCEPT'])).toEqual(labels(['RESULT_READ']))
+  })
 })
 
 describe('shellUserFor and roleName', () => {

@@ -35,6 +35,12 @@ public interface ResultForms {
     List<AttributeError> validate(ResultForm form, JsonNode attributes);
 
     /**
+     * The importable projection of {@code form}'s version (main-application plan 5c (b), S5.4): the properties a row of a
+     * file may carry, and whether the form is importable at all. Same calling rules as {@link #validate}.
+     */
+    ImportProjection importProjection(ResultForm form);
+
+    /**
      * Code, name and unit of every test of the department (configured or not, retired or not: stored results keep their
      * labels), and each form schema's version.
      */

@@ -56,7 +56,11 @@ const LAB_HEAD = [
   // Main-application plan M3.4: the lab head verifies results. Its
   // IDENTIFIED_VIEW is never effective until M3.8, so `/me` does not list it.
   'RESULT_VERIFY',
+  // Stage 5, S5.3: a lab head loads files and accepts or reverses loads.
+  'IMPORT_LOAD',
+  'IMPORT_ACCEPT',
 ]
+// Stage 5, S5.3: data entry loads files but does not accept them.
 const DATA_ENTRY = [
   'SAMPLE_REGISTER',
   'RESULT_ENTER',
@@ -64,6 +68,7 @@ const DATA_ENTRY = [
   'DASHBOARD_READ',
   'QC_ENTER',
   'QC_READ',
+  'IMPORT_LOAD',
 ]
 
 export const ME_FIXTURES = {

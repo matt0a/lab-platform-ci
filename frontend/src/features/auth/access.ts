@@ -125,6 +125,10 @@ export type DepartmentPermission =
   | 'QC_ENTER'
   | 'QC_CORRECTIVE_ACTION'
   | 'EXPORT'
+  /** Stage 5 (S5.3): load results from a file; Data entry and Lab head. No page checks it yet (S5.18). */
+  | 'IMPORT_LOAD'
+  /** Stage 5 (S5.3): accept or reverse a load; Lab head only. No page checks it yet (S5.18). */
+  | 'IMPORT_ACCEPT'
 
 /**
  * Whether the user may do `permission` in department `code`, from the

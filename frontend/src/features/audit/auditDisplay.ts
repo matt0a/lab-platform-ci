@@ -21,6 +21,10 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   QC_CORRECTIVE_ACTION_RECORDED: 'Corrective action recorded',
   NOTIFICATION_ACKNOWLEDGED: 'Alert acknowledged',
   EXPORT_CREATED: 'Export created',
+  SAMPLE_VIEWED: 'Sample viewed',
+  SAMPLE_LOOKED_UP: 'Sample looked up',
+  RESULTS_LISTED: 'Results listed',
+  RESULT_VIEWED: 'Result viewed',
   AUDIT_PURGED: 'Old audit records removed',
 }
 

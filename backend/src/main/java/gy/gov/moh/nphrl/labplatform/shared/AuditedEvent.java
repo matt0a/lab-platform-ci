@@ -3,9 +3,20 @@ package gy.gov.moh.nphrl.labplatform.shared;
 import java.util.UUID;
 
 /**
- * A published event that the audit log records with its actor (plan Amendment 27 (c) and K3; A27-U0). This is the bare
- * type only, so that tracks 2 and 3 can compile their events before stage 4's unit M4-C1b, which holds its
- * enforcement ({@code AuditActorRuleTest}, M4.16a). No event implements it yet.
+ * A published event that the audit log records with its actor (plan Amendment 27 (c) and K3; A27-U0; the actor rule of
+ * the main-application plan, section 5d, part (a)). Created bare in A27-U0 so that tracks 2 and 3 could compile their
+ * events first; from step M4.5 (unit M4-C1b) the audit log applies the rule to every implementing event, and
+ * {@code AuditActorRuleTest} checks every implementing record. Implemented today by {@code SampleRegistered},
+ * {@code ResultRecorded}, {@code NotificationAcknowledged}, {@code ExportGenerated} and {@code ReadAudited}.
+ *
+ * <p><b>The actor rule.</b> An event that records a person's act carries that person as its actor, set by the producer
+ * from the user who asked for the act (for work a request hands to a job: the user id the request put in the job's
+ * payload or wrote on its own row). The audit log uses the event's actor and never the scope of the thread it runs on.
+ * A null actor means "by the system" and is allowed only for an event type whose {@link #systemAllowed()} is true; such
+ * a type is on {@code AuditActorRuleTest}'s reviewed list {@code SYSTEM_EVENT_TYPES} with its reason. The audit log
+ * refuses (rolls the publishing transaction back) a null actor from any other type, an actor on a system event, and a
+ * system event whose {@link #source()} is not a code ({@code EventCodes}); it writes a system event's source into the
+ * row's {@code diff} under the key {@code "source"}.
  *
  * <ul>
  *   <li>{@link #actorId()}: the user who caused the event; an event of the system (a retention purge, a job) has none
@@ -26,8 +37,8 @@ import java.util.UUID;
  *   <li>a component of the same type ({@code String source}, {@code boolean systemAllowed}) compiles and silently
  *       replaces the interface's default by a per-instance value.
  * </ul>
- * Nothing enforces this rule until stage 4's unit M4-C1b ({@code AuditActorRuleTest}, M4.16a, which checks every record
- * of the main output that implements this interface by reflection). Until then a reviewer checks it.
+ * {@code AuditActorRuleTest} (M4.5) checks this rule on every record of the main output that implements this interface,
+ * by reflection, and requires a fixture for each in {@code PublishedEventsArchitectureTest.fixtures()}.
  */
 public interface AuditedEvent {
 

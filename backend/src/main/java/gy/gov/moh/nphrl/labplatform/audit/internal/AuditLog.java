@@ -6,17 +6,21 @@ import gy.gov.moh.nphrl.labplatform.exports.ExportGenerated;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContext;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
 import gy.gov.moh.nphrl.labplatform.identity.ExecutionScope;
+import gy.gov.moh.nphrl.labplatform.identity.ReadAudited;
 import gy.gov.moh.nphrl.labplatform.qc.QcCorrectiveActionRecorded;
 import gy.gov.moh.nphrl.labplatform.qc.QcMeasurementRecorded;
 import gy.gov.moh.nphrl.labplatform.qc.QcRunRejectRulesAdded;
 import gy.gov.moh.nphrl.labplatform.qc.QcRunRejectionCleared;
 import gy.gov.moh.nphrl.labplatform.qc.QcRunReopened;
 import gy.gov.moh.nphrl.labplatform.results.ResultRecorded;
+import gy.gov.moh.nphrl.labplatform.shared.AuditedEvent;
+import gy.gov.moh.nphrl.labplatform.shared.EventCodes;
 import gy.gov.moh.nphrl.labplatform.shared.UuidV7;
 import java.sql.Types;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.Locale;
 import java.util.UUID;
 import org.springframework.context.event.EventListener;
 import org.springframework.core.annotation.Order;
@@ -36,9 +40,15 @@ import tools.jackson.databind.node.ObjectNode;
  * NOTHING}, so a redelivered event adds no second row. It never reads the log. The {@code diff} holds ids, codes
  * and times only: never a patient code, an accession number or a result value.
  *
+ * <p>Every event that implements {@link AuditedEvent} (today {@code SampleRegistered}, {@code ResultRecorded},
+ * {@code NotificationAcknowledged}, {@code ExportGenerated} and {@code ReadAudited}) is written through
+ * {@link #insertAudited}, which applies the actor rule of the main-application plan (section 5d, part (a); M4.5): the
+ * event's own actor, or for a system event none and its {@code source()} in the {@code diff}.
+ *
  * <p>QC events (plan S2.3b) carry ids, rule codes and their origin only, so the actor and time come from the publishing
  * thread, which must have an access scope (fail closed): the signed-in user, or for a system or department task (the
- * backfill) no actor and the scope's reason as {@code source}.
+ * backfill) no actor and the scope's reason as {@code source}. They do not implement {@link AuditedEvent}; their scope
+ * rule is unchanged.
  */
 @Component
 class AuditLog {
@@ -64,10 +74,10 @@ class AuditLog {
         diff.put("patientCreated", event.patientCreated());
         diff.put("priority", event.priority());
         diff.put("receivedAt", event.receivedAt().toString());
-        insert(
+        insertAudited(
+                event,
                 event.eventId(),
                 event.occurredAt(),
-                event.actorId(),
                 AuditAction.SAMPLE_REGISTERED,
                 "SAMPLE",
                 event.sampleId(),
@@ -87,10 +97,10 @@ class AuditLog {
         diff.put("released", true);
         ArrayNode flags = diff.putArray("flags");
         event.flags().forEach(flags::add);
-        insert(
+        insertAudited(
+                event,
                 event.eventId(),
                 event.occurredAt(),
-                event.actorId(),
                 AuditAction.RESULT_RECORDED,
                 "RESULT",
                 event.resultId(),
@@ -184,10 +194,10 @@ class AuditLog {
     @Order(ORDER)
     @Transactional(propagation = Propagation.MANDATORY)
     public void on(NotificationAcknowledged event) {
-        insert(
+        insertAudited(
+                event,
                 event.eventId(),
                 event.occurredAt(),
-                event.actorId(),
                 AuditAction.NOTIFICATION_ACKNOWLEDGED,
                 "NOTIFICATION",
                 event.notificationId(),
@@ -215,15 +225,145 @@ class AuditLog {
         if (event.cultureExport()) {
             diff.put("facility", event.facilityCode());
         }
-        insert(
+        insertAudited(
+                event,
                 event.eventId(),
                 event.occurredAt().truncatedTo(ChronoUnit.MICROS),
-                event.actorId(),
                 AuditAction.EXPORT_CREATED,
                 "EXPORT",
                 null,
                 event.departmentId(),
                 diff);
+    }
+
+    /**
+     * Main-application plan M4.5, part (a): one row per patient-level read, written in {@code ReadAudit}'s own
+     * transaction. Entity and {@code diff} by kind; never an identifier, a value or the ids of a list's rows.
+     *
+     * <ul>
+     *   <li>{@code SAMPLE_VIEWED}, {@code RESULT_VIEWED}: the record read; {@code {"count": 1}}.
+     *   <li>{@code SAMPLE_LOOKED_UP}: entity type {@code SAMPLE}, the sample and its department if found and answered,
+     *       else neither; {@code {"found": true|false}}.
+     *   <li>{@code RESULTS_LISTED}: entity type {@code RESULT}, no entity, the requested department; {@code {"count",
+     *       "test", "status", "firstDay", "lastDay", "page"}}, each filter null when absent, the page in lower case.
+     * </ul>
+     */
+    @EventListener
+    @Order(ORDER)
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void on(ReadAudited event) {
+        ObjectNode diff = json.createObjectNode();
+        // Exhaustive switches without a default: a new ReadKind does not compile until its row is defined here.
+        AuditAction action = switch (event.kind()) {
+            case SAMPLE_VIEWED -> {
+                diff.put("count", event.count().intValue());
+                yield AuditAction.SAMPLE_VIEWED;
+            }
+            case SAMPLE_LOOKED_UP -> {
+                diff.put("found", event.found().booleanValue());
+                yield AuditAction.SAMPLE_LOOKED_UP;
+            }
+            case RESULTS_LISTED -> {
+                diff.put("count", event.count().intValue());
+                putTextOrNull(diff, "test", event.testCode());
+                putTextOrNull(diff, "status", event.resultStatus());
+                putTextOrNull(
+                        diff,
+                        "firstDay",
+                        event.firstDay() == null ? null : event.firstDay().toString());
+                putTextOrNull(
+                        diff,
+                        "lastDay",
+                        event.lastDay() == null ? null : event.lastDay().toString());
+                diff.put("page", event.page().name().toLowerCase(Locale.ROOT));
+                yield AuditAction.RESULTS_LISTED;
+            }
+            case RESULT_VIEWED -> {
+                diff.put("count", event.count().intValue());
+                yield AuditAction.RESULT_VIEWED;
+            }
+        };
+        String entityType = switch (event.kind()) {
+            case SAMPLE_VIEWED, SAMPLE_LOOKED_UP -> "SAMPLE";
+            case RESULTS_LISTED, RESULT_VIEWED -> "RESULT";
+        };
+        insertAudited(
+                event,
+                event.eventId(),
+                event.occurredAt(),
+                action,
+                entityType,
+                event.entityId(),
+                event.departmentId(),
+                diff);
+    }
+
+    private static void putTextOrNull(ObjectNode diff, String key, String value) {
+        if (value == null) {
+            diff.putNull(key);
+        } else {
+            diff.put(key, value);
+        }
+    }
+
+    /**
+     * <b>The actor rule</b> (main-application plan, section 5d, part (a); step M4.5), applied to every event that
+     * implements {@link AuditedEvent}, and the one place where a system event's {@link AuditedEvent#source()} reaches
+     * the row. The event's own actor is used; the scope of the thread this runs on is never read, so a person's act
+     * finished by a job still names the person.
+     *
+     * <ul>
+     *   <li>An actor: the event must not be a system event ({@code systemAllowed()} false); the row carries the actor.
+     *   <li>No actor: only a system event may have none; its {@code source()} must be a code ({@code EventCodes}), and
+     *       is written into the {@code diff} under {@code "source"}, beside the row's own keys. The row has no actor.
+     * </ul>
+     *
+     * Any other event is refused with an {@link IllegalStateException} before anything is written, which rolls the
+     * publishing transaction back (this runs inside it, {@code Propagation.MANDATORY}). The texts name the event's type,
+     * never a value.
+     */
+    void insertAudited(
+            AuditedEvent event,
+            UUID eventId,
+            Instant occurredAt,
+            AuditAction action,
+            String entityType,
+            UUID entityId,
+            UUID departmentId,
+            ObjectNode diff) {
+        UUID actor = actorOf(event, diff);
+        insert(eventId, occurredAt, actor, action, entityType, entityId, departmentId, diff);
+    }
+
+    /** The row's actor under the actor rule; for a system event, its source put into {@code diff}. */
+    private static UUID actorOf(AuditedEvent event, ObjectNode diff) {
+        String type = event.getClass().getSimpleName();
+        UUID actor = event.actorId();
+        boolean system = event.systemAllowed();
+        if (actor != null) {
+            if (system) {
+                throw new IllegalStateException(type + " is a system event and must not carry an actor");
+            }
+            return actor;
+        }
+        if (!system) {
+            throw new IllegalStateException(type + " records a person's act and has no actor (fail closed)");
+        }
+        String source = event.source();
+        if (source == null || !isCode(source)) {
+            throw new IllegalStateException(type + " is a system event whose source is not a code");
+        }
+        diff.put("source", source);
+        return null;
+    }
+
+    private static boolean isCode(String value) {
+        try {
+            EventCodes.requireCode(value, "source");
+            return true;
+        } catch (IllegalArgumentException notACode) {
+            return false;
+        }
     }
 
     /**

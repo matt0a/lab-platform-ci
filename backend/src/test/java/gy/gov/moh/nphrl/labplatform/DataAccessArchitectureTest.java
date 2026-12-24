@@ -22,8 +22,11 @@ import gy.gov.moh.nphrl.labplatform.jobs.JobOutcome;
 import gy.gov.moh.nphrl.labplatform.results.ArchitectureViolationFixtures;
 import jakarta.persistence.NamedNativeQueries;
 import jakarta.persistence.NamedNativeQuery;
+import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.RecordComponent;
 import java.math.BigDecimal;
+import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -34,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.ResolvableType;
 import org.springframework.data.jpa.repository.Modifying;
@@ -305,6 +309,26 @@ class DataAccessArchitectureTest {
     private static final String JOB_MAINTENANCE = "gy.gov.moh.nphrl.labplatform.jobs.internal.JobMaintenance";
 
     /**
+     * A load's row (main-application plan 5c (d), S5.3): inserts a load, reads it, and moves its status by the one
+     * compare-and-set {@code UPDATE}. Every statement carries {@code department_id = :department AND department_id =
+     * ANY(:allowed)} after {@code ImportScope.requireDepartment} (a transaction; a user scope that sees the department,
+     * or a task scope of exactly it; a system scope refused). Proven by {@code ImportBatchJdbcIT}.
+     */
+    private static final String IMPORT_BATCH_JDBC = "gy.gov.moh.nphrl.labplatform.imports.internal.ImportBatchJdbc";
+
+    /** A load's staged rows (S5.3): scoped exactly as {@link #IMPORT_BATCH_JDBC}. Proven by {@code ImportBatchJdbcIT}. */
+    private static final String IMPORT_ROW_JDBC = "gy.gov.moh.nphrl.labplatform.imports.internal.ImportRowJdbc";
+
+    /**
+     * The seed's deletes of synthetic loads (plan 5c (l), S5.3; {@code imports.SyntheticLoads}): database-wide like the
+     * seed's own reset, and only in the seed's system scope, a transaction and the seed's reset profiles, else refused
+     * before any statement. Touches only {@code is_synthetic} loads and their rows. Proven by
+     * {@code SyntheticLoadsJdbcTest} (the refusals) and {@code ImportBatchJdbcIT} (the deletes).
+     */
+    private static final String SYNTHETIC_LOADS_JDBC =
+            "gy.gov.moh.nphrl.labplatform.imports.internal.SyntheticLoadsJdbc";
+
+    /**
      * Classes allowed to run native SQL. Additions (analytics metrics, exports) must filter by
      * {@code department_id = ANY(:allowed)} and be proven against mixed-department fixtures, or (like the S1.8
      * entries above) read no department data at all, with the reason written next to the entry. The one other
@@ -336,7 +360,10 @@ class DataAccessArchitectureTest {
             ALERT_JDBC,
             ALERT_RECIPIENT_LOOKUP,
             JDBC_JOB_QUEUE,
-            JOB_MAINTENANCE);
+            JOB_MAINTENANCE,
+            IMPORT_BATCH_JDBC,
+            IMPORT_ROW_JDBC,
+            SYNTHETIC_LOADS_JDBC);
 
     private static final Set<String> JDBC_TYPES = Set.of(
             "org.springframework.jdbc.core.simple.JdbcClient",
@@ -914,6 +941,119 @@ class DataAccessArchitectureTest {
         AUDIT_READS_ONLY_FROM_ALLOW_LIST.check(PRODUCTION);
         assertFails(AUDIT_READS_ONLY_FROM_ALLOW_LIST, ArchitectureViolationFixtures.AuditReader.class);
         assertPasses(AUDIT_READS_ONLY_FROM_ALLOW_LIST, ArchitectureViolationFixtures.AuditWriter.class);
+    }
+
+    /**
+     * The tables of the imports module, as whole names in any case (plan 5c (l), K5; second reader's finding 15): the
+     * characters before and after are not letters, digits or underscores, so {@code import_row_archive} is not
+     * {@code import_row}.
+     */
+    static final Pattern IMPORT_TABLE_NAME = Pattern.compile("(?i)(?<![a-z0-9_])import_(?:batch|row)(?![a-z0-9_])");
+
+    /** The imports module's own classes, which may name its tables. */
+    private static final String IMPORTS_INTERNAL = "gy.gov.moh.nphrl.labplatform.imports.internal.";
+
+    /**
+     * The one class outside {@code imports.internal} that may name them: the seed's table registry, whose
+     * {@code IMPORT_BATCH} entry is the literal {@code "import_batch"} (its refusal check and schema comparison).
+     * {@code SeedJdbc} builds its statements from the entry at run time, without the literal (plan 5c (l), K5).
+     */
+    static final String SEED_TABLE_REGISTRY = "gy.gov.moh.nphrl.labplatform.seed.internal.SeedJdbc$SeedTable";
+
+    /**
+     * Plan 5c (l), K5 (S5.3): only {@code imports.internal} and the seed's table registry hold a string literal naming
+     * {@code import_batch} or {@code import_row} ({@link ClassFileStrings}): no other module reads or writes a load or
+     * its staged rows, and no figure reads a staged row. Positive checks: the registry and the imports module's SQL
+     * classes really name the tables, so the scan is not vacuous, and the real seed passes. Planted violations: a class
+     * in {@code results} naming {@code import_batch}, and one naming {@code import_row}; a class naming only
+     * {@code import_row_archive} is not taken for either.
+     */
+    @Test
+    void theImportTablesAreNamedOnlyByTheImportsModuleAndTheSeedTableRegistry() throws IOException {
+        Set<String> naming = classesNamingImportTables(PRODUCTION);
+
+        assertThat(importTableViolations(naming))
+                .as("classes naming import_batch or import_row")
+                .isEmpty();
+        assertThat(naming)
+                .as("the scan sees the registry and the imports module's SQL")
+                .contains(SEED_TABLE_REGISTRY, IMPORT_BATCH_JDBC, IMPORT_ROW_JDBC, SYNTHETIC_LOADS_JDBC);
+        assertThat(PRODUCTION.get(SEED_TABLE_REGISTRY).getPackageName())
+                .isEqualTo("gy.gov.moh.nphrl.labplatform.seed.internal");
+
+        assertThat(importTableViolations(namingAmong(
+                        ArchitectureViolationFixtures.ImportBatchReader.class,
+                        ArchitectureViolationFixtures.ImportRowReader.class,
+                        ArchitectureViolationFixtures.ImportRowArchiveReader.class)))
+                .containsExactlyInAnyOrder(
+                        ArchitectureViolationFixtures.ImportBatchReader.class.getName(),
+                        ArchitectureViolationFixtures.ImportRowReader.class.getName());
+    }
+
+    /** The whole-name rule on its own: what is a name of an imports table, and what is not. */
+    @Test
+    void theImportTableNameIsMatchedAsAWholeName() {
+        for (String naming : List.of(
+                "SELECT id FROM import_batch WHERE true",
+                "DELETE FROM public.import_row r",
+                "import_batch",
+                "INSERT INTO IMPORT_ROW (batch_id) VALUES (?)",
+                "JOIN \"import_batch\" b ON true",
+                "import_row,import_batch")) {
+            assertThat(IMPORT_TABLE_NAME.matcher(naming).find()).as(naming).isTrue();
+        }
+        for (String notNaming : List.of(
+                "SELECT id FROM import_row_archive",
+                "my_import_batch",
+                "import_batches",
+                "import_row2",
+                "IMPORT_BATCH_STAGED",
+                "importBatch",
+                "import-batch")) {
+            assertThat(IMPORT_TABLE_NAME.matcher(notNaming).find())
+                    .as(notNaming)
+                    .isFalse();
+        }
+    }
+
+    /** The classes off the two allowed places among {@code naming}. */
+    private static Set<String> importTableViolations(Set<String> naming) {
+        Set<String> violations = new java.util.TreeSet<>();
+        for (String name : naming) {
+            if (!name.startsWith(IMPORTS_INTERNAL) && !name.equals(SEED_TABLE_REGISTRY)) {
+                violations.add(name);
+            }
+        }
+        return violations;
+    }
+
+    /** The classes among {@code classes} holding a string literal that names an imports table. */
+    private static Set<String> classesNamingImportTables(JavaClasses classes) throws IOException {
+        Set<String> naming = new java.util.TreeSet<>();
+        for (JavaClass javaClass : classes) {
+            URI uri = javaClass.getSource().orElseThrow().getUri();
+            try (InputStream in = uri.toURL().openStream()) {
+                if (namesAnImportTable(ClassFileStrings.literals(in.readAllBytes()))) {
+                    naming.add(javaClass.getName());
+                }
+            }
+        }
+        return naming;
+    }
+
+    private static Set<String> namingAmong(Class<?>... fixtures) {
+        Set<String> naming = new java.util.TreeSet<>();
+        for (Class<?> fixture : fixtures) {
+            if (namesAnImportTable(ClassFileStrings.literals(fixture))) {
+                naming.add(fixture.getName());
+            }
+        }
+        return naming;
+    }
+
+    private static boolean namesAnImportTable(List<String> literals) {
+        return literals.stream()
+                .anyMatch(literal -> IMPORT_TABLE_NAME.matcher(literal).find());
     }
 
     /** Planted violation: a job handler that is not on the allow-list. Never called. */

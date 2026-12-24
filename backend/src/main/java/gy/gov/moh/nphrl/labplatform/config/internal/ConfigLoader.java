@@ -5,6 +5,7 @@ import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.DepartmentFile;
 import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.FacilityFile;
 import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.FormVersion;
 import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.TestFile;
+import gy.gov.moh.nphrl.labplatform.config.internal.ImportProfileReader.ProfileFile;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
 import gy.gov.moh.nphrl.labplatform.shared.SyntheticProfiles;
 import java.time.Instant;
@@ -15,12 +16,14 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.core.env.Environment;
 import org.springframework.core.io.ResourceLoader;
+import org.springframework.core.io.support.ResourcePatternResolver;
 import org.springframework.core.io.support.ResourcePatternUtils;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -80,6 +83,7 @@ class ConfigLoader implements SmartInitializingSingleton {
     private final ConfigCatalog catalog;
     private final TransactionTemplate transaction;
     private final Environment environment;
+    private final ImportProfilesCatalog importProfiles;
 
     ConfigLoader(
             ConfigProperties properties,
@@ -91,7 +95,8 @@ class ConfigLoader implements SmartInitializingSingleton {
             AntibioticRepository antibiotics,
             ConfigCatalog catalog,
             PlatformTransactionManager transactionManager,
-            Environment environment) {
+            Environment environment,
+            ImportProfilesCatalog importProfiles) {
         this.properties = properties;
         this.resourceLoader = resourceLoader;
         this.departments = departments;
@@ -102,6 +107,7 @@ class ConfigLoader implements SmartInitializingSingleton {
         this.catalog = catalog;
         this.transaction = new TransactionTemplate(transactionManager);
         this.environment = environment;
+        this.importProfiles = importProfiles;
     }
 
     @Override
@@ -115,10 +121,15 @@ class ConfigLoader implements SmartInitializingSingleton {
      * @throws ConfigLoadException if the files are invalid or contradict the database (nothing is written)
      */
     LoadSummary load() {
-        ConfigFiles files = new ConfigFileReader(
-                        ResourcePatternUtils.getResourcePatternResolver(resourceLoader), properties.location())
-                .read();
-        LoadSummary summary = AccessContextHolder.callInSystemScope(SCOPE_REASON, () -> write(files));
+        ResourcePatternResolver resolver = ResourcePatternUtils.getResourcePatternResolver(resourceLoader);
+        ConfigFiles files = new ConfigFileReader(resolver, properties.location()).read();
+        // Stage 5, S5.4: the import profiles are checked against the files before anything is written.
+        List<ProfileFile> profiles = new ImportProfileReader(resolver, properties.location()).read(files);
+        LoadSummary summary = AccessContextHolder.callInSystemScope(SCOPE_REASON, () -> {
+            LoadSummary written = write(files);
+            installImportProfiles(files, profiles);
+            return written;
+        });
         catalog.replace(files);
         log.info(
                 "Department configuration loaded: {} departments, {} tests ({} new), {} new form schema versions,"
@@ -140,6 +151,26 @@ class ConfigLoader implements SmartInitializingSingleton {
      */
     LoadSummary write(ConfigFiles files) {
         return Objects.requireNonNull(transaction.execute(status -> writeInTransaction(files)));
+    }
+
+    /**
+     * Resolves the department and test ids of the configured tests (written just before, in the same system scope) and
+     * installs the checked import profiles with them (S5.4), so that a lookup at request time reads no database.
+     */
+    private void installImportProfiles(ConfigFiles files, List<ProfileFile> profiles) {
+        Map<String, UUID> departmentIds = new HashMap<>();
+        Map<String, UUID> testIds = new HashMap<>();
+        transaction.executeWithoutResult(status -> {
+            for (DepartmentFile file : files.departments()) {
+                Department department = departments.findByCode(file.code()).orElseThrow();
+                departmentIds.put(file.code(), department.getId());
+                for (TestFile test : file.tests()) {
+                    tests.findByDepartmentIdAndCode(department.getId(), test.code())
+                            .ifPresent(stored -> testIds.put(file.code() + "/" + test.code(), stored.getId()));
+                }
+            }
+        });
+        importProfiles.install(profiles, files, departmentIds, testIds);
     }
 
     private LoadSummary writeInTransaction(ConfigFiles files) {
