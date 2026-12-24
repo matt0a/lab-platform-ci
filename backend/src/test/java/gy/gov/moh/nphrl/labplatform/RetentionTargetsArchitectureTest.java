@@ -44,7 +44,7 @@ import org.springframework.asm.SpringAsmInfo;
  * whichever module declares it, and the start check only asks that its name have a setting: a class in any module
  * named {@code import-staging} (bound, with a default) would run with no change inside {@code retention}, and a target
  * that deletes through JPA needs no native-SQL allow-list entry. So every purge that records a {@link RetentionPurged}
- * is on {@link #RETENTION_TARGETS}, by its name, with its class, the table it deletes from and the reason, the way
+ * is on {@link #RETENTION_TARGETS}, by its name, with its class, the tables it deletes from and the reason, the way
  * {@code AuditActorRuleTest.SYSTEM_EVENT_TYPES} lists system events.
  *
  * <ul>
@@ -57,8 +57,16 @@ import org.springframework.asm.SpringAsmInfo;
  *       {@code JobMaintenance} for {@code jobs-done} and {@code jobs-failed} (they are not {@code RetentionTarget}
  *       beans: the finished-jobs purge keeps its own schedule and guard). {@code PublishedEventsArchitectureTest} pins
  *       the number of publications per file beside this.
- *   <li><b>Tables.</b> No entry names a table of {@link #REFUSED_TABLES}; and every {@code DELETE FROM} or
- *       {@code TRUNCATE} written as text in a listed class names the entry's table and no other.
+ *   <li><b>Tables.</b> Each entry names a set of one or more tables (M4.16's saves target deletes from three in one
+ *       transaction); none is a table of {@link #REFUSED_TABLES}. Every table that a {@code DELETE FROM} or
+ *       {@code TRUNCATE} written as text in a listed class names is in its entry's set (for a publisher, in the sets of
+ *       its entries). The job itself holds no deletion text at all: it runs the targets, and deletes nothing itself.
+ *   <li><b>How a deletion text is read.</b> Case is ignored. A table may carry a schema, which must be {@code public},
+ *       and either part may be in double quotes; {@code ONLY} and a trailing {@code *} are read. Every table of a
+ *       {@code TRUNCATE a, b} list is read. A text holding {@code delete from} or {@code truncate} as words that this
+ *       reading cannot follow to the end of its table names (a placeholder such as {@code %s}, a name of three parts,
+ *       a text that stops after {@code FROM}) is a finding: the rule fails closed. The words count wherever they stand
+ *       as words in a text constant, also in a message or in a kebab-case name such as {@code staged-truncate}.
  * </ul>
  *
  * <p><b>The refused tables</b> are: the audit tables ({@link AppendOnlyTables#CLASS_A}); the derived tables
@@ -69,11 +77,26 @@ import org.springframework.asm.SpringAsmInfo;
  * name behind.
  *
  * <p><b>A target of a later module</b> (stage 5's {@code import-staging}, M4.16's sessions and saves) turns
- * {@link #everyRetentionPurgeIsOnTheReviewedMap()} red until its entry is added in review, with its table; an entry
- * naming a refused table is red; a target whose SQL deletes from another table than its entry's is red. <b>What it cannot
- * see:</b> a deletion through JPA or a repository has no text, so its table is the entry's word, held by review; a
- * deletion in another class the target calls is not read; a new table of a later module is not refused unless it is
- * added to {@link #REFUSED_TABLES}.
+ * {@link #everyRetentionPurgeIsOnTheReviewedMap()} red until its entry is added in review, with its tables; an entry
+ * naming a refused table is red; a target whose SQL deletes from a table outside its entry's set is red.
+ *
+ * <p><b>The audit tables are refused today on purpose.</b> Step M4.17's two audit targets ({@code audit-reads},
+ * {@code audit-other}) purge {@code audit_event} only through the database function {@code labplatform_audit_purge},
+ * and will need a reviewed kind of their own (for example {@code FUNCTION}) added to this rule by that step; until then
+ * such a target is red here by design.
+ *
+ * <p><b>What it cannot see:</b>
+ *
+ * <ul>
+ *   <li>a deletion through JPA or a repository has no text, so its tables are the entry's word, held by review;
+ *   <li>a deletion in another class the target calls is not read;
+ *   <li>a new table of a later module is not refused unless it is added to {@link #REFUSED_TABLES};
+ *   <li>SQL built at run time from parts that are not constants (Java keeps such a joining as a recipe for the run, not
+ *       as one text constant), or loaded from a resource file, is not read; a part that is a constant of its own, such
+ *       as {@code "DELETE FROM "} handed to a builder, is read, and is a finding;
+ *   <li>a listed publisher is checked only for holding its listed names as constants: a name it publishes that is not
+ *       on the map is not seen.
+ * </ul>
  */
 class RetentionTargetsArchitectureTest {
 
@@ -85,8 +108,8 @@ class RetentionTargetsArchitectureTest {
         PUBLISHER
     }
 
-    /** One reviewed purge: its class, how it is recorded, the one table it deletes from, and why it may. */
-    record Entry(String className, Kind kind, String table, String reason) {}
+    /** One reviewed purge: its class, how it is recorded, the tables it deletes from (one or more), and why it may. */
+    record Entry(String className, Kind kind, Set<String> tables, String reason) {}
 
     private static final String PROJECTION_ACK_RETENTION =
             "gy.gov.moh.nphrl.labplatform.analytics.internal.ProjectionAckRetention";
@@ -102,19 +125,19 @@ class RetentionTargetsArchitectureTest {
             new Entry(
                     PROJECTION_ACK_RETENTION,
                     Kind.TARGET,
-                    "projection_ack",
+                    Set.of("projection_ack"),
                     "completed \"is my save in the figures yet\" confirmations; a pending one is never deleted (M4.16a)"),
             "jobs-done",
             new Entry(
                     JOB_MAINTENANCE,
                     Kind.PUBLISHER,
-                    "job",
+                    Set.of("job"),
                     "background jobs done longer ago than labplatform.jobs.purge-done-after (Amendment 18, D214)"),
             "jobs-failed",
             new Entry(
                     JOB_MAINTENANCE,
                     Kind.PUBLISHER,
-                    "job",
+                    Set.of("job"),
                     "background jobs given up longer ago than labplatform.jobs.purge-failed-after (Amendment 18)"));
 
     /** The records (g) keeps, as named in the migrations (see the class note). */
@@ -151,8 +174,31 @@ class RetentionTargetsArchitectureTest {
             .flatMap(tables -> tables)
             .collect(Collectors.toUnmodifiableSet());
 
-    private static final Pattern DELETION =
-            Pattern.compile("(?i)\\b(?:delete\\s+from|truncate(?:\\s+table)?)\\s+(?:only\\s+)?([a-z_][a-z0-9_]*)");
+    /** One name: a plain identifier or a double-quoted one; possessive, so a name is never read short. */
+    private static final String NAME = "(?:\"[^\"]++\"|[a-z_][a-z0-9_$]*+)";
+
+    /** A table: an optional schema and its name; never followed by a further dot (a third part, or a run-time part). */
+    private static final String TABLE = "(?:" + NAME + "\\s*+\\.\\s*+)?" + NAME + "(?!\\s*\\.)";
+
+    /** One table of a list, with {@code ONLY} before it or {@code *} after it. */
+    private static final String LIST_ITEM = "(?:only\\s+)?" + TABLE + "(?:\\s*\\*)?";
+
+    /** Where a deletion text starts: {@code delete from} or {@code truncate} as words. */
+    private static final Pattern DELETION_START = Pattern.compile("(?i)\\b(?:delete\\s+from|truncate)\\b");
+
+    /** {@code DELETE FROM} and its one table, read from where {@link #DELETION_START} found it. */
+    private static final Pattern DELETE_FROM = Pattern.compile("(?i)delete\\s+from\\s+(" + LIST_ITEM + ")");
+
+    /** {@code TRUNCATE} and every table of its list; a comma left after the list means a table it could not read. */
+    private static final Pattern TRUNCATE = Pattern.compile(
+            "(?i)truncate(?:\\s+table)?\\s+(" + LIST_ITEM + "(?:\\s*,\\s*" + LIST_ITEM + ")*+)(?!\\s*,)");
+
+    /** One table of a read list. */
+    private static final Pattern LISTED_TABLE = Pattern.compile("(?i)(?:only\\s+)?(" + TABLE + ")");
+
+    /** A read table, split into its schema (or none) and its name. */
+    private static final Pattern QUALIFIED =
+            Pattern.compile("(?i)(?:(?<schema>" + NAME + ")\\s*\\.\\s*)?(?<name>" + NAME + ")");
 
     private static final Pattern CREATE_TABLE =
             Pattern.compile("(?i)\\bcreate\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?([a-z_][a-z0-9_]*)");
@@ -209,8 +255,8 @@ class RetentionTargetsArchitectureTest {
     @Test
     void anEntryNamingARefusedTableIsFlagged() {
         JavaClasses planted = new ClassFileImporter().importClasses(SampleTarget.class);
-        Map<String, Entry> map =
-                Map.of(SampleTarget.NAME, new Entry(SampleTarget.class.getName(), Kind.TARGET, "sample", "planted"));
+        Map<String, Entry> map = Map.of(
+                SampleTarget.NAME, new Entry(SampleTarget.class.getName(), Kind.TARGET, Set.of("sample"), "planted"));
 
         assertThat(findings(planted, map)).singleElement().asString().contains("refused table sample");
     }
@@ -218,13 +264,86 @@ class RetentionTargetsArchitectureTest {
     @Test
     void aTargetWhoseTextDeletesFromAnotherTableThanItsEntryIsFlagged() {
         JavaClasses planted = new ClassFileImporter().importClasses(SampleTarget.class);
-        Map<String, Entry> map =
-                Map.of(SampleTarget.NAME, new Entry(SampleTarget.class.getName(), Kind.TARGET, "job", "planted"));
+        Map<String, Entry> map = Map.of(
+                SampleTarget.NAME, new Entry(SampleTarget.class.getName(), Kind.TARGET, Set.of("job"), "planted"));
 
         assertThat(findings(planted, map))
                 .singleElement()
                 .asString()
                 .contains("deletes from sample, not its entry's table job");
+    }
+
+    /** Code review round 2, finding 1: an entry holds a set of tables, and every table its texts name must be in it. */
+    @Test
+    void aTargetDeletingFromSeveralTablesNeedsEveryOneInItsEntry() {
+        JavaClasses planted = new ClassFileImporter().importClasses(SeveralTablesTarget.class);
+        String name = SeveralTablesTarget.NAME;
+        String type = SeveralTablesTarget.class.getName();
+
+        assertThat(findings(
+                        planted,
+                        Map.of(name, new Entry(type, Kind.TARGET, Set.of("job", "projection_ack"), "planted"))))
+                .as("both tables in the set")
+                .isEmpty();
+        assertThat(findings(planted, Map.of(name, new Entry(type, Kind.TARGET, Set.of("job"), "planted"))))
+                .singleElement()
+                .asString()
+                .contains("deletes from projection_ack, not its entry's table job");
+    }
+
+    /** Code review round 2, finding 2: a quoted table name is read (the first reading did not match it at all). */
+    @Test
+    void aQuotedRefusedTableInATargetsTextIsFlagged() {
+        JavaClasses planted = new ClassFileImporter().importClasses(QuotedSampleTarget.class);
+        Map<String, Entry> map = Map.of(
+                QuotedSampleTarget.NAME,
+                new Entry(QuotedSampleTarget.class.getName(), Kind.TARGET, Set.of("job"), "planted"));
+
+        assertThat(findings(planted, map))
+                .singleElement()
+                .asString()
+                .contains("deletes from sample, not its entry's table job");
+    }
+
+    /** Code review round 2, finding 2: every table of a {@code TRUNCATE} list is read, a schema-qualified one too. */
+    @Test
+    void aTruncateListWhoseSecondTableIsRefusedIsFlagged() {
+        JavaClasses planted = new ClassFileImporter().importClasses(TruncateListTarget.class);
+        Map<String, Entry> map = Map.of(
+                TruncateListTarget.NAME,
+                new Entry(TruncateListTarget.class.getName(), Kind.TARGET, Set.of("job"), "planted"));
+
+        assertThat(findings(planted, map))
+                .singleElement()
+                .asString()
+                .contains("deletes from sample, not its entry's table job");
+    }
+
+    /** Privacy review round 2, note 1: a deletion text the reading cannot follow is a finding (fail closed). */
+    @Test
+    void aDeletionTextTheRuleCannotReadIsFlagged() {
+        JavaClasses planted = new ClassFileImporter().importClasses(UnreadableTarget.class);
+        Map<String, Entry> map = Map.of(
+                UnreadableTarget.NAME,
+                new Entry(UnreadableTarget.class.getName(), Kind.TARGET, Set.of("job"), "planted"));
+
+        assertThat(findings(planted, map)).singleElement().asString().contains("cannot read in full");
+    }
+
+    /**
+     * Code review round 2, finding 2: the job itself is checked, with no table allowed. The stand-in constructs a
+     * {@link RetentionPurged} as the job does; named as the job, it is not taken for an unlisted publisher, so the one
+     * finding is its deletion text.
+     */
+    @Test
+    void aDeletionTextInTheJobIsFlagged() {
+        JavaClasses planted = new ClassFileImporter().importClasses(JobStandIn.class);
+
+        assertThat(findings(planted, RETENTION_TARGETS, JobStandIn.class.getName()))
+                .singleElement()
+                .asString()
+                .contains(JobStandIn.class.getName())
+                .contains("deletes from projection_ack; the job itself deletes from no table");
     }
 
     @Test
@@ -250,17 +369,29 @@ class RetentionTargetsArchitectureTest {
 
     // ==== The rule ====
 
-    /** What breaks the rule in {@code classes}, against {@code map}. */
+    /** What breaks the rule in {@code classes}, against {@code map}, with the real job. */
     static List<String> findings(JavaClasses classes, Map<String, Entry> map) {
+        return findings(classes, map, RETENTION_JOB);
+    }
+
+    /** What breaks the rule in {@code classes}, against {@code map}, with {@code job} as the job (a stand-in in tests). */
+    static List<String> findings(JavaClasses classes, Map<String, Entry> map, String job) {
         List<String> findings = new ArrayList<>();
         for (Map.Entry<String, Entry> listed : map.entrySet()) {
-            if (REFUSED_TABLES.contains(listed.getValue().table())) {
-                findings.add(listed.getKey() + " names the refused table "
-                        + listed.getValue().table());
+            if (listed.getValue().tables().isEmpty()) {
+                findings.add(listed.getKey() + " names no table");
+            }
+            for (String table : new TreeSet<>(listed.getValue().tables())) {
+                if (REFUSED_TABLES.contains(table)) {
+                    findings.add(listed.getKey() + " names the refused table " + table);
+                }
             }
         }
         for (JavaClass type : classes) {
-            if (isTarget(type)) {
+            if (type.getName().equals(job)) {
+                // The job runs the targets and deletes nothing itself.
+                findings.addAll(deletionFindings(type.getName(), Set.of()));
+            } else if (isTarget(type)) {
                 Optional<String> name = constantName(type.getName());
                 if (name.isEmpty()) {
                     findings.add(type.getName() + ": name() does not return one constant");
@@ -273,8 +404,8 @@ class RetentionTargetsArchitectureTest {
                     findings.add(type.getName() + " (target " + name.get() + ") is not on RETENTION_TARGETS");
                     continue;
                 }
-                findings.addAll(deletionFindings(type.getName(), Set.of(entry.table())));
-            } else if (!type.getName().equals(RETENTION_JOB) && constructsRetentionPurged(type)) {
+                findings.addAll(deletionFindings(type.getName(), entry.tables()));
+            } else if (constructsRetentionPurged(type)) {
                 Map<String, Entry> published = map.entrySet().stream()
                         .filter(listed -> listed.getValue().kind() == Kind.PUBLISHER
                                 && listed.getValue().className().equals(type.getName()))
@@ -291,7 +422,9 @@ class RetentionTargetsArchitectureTest {
                 }
                 findings.addAll(deletionFindings(
                         type.getName(),
-                        published.values().stream().map(Entry::table).collect(Collectors.toSet())));
+                        published.values().stream()
+                                .flatMap(entry -> entry.tables().stream())
+                                .collect(Collectors.toSet())));
             }
         }
         return findings;
@@ -325,20 +458,68 @@ class RetentionTargetsArchitectureTest {
                 .anyMatch(call -> call.getTargetOwner().isEquivalentTo(RetentionPurged.class));
     }
 
-    /** Every table a {@code DELETE FROM} or {@code TRUNCATE} text of the class names, when it is not one of {@code allowed}. */
+    /**
+     * Every table a {@code DELETE FROM} or {@code TRUNCATE} text of the class names that is not one of {@code allowed}
+     * (none is allowed for the job), every such table in a schema other than {@code public}, and every deletion text the
+     * reading cannot follow (see the class note).
+     */
     private static List<String> deletionFindings(String className, Set<String> allowed) {
         List<String> findings = new ArrayList<>();
-        for (String text : textConstants(className)) {
-            Matcher matcher = DELETION.matcher(text);
-            while (matcher.find()) {
-                String table = matcher.group(1).toLowerCase(Locale.ROOT);
-                if (!allowed.contains(table)) {
-                    findings.add(className + " deletes from " + table + ", not its entry's table "
-                            + String.join(" or ", new TreeSet<>(allowed)));
+        for (String text : new TreeSet<>(textConstants(className))) {
+            Matcher start = DELETION_START.matcher(text);
+            while (start.find()) {
+                Optional<List<String[]>> tables = tablesAt(text, start.start());
+                if (tables.isEmpty()) {
+                    findings.add(className + " holds a deletion text the rule cannot read in full: " + text.strip());
+                    continue;
+                }
+                for (String[] schemaAndName : tables.get()) {
+                    String schema = schemaAndName[0];
+                    String table = schemaAndName[1];
+                    if (schema != null && !schema.equals("public")) {
+                        findings.add(className + " deletes from " + table + " in schema " + schema + ", not public");
+                    } else if (allowed.isEmpty()) {
+                        findings.add(className + " deletes from " + table + "; the job itself deletes from no table");
+                    } else if (!allowed.contains(table)) {
+                        findings.add(className + " deletes from " + table + ", not "
+                                + (allowed.size() == 1 ? "its entry's table " : "one of its entry's tables ")
+                                + String.join(", ", new TreeSet<>(allowed)));
+                    }
                 }
             }
         }
         return findings;
+    }
+
+    /**
+     * The tables (schema or null, then name, unquoted and in lower case) of the deletion text starting at {@code from},
+     * or empty when it cannot be read to the end of its table names.
+     */
+    private static Optional<List<String[]>> tablesAt(String text, int from) {
+        boolean truncate = text.regionMatches(true, from, "truncate", 0, "truncate".length());
+        Matcher statement = (truncate ? TRUNCATE : DELETE_FROM).matcher(text).region(from, text.length());
+        if (!statement.lookingAt()) {
+            return Optional.empty();
+        }
+        List<String[]> tables = new ArrayList<>();
+        Matcher item = LISTED_TABLE.matcher(statement.group(1));
+        while (item.find()) {
+            Matcher parts = QUALIFIED.matcher(item.group(1));
+            if (!parts.matches()) {
+                return Optional.empty();
+            }
+            tables.add(new String[] {unquoted(parts.group("schema")), unquoted(parts.group("name"))});
+        }
+        return tables.isEmpty() ? Optional.empty() : Optional.of(tables);
+    }
+
+    /** A name without its double quotes, in lower case; null stays null. */
+    private static String unquoted(String name) {
+        if (name == null) {
+            return null;
+        }
+        String bare = name.startsWith("\"") ? name.substring(1, name.length() - 1) : name;
+        return bare.toLowerCase(Locale.ROOT);
     }
 
     /** The text constants of the class's bytecode: every string loaded by a method and every string field's value. */
@@ -491,6 +672,97 @@ class RetentionTargetsArchitectureTest {
         @Override
         public long purgeOlderThan(Instant cutoff) {
             return 0;
+        }
+    }
+
+    /** A target whose texts delete from two tables, as M4.16's saves target will from three. */
+    static final class SeveralTablesTarget implements RetentionTarget {
+
+        static final String NAME = "planted-several";
+
+        static final String PURGE_JOBS = "DELETE FROM job WHERE finished_at < :cutoff";
+
+        static final String PURGE_ACKS = "DELETE FROM projection_ack WHERE completed_at < :cutoff";
+
+        @Override
+        public String name() {
+            return NAME;
+        }
+
+        @Override
+        public long purgeOlderThan(Instant cutoff) {
+            return PURGE_JOBS.length() + PURGE_ACKS.length();
+        }
+    }
+
+    /** A target whose text deletes from {@code sample}, its name in double quotes. */
+    static final class QuotedSampleTarget implements RetentionTarget {
+
+        static final String NAME = "planted-quoted";
+
+        static final String PURGE = "DELETE FROM \"sample\" WHERE received_at < :cutoff";
+
+        @Override
+        public String name() {
+            return NAME;
+        }
+
+        @Override
+        public long purgeOlderThan(Instant cutoff) {
+            return PURGE.length();
+        }
+    }
+
+    /** A target whose {@code TRUNCATE} names an allowed table first and {@code public.sample} second. */
+    static final class TruncateListTarget implements RetentionTarget {
+
+        /** Not {@code planted-truncate}: that word, in a name too, starts a deletion text to read. */
+        static final String NAME = "planted-list";
+
+        static final String PURGE = "TRUNCATE TABLE job, public.sample";
+
+        @Override
+        public String name() {
+            return NAME;
+        }
+
+        @Override
+        public long purgeOlderThan(Instant cutoff) {
+            return PURGE.length();
+        }
+    }
+
+    /** A target whose deletion text holds a placeholder for its table, filled at run time. */
+    static final class UnreadableTarget implements RetentionTarget {
+
+        static final String NAME = "planted-unreadable";
+
+        static final String PURGE = "DELETE FROM %s WHERE created_at < :cutoff";
+
+        @Override
+        public String name() {
+            return NAME;
+        }
+
+        @Override
+        public long purgeOlderThan(Instant cutoff) {
+            return PURGE.length();
+        }
+    }
+
+    /** A stand-in for the job: it publishes the record, and holds a deletion text the job must not hold. */
+    static final class JobStandIn {
+
+        static final String PURGE = "DELETE FROM projection_ack WHERE completed_at < :cutoff";
+
+        RetentionPurged publish() {
+            return new RetentionPurged(
+                    UUID.randomUUID(),
+                    Instant.EPOCH,
+                    "planted-job",
+                    Instant.EPOCH,
+                    PURGE.length(),
+                    RetentionSource.JOBS);
         }
     }
 

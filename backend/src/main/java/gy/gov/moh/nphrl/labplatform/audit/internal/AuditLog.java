@@ -59,8 +59,12 @@ class AuditLog {
     /** Runs before any other synchronous listener, so later listeners see the audit row in the transaction. */
     static final int ORDER = 0;
 
-    /** The refusal of a {@code RetentionPurged} published inside a user's scope (M4.16a). */
-    static final String RETENTION_IN_A_USER_SCOPE = "A retention purge is never recorded inside a user's scope.";
+    /**
+     * The refusal of a {@code RetentionPurged} published inside a user's scope or a department task scope (M4.16a): a
+     * fixed text that names no department and no user.
+     */
+    static final String RETENTION_SCOPE_REFUSED =
+            "A retention purge is recorded only with no access scope open or in a system scope.";
 
     /**
      * A cutoff in a {@code diff}: UTC, six fractional digits, for example {@code 2026-03-01T02:00:00.000000Z}; the form
@@ -318,18 +322,20 @@ class AuditLog {
      * {@code RETENTION}; {@code diff} exactly {@code {"target", "cutoff", "rows", "source"}}, the cutoff as UTC text with
      * six fractional digits, as the purge function writes its own ({@code AUDIT_PURGED}).
      *
-     * <p>Refused inside a user's scope ({@link #RETENTION_IN_A_USER_SCOPE}; the privacy review of unit M4-C1c, note 7):
-     * a purge is never a person's, and a row written from a request would show as "System" on the audit page. Its
-     * publishers already refuse to run inside any access scope; this is the listener's own line.
+     * <p>Recorded only with no access scope open (the finished-jobs purge) or in a system scope (the retention job);
+     * refused in a user's scope or a department task scope ({@link #RETENTION_SCOPE_REFUSED}; the privacy review of unit
+     * M4-C1c, round 1 note 7 and round 2 note 3): a purge is never a person's nor one department's work, and a row
+     * written from either would show as "System", with no department, on the audit page. Its publishers already refuse
+     * to run inside any access scope; this is the listener's own line.
      */
     @EventListener
     @Order(ORDER)
     @Transactional(propagation = Propagation.MANDATORY)
     public void on(RetentionPurged event) {
         if (AccessContextHolder.current()
-                .map(context -> context.scope() instanceof ExecutionScope.UserScope)
+                .map(context -> !(context.scope() instanceof ExecutionScope.SystemScope))
                 .orElse(false)) {
-            throw new IllegalStateException(RETENTION_IN_A_USER_SCOPE);
+            throw new IllegalStateException(RETENTION_SCOPE_REFUSED);
         }
         ObjectNode diff = json.createObjectNode();
         diff.put("target", event.target());

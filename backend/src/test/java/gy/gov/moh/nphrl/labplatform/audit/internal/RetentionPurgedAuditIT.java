@@ -35,7 +35,8 @@ import tools.jackson.databind.json.JsonMapper;
  * department, no entity, entity type {@code RETENTION} and a {@code diff} of exactly {@code target}, {@code cutoff},
  * {@code rows} and {@code source} ({@code retention}, or {@code jobs} for the purge of finished background jobs); the row
  * rolls back with its transaction; and outside a transaction the listener refuses ({@code Propagation.MANDATORY}), so a
- * purge can never be recorded apart from its deletion.
+ * purge can never be recorded apart from its deletion. It is recorded with no access scope open or in a system scope,
+ * and refused in a user's scope or a department task scope.
  *
  * <p>Each case's rows are found by their event ids (UUIDv7, made here), since audit rows cannot be deleted.
  */
@@ -113,9 +114,9 @@ class RetentionPurgedAuditIT {
     }
 
     /**
-     * The listener's own line (privacy review of unit M4-C1c, note 7): published inside a user's scope, even in a
-     * transaction, the event is refused and writes nothing. The publishers' own refusals are not on this path (the test
-     * publishes the event itself), so this case holds the listener's line alone.
+     * The listener's own line (privacy review of unit M4-C1c, round 1 note 7): published inside a user's scope, even in
+     * a transaction, the event is refused and writes nothing. The publishers' own refusals are not on this path (the
+     * test publishes the event itself), so this case holds the listener's line alone.
      */
     @Test
     void insideAUsersScopeTheListenerRefusesAndWritesNothing() {
@@ -131,9 +132,47 @@ class RetentionPurgedAuditIT {
                             .executeWithoutResult(status -> events.publishEvent(new RetentionPurged(
                                     eventId, OCCURRED, "planted-target", CUTOFF, 0L, RetentionSource.RETENTION))))
                     .isInstanceOf(IllegalStateException.class)
-                    .hasMessage(AuditLog.RETENTION_IN_A_USER_SCOPE);
+                    .hasMessage(AuditLog.RETENTION_SCOPE_REFUSED);
         }
         assertThat(rowsOf(eventId)).isEmpty();
+    }
+
+    /**
+     * The listener allows only no scope or a system scope (privacy review of unit M4-C1c, round 2 note 3; code review
+     * round 2, finding 3): published inside a department task scope, in a transaction, the event is refused with the
+     * same fixed text, which names no department, and writes nothing. A department task is one department's own work,
+     * never a purge; a row from one would show as "System" with no department.
+     */
+    @Test
+    void insideADepartmentTaskScopeTheListenerRefusesAndWritesNothing() {
+        UUID eventId = UuidV7.next();
+
+        try (AccessContextHolder.OpenScope scope = AccessContextHolder.openDepartmentTaskScope(
+                SeededDepartments.HAEM_CHEM_ID, "retention-audit-it", EnumSet.of(Permission.RESULT_READ))) {
+            assertThatThrownBy(() -> new TransactionTemplate(transactionManager)
+                            .executeWithoutResult(status -> events.publishEvent(new RetentionPurged(
+                                    eventId, OCCURRED, "planted-target", CUTOFF, 0L, RetentionSource.RETENTION))))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage(AuditLog.RETENTION_SCOPE_REFUSED);
+        }
+        assertThat(rowsOf(eventId)).isEmpty();
+        assertThat(AuditLog.RETENTION_SCOPE_REFUSED)
+                .as("the fixed text names no department")
+                .doesNotContain(SeededDepartments.HAEM_CHEM_ID.toString())
+                .doesNotContain(SeededDepartments.HAEM_CHEM_CODE);
+    }
+
+    /** In a system scope (the retention job's) the event is recorded: the refusal is not of every scope. */
+    @Test
+    void insideASystemScopeTheListenerWritesItsRow() {
+        UUID eventId = UuidV7.next();
+
+        try (AccessContextHolder.OpenScope scope = AccessContextHolder.openSystemScope("retention-audit-it")) {
+            new TransactionTemplate(transactionManager)
+                    .executeWithoutResult(status -> events.publishEvent(new RetentionPurged(
+                            eventId, OCCURRED, "planted-target", CUTOFF, 0L, RetentionSource.RETENTION)));
+        }
+        assertThat(rowsOf(eventId)).hasSize(1);
     }
 
     record Row(
