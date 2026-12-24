@@ -75,10 +75,14 @@ class MeEndpointIT extends SeededUsersIntegrationTest {
             "QC_CORRECTIVE_ACTION",
             "EXPORT",
             "ALERT_READ",
-            "AI_ASK");
+            "AI_ASK",
+            // Stage 5, S5.3 (plan 5c (i)): a lab head loads files and accepts or reverses loads.
+            "IMPORT_LOAD",
+            "IMPORT_ACCEPT");
 
-    private static final Set<String> DATA_ENTRY =
-            Set.of("SAMPLE_REGISTER", "RESULT_ENTER", "RESULT_READ", "DASHBOARD_READ", "QC_ENTER", "QC_READ");
+    /** Stage 5, S5.3: data entry loads files but does not accept them; its IDENTIFIED_VIEW is off (M3.4). */
+    private static final Set<String> DATA_ENTRY = Set.of(
+            "SAMPLE_REGISTER", "RESULT_ENTER", "RESULT_READ", "DASHBOARD_READ", "QC_ENTER", "QC_READ", "IMPORT_LOAD");
 
     private static final List<String> BOTH = List.of("haem-chem:Haematology/Chemistry", "serology:Serology");
 
@@ -219,6 +223,9 @@ class MeEndpointIT extends SeededUsersIntegrationTest {
 
         List<String> seniorPermissions = List.of(
                 "DASHBOARD_READ",
+                // Stage 5, S5.3a (grant_import_to_senior_scientist).
+                "IMPORT_ACCEPT",
+                "IMPORT_LOAD",
                 "QC_CORRECTIVE_ACTION",
                 "QC_ENTER",
                 "QC_READ",

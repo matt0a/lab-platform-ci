@@ -8,6 +8,8 @@ import static gy.gov.moh.nphrl.labplatform.identity.Permission.EXPORT;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.HUB_READ;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.IDENTIFIED_VIEW;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.IDENTITY_STORE_READ;
+import static gy.gov.moh.nphrl.labplatform.identity.Permission.IMPORT_ACCEPT;
+import static gy.gov.moh.nphrl.labplatform.identity.Permission.IMPORT_LOAD;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.QC_CORRECTIVE_ACTION;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.QC_ENTER;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.QC_READ;
@@ -57,10 +59,18 @@ public class SeparationOfDutiesTest {
     /**
      * D36's lab-data writes, written out from plan (f) (section 5a): never taken from
      * {@link SeparationOfDuties#LAB_DATA_WRITES}, the code under test (code review of unit M3-U2, round 1, finding 1).
-     * Public for the integration and effective-permission tests, which use the same plan list.
+     * Public for the integration and effective-permission tests, which use the same plan list. Stage 5 adds the two
+     * import permissions (plan section 5c (i), errata E50 and E51).
      */
-    public static final List<Permission> PLANNED_LAB_DATA_WRITES =
-            List.of(SAMPLE_REGISTER, RESULT_ENTER, QC_ENTER, QC_CORRECTIVE_ACTION, RESULT_VERIFY);
+    public static final List<Permission> PLANNED_LAB_DATA_WRITES = List.of(
+            SAMPLE_REGISTER, RESULT_ENTER, QC_ENTER, QC_CORRECTIVE_ACTION, RESULT_VERIFY, IMPORT_LOAD, IMPORT_ACCEPT);
+
+    /**
+     * The lab-data writes that only a department grant gives (plan section 5c (i), errata E50 and E51), written out
+     * here: never read from {@link Permission#DEPARTMENT_ONLY}, the code under test. An all-departments grant of one of
+     * them gives nothing, so it makes no D36 conflict.
+     */
+    static final List<Permission> PLANNED_DEPARTMENT_ONLY_WRITES = List.of(IMPORT_LOAD, IMPORT_ACCEPT);
 
     /**
      * Every other permission, each decided NOT to be a lab-data write for D36 (reads, administration, the identity
@@ -121,14 +131,16 @@ public class SeparationOfDutiesTest {
     }
 
     /**
-     * Each of plan (f)'s five lab-data writes, RESULT_VERIFY included, makes the conflict with USER_ADMIN, through a
-     * department grant and through an all-departments grant alike: both sides withheld, the reads kept. Positive
-     * controls per write: the write alone is held, and USER_ADMIN alone is held. A read-only department grant makes no
-     * conflict. The writes come from the plan's list in this test, never from the code under test.
+     * Each of the seven lab-data writes (plan (f)'s five, RESULT_VERIFY included, and stage 5's two import permissions)
+     * makes the conflict with USER_ADMIN through a department grant: both sides withheld, the reads kept. Through an
+     * all-departments grant, plan (f)'s five make it too; the two department-only import writes give nothing there, so
+     * they make no conflict and USER_ADMIN is kept (errata E50 and E51). Positive controls per write: the write alone is
+     * held, and USER_ADMIN alone is held. A read-only department grant makes no conflict. The writes come from the plan's
+     * lists in this test, never from the code under test.
      */
     @Test
     void eachLabDataWriteAloneMakesTheConflictAndAReadOnlyGrantDoesNot() {
-        assertThat(PLANNED_LAB_DATA_WRITES).hasSize(5);
+        assertThat(PLANNED_LAB_DATA_WRITES).hasSize(7);
         for (Permission write : PLANNED_LAB_DATA_WRITES) {
             AccessContext writeAlone = AccessContext.forUser(
                     UUID.randomUUID(),
@@ -146,9 +158,24 @@ public class SeparationOfDutiesTest {
             assertThat(bothInAllDepartments.hasPermission(HAEM_CHEM, write))
                     .as("%s through an all-departments grant", write)
                     .isFalse();
-            assertThat(bothInAllDepartments.hasGlobalPermission(USER_ADMIN))
-                    .as("%s through an all-departments grant", write)
-                    .isFalse();
+            if (PLANNED_DEPARTMENT_ONLY_WRITES.contains(write)) {
+                List<AccessContext.Grant> allDepartmentsGrants = List.of(
+                        AccessContext.Grant.allDepartments(EnumSet.of(USER_ADMIN, RESULT_READ)),
+                        AccessContext.Grant.allDepartments(EnumSet.of(write)));
+                assertThat(SeparationOfDuties.broken(allDepartmentsGrants))
+                        .as("%s through an all-departments grant gives nothing, so no D36 conflict", write)
+                        .isEmpty();
+                assertThat(bothInAllDepartments.permissions())
+                        .as("%s is held in no department", write)
+                        .doesNotContain(write);
+                assertThat(bothInAllDepartments.hasGlobalPermission(USER_ADMIN))
+                        .as("%s through an all-departments grant: USER_ADMIN kept", write)
+                        .isTrue();
+            } else {
+                assertThat(bothInAllDepartments.hasGlobalPermission(USER_ADMIN))
+                        .as("%s through an all-departments grant", write)
+                        .isFalse();
+            }
             List<AccessContext.Grant> grants = List.of(
                     AccessContext.Grant.allDepartments(EnumSet.of(USER_ADMIN, RESULT_READ)),
                     AccessContext.Grant.inDepartment(HAEM_CHEM, EnumSet.of(write, RESULT_READ)));
@@ -186,6 +213,17 @@ public class SeparationOfDutiesTest {
         }
         assertThat(PLANNED_LAB_DATA_WRITES.size() + NOT_LAB_DATA_WRITES.size()).isEqualTo(Permission.values().length);
         assertThat(SeparationOfDuties.LAB_DATA_WRITES).containsExactlyInAnyOrderElementsOf(PLANNED_LAB_DATA_WRITES);
+    }
+
+    /**
+     * The department-only set is exactly the identified view (M3.4) and the hand-written department-only writes of
+     * stage 5 (errata E50 and E51).
+     */
+    @Test
+    void theDepartmentOnlyPermissionsAreTheIdentifiedViewAndTheImportWrites() {
+        List<Permission> expected = new ArrayList<>(PLANNED_DEPARTMENT_ONLY_WRITES);
+        expected.add(IDENTIFIED_VIEW);
+        assertThat(Permission.DEPARTMENT_ONLY).containsExactlyInAnyOrderElementsOf(expected);
     }
 
     /** One all-departments role holding both sides (a misconfigured role) is a conflict too. */

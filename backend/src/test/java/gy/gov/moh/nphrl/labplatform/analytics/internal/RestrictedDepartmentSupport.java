@@ -80,7 +80,9 @@ abstract class RestrictedDepartmentSupport extends MetricsApiSupport {
             Permission.RESULT_READ,
             Permission.DASHBOARD_READ,
             Permission.QC_ENTER,
-            Permission.QC_READ);
+            Permission.QC_READ,
+            // S5.3 (create_import_batch_and_row) grants Data entry the import load (Erratum 2 to section 5c, E58).
+            Permission.IMPORT_LOAD);
 
     /** Data entry's reads: what the mixed Admin keeps in the restricted department since M3.5 (D36). */
     static final Set<Permission> DATA_ENTRY_READS =

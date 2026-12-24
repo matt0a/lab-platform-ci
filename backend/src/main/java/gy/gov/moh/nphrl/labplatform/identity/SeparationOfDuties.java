@@ -45,14 +45,19 @@ public final class SeparationOfDuties {
     /**
      * The laboratory-data writes that an account administrator may not hold (D36; V10 took the first four from the
      * Admin, M3.4 adds {@link Permission#RESULT_VERIFY}; plan Amendment 23 (D225, D231) adds {@code QC_SIGN_OFF} and
-     * {@code QC_CORRECTIVE_ACTION_FINAL} with their migration in step M3.17a).
+     * {@code QC_CORRECTIVE_ACTION_FINAL} with their migration in step M3.17a). Stage 5 adds {@link Permission#IMPORT_LOAD}
+     * and {@link Permission#IMPORT_ACCEPT} (plan section 5c (i), errata E50 and E51): both are department-only, so only a
+     * department grant of either makes the D36 conflict; an all-departments grant of either gives nothing and so makes
+     * none (D36 is judged on the grants as they can be used).
      */
     public static final Set<Permission> LAB_DATA_WRITES = Collections.unmodifiableSet(EnumSet.of(
             Permission.SAMPLE_REGISTER,
             Permission.RESULT_ENTER,
             Permission.QC_ENTER,
             Permission.QC_CORRECTIVE_ACTION,
-            Permission.RESULT_VERIFY));
+            Permission.RESULT_VERIFY,
+            Permission.IMPORT_LOAD,
+            Permission.IMPORT_ACCEPT));
 
     /** A separation-of-duties rule, by the decision it implements. */
     public enum Rule {

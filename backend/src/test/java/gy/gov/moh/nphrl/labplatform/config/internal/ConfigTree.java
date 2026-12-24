@@ -27,10 +27,33 @@ final class ConfigTree {
         this.root = root;
     }
 
-    /** Copies the real configuration into {@code directory} (which must exist and be empty). */
+    /**
+     * Copies the real configuration into {@code directory} (which must exist and be empty), without its import
+     * profiles ({@code imports/}, main-application plan S5.4). The tests that use it change department files and forms
+     * (they remove tests, add form versions, retire or un-retire tests); the strict profile check at start would refuse
+     * such a tree for reasons that are not theirs, so the profiles are left out and the loader finds none. The
+     * profiles' own tests use {@link #copyOfRealConfigWithImportProfiles}.
+     */
     static ConfigTree copyOfRealConfig(Path directory) {
+        return copy(directory, false);
+    }
+
+    /**
+     * Copies the real configuration into {@code directory}, its import profiles included: the trees of the profile
+     * loader's own tests ({@code ImportProfilesTest}), so that the strict check is never tested only on trees without
+     * profiles.
+     */
+    static ConfigTree copyOfRealConfigWithImportProfiles(Path directory) {
+        return copy(directory, true);
+    }
+
+    private static ConfigTree copy(Path directory, boolean withImportProfiles) {
+        Path profiles = SOURCE.resolve(ImportProfileReader.FOLDER);
         try (Stream<Path> files = Files.walk(SOURCE)) {
             for (Path source : files.toList()) {
+                if (!withImportProfiles && source.startsWith(profiles)) {
+                    continue;
+                }
                 Path target = directory.resolve(SOURCE.relativize(source).toString());
                 if (Files.isDirectory(source)) {
                     Files.createDirectories(target);

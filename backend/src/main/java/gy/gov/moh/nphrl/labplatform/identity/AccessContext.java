@@ -108,7 +108,8 @@ public final class AccessContext {
      * @param grants one entry per role grant; no grants means no permissions and no department. A grant without any
      *     permission covers nothing; a department grant never gives a {@link Permission#GLOBAL_ONLY} permission
      *     ({@code AUDIT_READ}, {@code RESTRICTED_DEPARTMENT_ACCESS}, {@code USER_ADMIN}), an all-departments grant
-     *     never gives a {@link Permission#DEPARTMENT_ONLY} one, and no grant gives {@code IDENTIFIED_VIEW} (off until
+     *     never gives a {@link Permission#DEPARTMENT_ONLY} one ({@code IDENTIFIED_VIEW}, {@code IMPORT_LOAD},
+     *     {@code IMPORT_ACCEPT}), and no grant gives {@code IDENTIFIED_VIEW} (off until
      *     M3.8), whatever its role holds
      * @param catalog the departments that exist and which are restricted, read when the context is built
      */
@@ -348,7 +349,8 @@ public final class AccessContext {
     /**
      * What one grant can give at all, before any department is looked at (main-application plan M3.4): a department
      * grant never gives a {@link Permission#GLOBAL_ONLY} permission (D55, S3b.1; {@code USER_ADMIN} included), an
-     * all-departments grant never gives a {@link Permission#DEPARTMENT_ONLY} one ({@code IDENTIFIED_VIEW}), and no grant
+     * all-departments grant never gives a {@link Permission#DEPARTMENT_ONLY} one ({@code IDENTIFIED_VIEW}, and from
+     * stage 5 {@code IMPORT_LOAD} and {@code IMPORT_ACCEPT}), and no grant
      * gives {@link Permission#IDENTIFIED_VIEW} while {@link #identifiedViewSwitchedOn()} is false.
      */
     static EnumSet<Permission> usable(Grant grant) {

@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.SplittableRandom;
+import java.util.regex.Pattern;
 
 /**
  * The hostile files of the import corpus (plan section 5c, step S5.2, "HostileFiles", with Erratum 1, item E18).
@@ -73,6 +74,14 @@ public final class HostileFiles {
     public static final String MARKER = "XNAME-0001";
 
     public static final String MARKER_WITH_A_SPACE = "XNAME 0001";
+
+    /**
+     * Every marker token of plan section 5c, (k), in the corpus's files: the seven families with a dash or a space and
+     * four digits, and the digits-only {@code 90000001}. The one pattern the corpus's own checks and every scan for
+     * markers use (privacy review of S5-U2, N5).
+     */
+    public static final Pattern MARKERS =
+            Pattern.compile("X(NAME|ADDR|PHONE|NOTE|DOB|DOCTOR|STAFF)[- ][0-9]{4}|90000001");
 
     private HostileFiles() {}
 
@@ -224,6 +233,9 @@ public final class HostileFiles {
                         List.of("accession_no", "", "glucose.value", "glucose.released_at"),
                         row(h(1), "", "5.4", "2026-11-23 11:30"),
                         row(h(2), "", "6.8", "2026-11-23 11:45")))));
+        // A blank first record, then the glucose template (DEFERRED 88; Erratum 2, E53): approved (a), "a blank header
+        // row" refuses the file, whatever follows it.
+        files.add(written("header/blank-first-record.csv", "glucose", "\r\n" + SyntheticFiles.templateText("glucose")));
         // Numbers and formula-looking cells.
         files.add(written("numbers/out-of-bounds.csv", "glucose", CsvText.write(withHeader("glucose", outOfBounds()))));
         files.add(written(

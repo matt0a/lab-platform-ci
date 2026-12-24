@@ -72,9 +72,12 @@ import org.springframework.asm.SpringAsmInfo;
  * <p><b>The refused tables</b> are: the audit tables ({@link AppendOnlyTables#CLASS_A}); the derived tables
  * ({@link AppendOnlyTables#NEITHER_A_NOR_B}: rebuilt, never purged by age); and the records (g) keeps, as they stand in
  * the migrations: patients, samples, results and their parts, the accession counter, QC records and corrective
- * actions, alerts and notifications, the reference tables (departments, tests, forms, facilities, antibiotics) and the
- * accounts and roles. A test checks that each is a table the migrations create, so a renamed table cannot leave a stale
- * name behind.
+ * actions, alerts and notifications, the reference tables (departments, tests, forms, facilities, antibiotics), the
+ * accounts and roles, and the record of each file import ({@code import_batch}: section 5d, "Retention of staged
+ * content", keeps the load's own record without an end date). A test checks that each is a table the migrations create,
+ * so a renamed table cannot leave a stale name behind. The staged rows of a load ({@code import_row}) are not refused:
+ * they are copies of what a file held, and stage 5's {@code import-staging} target ({@code ImportStagingRetention}, not
+ * built yet) removes them after their keeping time.
  *
  * <p><b>A target of a later module</b> (stage 5's {@code import-staging}, M4.16's sessions and saves) turns
  * {@link #everyRetentionPurgeIsOnTheReviewedMap()} red until its entry is added in review, with its tables; an entry
@@ -164,7 +167,8 @@ class RetentionTargetsArchitectureTest {
             "role",
             "permission",
             "role_permission",
-            "user_department_role");
+            "user_department_role",
+            "import_batch");
 
     /** No retention purge deletes from one of these. */
     static final Set<String> REFUSED_TABLES = Stream.of(
@@ -237,6 +241,8 @@ class RetentionTargetsArchitectureTest {
         assertThat(created).as("tables the migrations create").containsAll(REFUSED_TABLES);
         assertThat(REFUSED_TABLES).contains("audit_event", "patient", "sample", "result", "qc_measurement");
         assertThat(REFUSED_TABLES).doesNotContain("projection_ack", "job");
+        // Stage 5 (merged from main-app/design at 098fa88e): a load's record is kept; its staged rows are a target's.
+        assertThat(REFUSED_TABLES).contains("import_batch").doesNotContain("import_row");
     }
 
     // ==== Planted cases ====

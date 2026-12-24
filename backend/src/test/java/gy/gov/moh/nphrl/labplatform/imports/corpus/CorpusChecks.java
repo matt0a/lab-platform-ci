@@ -43,7 +43,7 @@ import tools.jackson.databind.json.JsonMapper;
  *   <li>{@link #parseHead}: a raw HTTP/1.1 request head.
  * </ul>
  */
-final class CorpusChecks {
+public final class CorpusChecks {
 
     private CorpusChecks() {}
 
@@ -423,7 +423,8 @@ final class CorpusChecks {
      *       set aside: the body's size in bytes ({@code file: TOO_LARGE}); the bytes ({@code file: NOT_UTF8},
      *       {@code file: NUL}, {@code file: NOT_CSV}); each record's length by E5, empty trailing cells and empty
      *       records included ({@code file: RECORD_TOO_LONG});
-     *   <li>the header (the first record that is not wholly empty; the byte order mark was dropped with the text): each
+     *   <li>the header (the first record, blank or not: a blank first record is {@code header: NOT_THE_TEMPLATE},
+     *       DEFERRED 88; the byte order mark was dropped with the text): each
      *       raw cell's length, before any trimming ({@code header: CELL_TOO_LONG}); then the comparison
      *       ({@code header: NOT_THE_TEMPLATE}), after header cells are trimmed and the trailing ones that trim to
      *       nothing are ignored; after either, nothing more is checked;
@@ -438,7 +439,29 @@ final class CorpusChecks {
      * Every record and cell length is counted in UTF-16 code units (D269, above); the body in bytes. Empty when the file
      * is a valid upload under the default limits.
      */
-    static List<String> problems(CorpusFile file) {
+    public static List<String> problems(CorpusFile file) {
+        return problemsOf(file);
+    }
+
+    /**
+     * The data rows these checks number {@code row 1}, {@code row 2} and so on in {@link #problems}, each given as the
+     * row a spreadsheet shows for its record (plan decision D292: the header is row 1, blank records count, a quoted
+     * cell with a line break stays one row): so the n-th entry is the spreadsheet row of {@code row n}. Read with these
+     * checks' own parser, never the reader's. For a file whose bytes and header pass ({@link #problems} gives no
+     * {@code file:} or {@code header:} check).
+     */
+    public static List<Integer> dataRowNumbers(CorpusFile file) {
+        List<Rec> records = parse(text(file.bytes()), ',');
+        List<Integer> numbers = new ArrayList<>();
+        for (int index = 1; index < records.size(); index++) {
+            if (records.get(index).cells().stream().anyMatch(cell -> !cell.isEmpty())) {
+                numbers.add(index + 1);
+            }
+        }
+        return numbers;
+    }
+
+    private static List<String> problemsOf(CorpusFile file) {
         TestSpec spec = specs().get(file.test());
         if (spec == null) {
             throw new IllegalStateException("no test " + file.test());
@@ -464,6 +487,12 @@ final class CorpusChecks {
             if (record.length() > RECORD_LIMIT_CHARACTERS) {
                 return List.of("file: RECORD_TOO_LONG");
             }
+        }
+        // The header is the first record, blank or not: approved (a), "a blank header row" refuses the file.
+        // These checks used to skip blank records before choosing the header (DEFERRED 88; Erratum 2 to
+        // section 5c, E53).
+        if (!records.isEmpty() && records.getFirst().cells().stream().allMatch(String::isEmpty)) {
+            return List.of("header: NOT_THE_TEMPLATE");
         }
         List<List<String>> rows = new ArrayList<>();
         for (Rec record : records) {

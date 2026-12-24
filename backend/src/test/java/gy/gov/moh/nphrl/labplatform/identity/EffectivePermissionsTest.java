@@ -5,6 +5,8 @@ import static gy.gov.moh.nphrl.labplatform.identity.Permission.EXPORT;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.HUB_READ;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.IDENTIFIED_VIEW;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.IDENTITY_STORE_READ;
+import static gy.gov.moh.nphrl.labplatform.identity.Permission.IMPORT_ACCEPT;
+import static gy.gov.moh.nphrl.labplatform.identity.Permission.IMPORT_LOAD;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.QC_READ;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.RESTRICTED_DEPARTMENT_ACCESS;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.RESULT_ENTER;
@@ -502,6 +504,32 @@ class EffectivePermissionsTest {
         assertThat(AccessContext.usable(AccessContext.Grant.inDepartment(SEROLOGY, withTheView)))
                 .as("the switch as shipped: off")
                 .containsExactly(RESULT_READ);
+    }
+
+    /**
+     * Stage 5 (plan section 5c (i), errata E50 and E51): the two import permissions are department-only, so one
+     * all-departments grant holding them and RESULT_READ gives RESULT_READ in an unrestricted department and neither
+     * import permission in any department, nor as an authority. Positive control: a department grant gives both there.
+     */
+    @Test
+    void anAllDepartmentsGrantNeverGivesTheImportPermissions() {
+        AccessContext wide =
+                user(AccessContext.Grant.allDepartments(EnumSet.of(IMPORT_LOAD, IMPORT_ACCEPT, RESULT_READ)));
+
+        assertThat(wide.hasPermission(SEROLOGY, RESULT_READ)).isTrue();
+        for (UUID department : List.of(HAEM_CHEM, SEROLOGY, RESTRICTED)) {
+            assertThat(wide.permissionsIn(department))
+                    .as("no import permission in %s", department)
+                    .doesNotContain(IMPORT_LOAD, IMPORT_ACCEPT);
+        }
+        assertThat(wide.hasPermission(IMPORT_LOAD)).isFalse();
+        assertThat(wide.hasPermission(IMPORT_ACCEPT)).isFalse();
+
+        AccessContext department =
+                user(AccessContext.Grant.inDepartment(SEROLOGY, EnumSet.of(IMPORT_LOAD, IMPORT_ACCEPT, RESULT_READ)));
+        assertThat(department.permissionsIn(SEROLOGY))
+                .as("positive control")
+                .containsExactlyInAnyOrder(IMPORT_LOAD, IMPORT_ACCEPT, RESULT_READ);
     }
 
     /**

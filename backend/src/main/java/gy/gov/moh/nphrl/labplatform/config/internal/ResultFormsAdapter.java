@@ -2,6 +2,7 @@ package gy.gov.moh.nphrl.labplatform.config.internal;
 
 import com.networknt.schema.Error;
 import com.networknt.schema.Schema;
+import gy.gov.moh.nphrl.labplatform.config.ImportProjection;
 import gy.gov.moh.nphrl.labplatform.config.ResultForms;
 import gy.gov.moh.nphrl.labplatform.config.internal.ConfigCatalog.TestView;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
@@ -80,6 +81,25 @@ class ResultFormsAdapter implements ResultForms {
                 .distinct()
                 .sorted(Comparator.comparing(AttributeError::pointer).thenComparing(AttributeError::keyword))
                 .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public ImportProjection importProjection(ResultForm form) {
+        // The stored copy is jsonb, which does not keep the order of an object's keys; the projection is in the form's
+        // order, so it is computed from the version's file as loaded at start (the same bytes, checksum-checked).
+        FormSchema stored = schemas.findById(form.formSchemaId())
+                .orElseThrow(() -> new IllegalStateException("The form schema is not visible."));
+        ConfigFiles files = catalog.files()
+                .orElseThrow(() -> new IllegalStateException("The department configuration has not been loaded."));
+        JsonNode schema = departments
+                .findById(stored.getDepartmentId())
+                .flatMap(department -> files.department(department.getCode()))
+                .flatMap(department -> department.test(form.testCode()))
+                .map(test -> test.versions().get(stored.getVersion()))
+                .map(ConfigFiles.FormVersion::schema)
+                .orElseThrow(() -> new IllegalStateException("The form version is not in the configuration files."));
+        return ImportProjections.of(schema, form.isolatesField());
     }
 
     @Override

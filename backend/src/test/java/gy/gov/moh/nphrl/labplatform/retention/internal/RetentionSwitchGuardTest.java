@@ -103,6 +103,27 @@ class RetentionSwitchGuardTest {
         }
     }
 
+    /**
+     * Both the resolved schedule and the bound record are walked when they differ (the second walk is skipped only for
+     * the same text): a rare value on either side alone stops the start (code review round 3, suggestion 2).
+     */
+    @Test
+    void aRareValueOnEitherSideAloneIsRefused() {
+        for (boolean rareInTheRecord : List.of(true, false)) {
+            String inTheRecord = rareInTheRecord ? DAILY_IN_JANUARY_ONLY : RetentionProperties.DEFAULT_CRON;
+            String inTheEnvironment = rareInTheRecord ? RetentionProperties.DEFAULT_CRON : DAILY_IN_JANUARY_ONLY;
+            MockEnvironment environment =
+                    new MockEnvironment().withProperty("labplatform.retention.cron", inTheEnvironment);
+
+            assertThat(catchThrowable(() ->
+                            new RetentionSwitchGuard(new RetentionProperties(inTheRecord, null, null), environment)))
+                    .as("rare in the record: %s", rareInTheRecord)
+                    .isInstanceOf(RetentionStartRefusedException.class)
+                    .hasMessage(
+                            RetentionSwitchGuard.CADENCE_REFUSED + " " + RetentionSwitchGuard.CADENCE_REFUSED_ACTION);
+        }
+    }
+
     @Test
     void theTwoExemptProfilesAcceptARareSchedule() {
         for (String profile : List.of("test", "ci")) {

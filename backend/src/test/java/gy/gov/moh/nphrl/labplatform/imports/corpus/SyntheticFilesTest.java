@@ -133,7 +133,7 @@ class SyntheticFilesTest {
         List<String> names = corpus().stream().map(CorpusFile::name).toList();
         assertThat(names).as("file names").doesNotHaveDuplicates();
         assertThat(new TreeSet<>(names)).isEqualTo(new TreeSet<>(CLAIMS.keySet()));
-        assertThat(names).as("15 synthetic and 74 hostile files").hasSize(89);
+        assertThat(names).as("15 synthetic and 75 hostile files").hasSize(90);
         assertThat(VALID_AS_WRITTEN).allSatisfy(name -> assertThat(names).contains(name));
     }
 
@@ -632,6 +632,7 @@ class SyntheticFilesTest {
                 file -> supplementaryRecord(file, 65_537, 65_536, "file: RECORD_TOO_LONG"));
         claims.put("header/duplicate-name.csv", SyntheticFilesTest::duplicateHeaderName);
         claims.put("header/empty-name.csv", SyntheticFilesTest::emptyHeaderName);
+        claims.put("header/blank-first-record.csv", SyntheticFilesTest::blankFirstRecord);
         claims.put("numbers/out-of-bounds.csv", SyntheticFilesTest::outOfBounds);
         claims.put("formula/leading-signs.csv", SyntheticFilesTest::leadingSigns);
 
@@ -815,7 +816,7 @@ class SyntheticFilesTest {
         assertThat(records.getFirst().cells())
                 .isEqualTo(CorpusChecks.specs().get("hiv_rapid").header())
                 .isNotEqualTo(CorpusChecks.specs().get("dengue_igm").header());
-        Pattern marker = Pattern.compile("X(NAME|ADDR|PHONE|NOTE|DOB|DOCTOR|STAFF)[- ][0-9]{4}|90000001");
+        Pattern marker = HostileFiles.MARKERS;
         List<String> cells = records.subList(1, records.size()).stream()
                 .flatMap(record -> record.cells().stream())
                 .toList();
@@ -1183,6 +1184,17 @@ class SyntheticFilesTest {
                 .isEqualTo(1);
         assertThat(header.getLast()).isNotEmpty();
         assertThat(new HashSet<>(header)).hasSameSizeAs(header);
+    }
+
+    /**
+     * A blank first record, then the glucose template, refuses the file at the header (approved (a); DEFERRED 88): the
+     * header is the first record, blank or not.
+     */
+    private static void blankFirstRecord(CorpusFile file) {
+        problemsAre(file, "header: NOT_THE_TEMPLATE");
+        assertThat(records(file).getFirst().cells()).containsExactly("");
+        assertThat(new String(file.bytes(), java.nio.charset.StandardCharsets.UTF_8))
+                .isEqualTo("\r\n" + SyntheticFiles.templateText("glucose"));
     }
 
     private static void outOfBounds(CorpusFile file) {

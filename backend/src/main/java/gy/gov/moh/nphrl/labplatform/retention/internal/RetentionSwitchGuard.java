@@ -120,7 +120,10 @@ class RetentionSwitchGuard {
             log.warn(SWITCHED_OFF_WARNING);
             return;
         }
-        if (!exempt && (firesTooSeldom(schedule) || firesTooSeldom(properties.cron()))) {
+        // The bound record is walked only when it differs from the resolved schedule (same text, same answer).
+        if (!exempt
+                && (firesTooSeldom(schedule)
+                        || (!schedule.equals(properties.cron()) && firesTooSeldom(properties.cron())))) {
             throw new RetentionStartRefusedException(CADENCE_REFUSED, CADENCE_REFUSED_ACTION);
         }
     }

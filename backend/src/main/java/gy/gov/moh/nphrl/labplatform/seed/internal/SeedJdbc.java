@@ -116,6 +116,13 @@ class SeedJdbc {
          */
         ALERT_EVENT("alert_event"),
         /**
+         * Loads of results from files (main-application plan 5c (l), S5.3): the seed writes none. Registered for the
+         * refusal check (a non-synthetic load makes the seed refuse) and the schema comparison; a reset deletes the
+         * synthetic loads and their staged rows through {@code imports.SyntheticLoads} ({@link ImportsSeedComponent}),
+         * never here. This literal is the one place outside the imports module that names the table (K5).
+         */
+        IMPORT_BATCH("import_batch"),
+        /**
          * The seed's made-up facilities (V30, D66): written and reset by {@link MadeUpFacilitiesSeed}, after every
          * synthetic sample is gone. Left out of the refusal check, because the real facilities are rightly
          * non-synthetic.

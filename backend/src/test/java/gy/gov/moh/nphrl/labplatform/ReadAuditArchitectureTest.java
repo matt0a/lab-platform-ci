@@ -501,7 +501,27 @@ class ReadAuditArchitectureTest {
                     "the dev seed's constant: the JDBC types of the patient insert's parameters"),
             Map.entry(
                     APP + "seed.internal.SeedJdbc.INSERT_PATIENT",
-                    "the dev seed's constant: the SQL of the patient insert, holds no code"));
+                    "the dev seed's constant: the SQL of the patient insert, holds no code"),
+            // Stage 5, loads of results from files (S5.3, S5.4; unit S5-U2).
+            Map.entry(
+                    APP + "imports.internal.ImportRowJdbc$StagedRow.accessionNo",
+                    "a persistence record of a staged row (import_row): the accession number read from the uploaded"
+                            + " file, kept only when it named a sample of the load's department, written to and read"
+                            + " from the table. Not annotated, as SampleLookup$SampleRef: an identified record must"
+                            + " implement AuditedRecord, whose id and department code a staged row (keyed by its load"
+                            + " and row number) does not hold. It can never be answered: rule 2 refuses any declared"
+                            + " answer that reaches a net-caught component without @PatientIdentifier; and rule 1 holds"
+                            + " its toString() to print no accession number (its override prints the row number and the"
+                            + " class only). The preview of staged rows (S5.11) answers them through an identified answer"
+                            + " record of its own, audited before its answer"),
+            Map.entry(
+                    APP + "config.ImportProfiles$ColumnType.ACCESSION_NO",
+                    "an enum constant: the type of a profile column that holds the accession number; it names the"
+                            + " column, holds no number"),
+            Map.entry(
+                    APP + "config.internal.ImportProfileReader.ACCESSION_NO",
+                    "a constant: the header and field name accession_no of the profiles' first column, holds no"
+                            + " number"));
 
     /** The data generator's package: the only one whose records {@link #TO_STRING_REVIEWED} may hold (round 2). */
     static final String SEED_PACKAGE = APP + "seed.";

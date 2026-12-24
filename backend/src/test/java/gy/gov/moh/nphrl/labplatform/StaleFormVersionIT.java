@@ -130,14 +130,24 @@ class StaleFormVersionIT extends SamplesAndResultsApiSupport {
                 .isEqualTo(2);
     }
 
-    /** A copy of the real configuration with {@code hiv_rapid.v2} added and made current; returns its location. */
+    /**
+     * A copy of the real configuration with {@code hiv_rapid.v2} added and made current; returns its location. The
+     * import profiles ({@code imports/}, main-application plan S5.4) are left out, as {@code ConfigTree.copyOfRealConfig}
+     * leaves them out: a form version made current here has no profile, and the strict profile check at start would
+     * refuse the tree for a reason that is not this test's (Erratum 2 to section 5c, E59).
+     */
     private static String configCopy() {
         Path source = Path.of("src/main/resources/config");
         try {
             Path target = Files.createTempDirectory("stale-form-version-config");
             try (Stream<Path> files = Files.walk(source)) {
                 for (Path file : files.toList()) {
-                    Path copy = target.resolve(source.relativize(file).toString());
+                    Path relative = source.relativize(file);
+                    if (relative.getNameCount() > 0
+                            && relative.getName(0).toString().equals("imports")) {
+                        continue;
+                    }
+                    Path copy = target.resolve(relative.toString());
                     if (Files.isDirectory(file)) {
                         Files.createDirectories(copy);
                     } else {
