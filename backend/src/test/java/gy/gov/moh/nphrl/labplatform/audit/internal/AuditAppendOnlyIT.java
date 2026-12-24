@@ -1,0 +1,500 @@
+package gy.gov.moh.nphrl.labplatform.audit.internal;
+
+import static gy.gov.moh.nphrl.labplatform.audit.internal.AppendOnlyAuditDatabase.DELETER;
+import static gy.gov.moh.nphrl.labplatform.audit.internal.AppendOnlyAuditDatabase.NO_PRIVILEGE;
+import static gy.gov.moh.nphrl.labplatform.audit.internal.AppendOnlyAuditDatabase.OWNER;
+import static gy.gov.moh.nphrl.labplatform.audit.internal.AppendOnlyAuditDatabase.RAISED;
+import static gy.gov.moh.nphrl.labplatform.audit.internal.AppendOnlyAuditDatabase.RUNTIME;
+import static gy.gov.moh.nphrl.labplatform.audit.internal.AppendOnlyAuditDatabase.RUNTIME_GROUP;
+import static gy.gov.moh.nphrl.labplatform.audit.internal.AppendOnlyAuditDatabase.count;
+import static gy.gov.moh.nphrl.labplatform.audit.internal.AppendOnlyAuditDatabase.execute;
+import static gy.gov.moh.nphrl.labplatform.audit.internal.AppendOnlyAuditDatabase.exists;
+import static gy.gov.moh.nphrl.labplatform.audit.internal.AppendOnlyAuditDatabase.insertAuditRow;
+import static gy.gov.moh.nphrl.labplatform.audit.internal.AppendOnlyAuditDatabase.one;
+import static gy.gov.moh.nphrl.labplatform.audit.internal.AppendOnlyAuditDatabase.purge;
+import static gy.gov.moh.nphrl.labplatform.audit.internal.AppendOnlyAuditDatabase.refusal;
+import static gy.gov.moh.nphrl.labplatform.audit.internal.AppendOnlyAuditDatabase.update;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.SQLWarning;
+import java.sql.Savepoint;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * The audit log is append-only at the database, for every account (main-application plan M4.2; section 5d, part (d),
+ * as changed by Erratum 1, items E6 to E8). On a container of its own with accounts the test creates
+ * ({@link AppendOnlyAuditDatabase}): the owner {@code labplatform_owner}, not a superuser, which ran every migration;
+ * the runtime login {@code labplatform_app}, a member of the group role {@code labplatform_runtime} that the
+ * migration's grants name; and {@code labplatform_deleter}, which holds {@code DELETE} on {@code audit_event} without
+ * owning it.
+ *
+ * <p>Every case works inside transactions it rolls back, except the two that need a committed row or table, which
+ * name only their own rows; so the cases do not depend on each other's rows, and counts are read before and after.
+ */
+class AuditAppendOnlyIT {
+
+    private static final String APPEND_ONLY = "audit_event is append-only";
+    private static final String FLOOR = "the cutoff is younger than the category's floor";
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    private static AppendOnlyAuditDatabase database;
+
+    @BeforeAll
+    static void startTheDatabase() throws SQLException {
+        database = AppendOnlyAuditDatabase.start();
+    }
+
+    @AfterAll
+    static void stopTheDatabase() {
+        if (database != null) {
+            database.close();
+        }
+    }
+
+    // ---- Who owns what (Erratum 1, E6), and ANALYZE without MAINTAIN (E8, row 8.1) ----
+
+    @Test
+    void theOwnerWhoMigratedOwnsTheAuditTablesAndThePurgeFunctionAndIsNoSuperuser() throws SQLException {
+        try (Connection superuser = database.superuser()) {
+            assertThat(one(
+                            superuser,
+                            "SELECT relowner::regrole::text FROM pg_class WHERE oid = 'public.audit_event'::regclass"))
+                    .isEqualTo(OWNER);
+            assertThat(one(
+                            superuser,
+                            "SELECT relowner::regrole::text FROM pg_class"
+                                    + " WHERE oid = 'public.audit_read_action'::regclass"))
+                    .isEqualTo(OWNER);
+            assertThat(one(superuser, "SELECT rolsuper FROM pg_roles WHERE rolname = ?", OWNER))
+                    .isEqualTo("f");
+            assertThat(one(
+                            superuser,
+                            "SELECT proowner::regrole::text || ' ' || prosecdef FROM pg_proc"
+                                    + " WHERE oid = 'public.labplatform_audit_purge(text, timestamptz, uuid, uuid)'"
+                                    + "::regprocedure"))
+                    .isEqualTo(OWNER + " true");
+        }
+    }
+
+    @Test
+    void analyseOfTheAuditLogByTheRuntimeAccountWarnsAndDoesNotFail() throws SQLException {
+        try (Connection runtime = database.as(RUNTIME);
+                Statement statement = runtime.createStatement()) {
+            runtime.setAutoCommit(true);
+            statement.execute("ANALYZE audit_event");
+            SQLWarning warning = statement.getWarnings();
+            assertThat((Throwable) warning).as("a WARNING, no error").isNotNull();
+            assertThat(warning.getMessage())
+                    .contains("permission denied to analyze")
+                    .contains("audit_event");
+
+            // The control: a table where the runtime role holds MAINTAIN is analysed without a warning.
+            statement.clearWarnings();
+            statement.execute("ANALYZE department");
+            assertThat((Throwable) statement.getWarnings()).isNull();
+        }
+    }
+
+    // ---- The runtime account ----
+
+    @Test
+    void theRuntimeAccountCannotUpdateDeleteOrTruncateTheLog() throws SQLException {
+        try (Connection runtime = database.as(RUNTIME)) {
+            for (String change : List.of(
+                    "UPDATE audit_event SET action = 'EXPORT_CREATED' WHERE id = ?",
+                    "DELETE FROM audit_event WHERE id = ?",
+                    "TRUNCATE audit_event")) {
+                UUID row = insertAuditRow(runtime, "SAMPLE_REGISTERED", "now()");
+                SQLException refused = change.contains("?") ? refusal(runtime, change, row) : refusal(runtime, change);
+                assertThat(refused.getSQLState()).as(change).isEqualTo(NO_PRIVILEGE);
+            }
+        }
+    }
+
+    @Test
+    void theRuntimeAccountMaySetThePurgeSettingAndStillCannotDelete() throws SQLException {
+        try (Connection runtime = database.as(RUNTIME)) {
+            UUID row = insertAuditRow(runtime, "SAMPLE_REGISTERED", "now()");
+            execute(runtime, "SET LOCAL labplatform.audit_purge = 'on'");
+            assertThat(one(runtime, "SELECT current_setting('labplatform.audit_purge')"))
+                    .isEqualTo("on");
+            SQLException refused = refusal(runtime, "DELETE FROM audit_event WHERE id = ?", row);
+            assertThat(refused.getSQLState()).isEqualTo(NO_PRIVILEGE);
+        }
+    }
+
+    @Test
+    void theRuntimeAccountCannotSwitchTheTriggersOff() throws SQLException {
+        try (Connection runtime = database.as(RUNTIME)) {
+            SQLException refused = refusal(runtime, "ALTER TABLE audit_event DISABLE TRIGGER ALL");
+            assertThat(refused.getSQLState()).isEqualTo(NO_PRIVILEGE);
+            assertThat(refused.getMessage()).contains("must be owner");
+        }
+    }
+
+    @Test
+    void theRuntimeAccountInsertsWithOnConflictDoNothing() throws SQLException {
+        try (Connection runtime = database.as(RUNTIME)) {
+            UUID event = UUID.randomUUID();
+            String insert = "INSERT INTO audit_event (id, event_id, occurred_at, action, entity_type, diff)"
+                    + " VALUES (?, ?, now(), 'SAMPLE_REGISTERED', 'SAMPLE', '{}') ON CONFLICT (event_id) DO NOTHING";
+            assertThat(update(runtime, insert, UUID.randomUUID(), event)).isEqualTo(1);
+            assertThat(update(runtime, insert, UUID.randomUUID(), event)).isZero();
+            assertThat(count(runtime, "SELECT count(*) FROM audit_event WHERE event_id = ?", event))
+                    .isEqualTo(1);
+            runtime.rollback();
+        }
+    }
+
+    @Test
+    void theRuntimeRoleHoldsExactlyItsRightsOnTheAuditObjects() throws SQLException {
+        try (Connection superuser = database.superuser()) {
+            for (String role : List.of(RUNTIME_GROUP, RUNTIME)) {
+                assertThat(privileges(superuser, role, "audit_event")).as(role).containsExactly("SELECT", "INSERT");
+                assertThat(privileges(superuser, role, "audit_read_action"))
+                        .as(role)
+                        .containsExactly("SELECT");
+                assertThat(privileges(superuser, role, "flyway_schema_history"))
+                        .as(role)
+                        .containsExactly("SELECT");
+                assertThat(privileges(superuser, role, "department"))
+                        .as(role)
+                        .containsExactly("SELECT", "INSERT", "UPDATE", "DELETE", "MAINTAIN");
+                assertThat(one(
+                                superuser,
+                                "SELECT has_function_privilege(?, 'public.labplatform_audit_purge(text, timestamptz,"
+                                        + " uuid, uuid)', 'EXECUTE')",
+                                role))
+                        .as(role)
+                        .isEqualTo("t");
+            }
+            // A login outside the group stands for PUBLIC: no EXECUTE on the purge function.
+            assertThat(one(
+                            superuser,
+                            "SELECT has_function_privilege(?, 'public.labplatform_audit_purge(text, timestamptz, uuid,"
+                                    + " uuid)', 'EXECUTE')",
+                            DELETER))
+                    .isEqualTo("f");
+        }
+    }
+
+    @Test
+    void aTableTheOwnerCreatesAfterwardsGivesTheRuntimeAccountItsRights() throws SQLException {
+        try (Connection owner = database.as(OWNER)) {
+            execute(owner, "CREATE TABLE m42_default_privileges_probe (id integer PRIMARY KEY, label text)");
+            owner.commit();
+        }
+        try (Connection runtime = database.as(RUNTIME)) {
+            assertThat(update(runtime, "INSERT INTO m42_default_privileges_probe VALUES (1, 'a')"))
+                    .isEqualTo(1);
+            assertThat(update(runtime, "UPDATE m42_default_privileges_probe SET label = 'b' WHERE id = 1"))
+                    .isEqualTo(1);
+            assertThat(count(runtime, "SELECT count(*) FROM m42_default_privileges_probe"))
+                    .isEqualTo(1);
+            assertThat(update(runtime, "DELETE FROM m42_default_privileges_probe WHERE id = 1"))
+                    .isEqualTo(1);
+            runtime.commit();
+        }
+        try (Connection superuser = database.superuser()) {
+            assertThat(privileges(superuser, RUNTIME_GROUP, "m42_default_privileges_probe"))
+                    .containsExactly("SELECT", "INSERT", "UPDATE", "DELETE", "MAINTAIN");
+        } finally {
+            try (Connection owner = database.as(OWNER)) {
+                execute(owner, "DROP TABLE m42_default_privileges_probe");
+                owner.commit();
+            }
+        }
+    }
+
+    // ---- The owner, and a role that holds DELETE without owning ----
+
+    @Test
+    void theOwnerIsRefusedEveryChangeWithoutTheSetting() throws SQLException {
+        try (Connection owner = database.as(OWNER)) {
+            for (String change : List.of(
+                    "UPDATE audit_event SET action = 'EXPORT_CREATED' WHERE id = ?",
+                    "DELETE FROM audit_event WHERE id = ?",
+                    "TRUNCATE audit_event")) {
+                UUID row = insertAuditRow(owner, "SAMPLE_REGISTERED", "now()");
+                SQLException refused = change.contains("?") ? refusal(owner, change, row) : refusal(owner, change);
+                assertThat(refused.getSQLState()).as(change).isEqualTo(RAISED);
+                assertThat(refused.getMessage()).as(change).contains(APPEND_ONLY);
+            }
+        }
+    }
+
+    /**
+     * The setting counts only as exactly {@code 'on'} in the current transaction (Erratum 1, E7): another value is
+     * refused, a value that ended with its transaction (it then reads {@code ''}) is refused, and only {@code 'on'}
+     * lets the owner through, which shows the refusals above come from the setting and not from something else.
+     */
+    @Test
+    void theSettingOpensOnlyWithOnInTheSameTransaction() throws SQLException {
+        try (Connection owner = database.as(OWNER)) {
+            UUID row = insertAuditRow(owner, "SAMPLE_REGISTERED", "now()");
+            execute(owner, "SET LOCAL labplatform.audit_purge = 'true'");
+            assertThat(refusal(owner, "DELETE FROM audit_event WHERE id = ?", row)
+                            .getMessage())
+                    .contains(APPEND_ONLY);
+
+            execute(owner, "SET LOCAL labplatform.audit_purge = 'on'");
+            owner.commit();
+            row = insertAuditRow(owner, "SAMPLE_REGISTERED", "now()");
+            assertThat(one(owner, "SELECT current_setting('labplatform.audit_purge', true)"))
+                    .as("a setting that ended with its transaction")
+                    .isEmpty();
+            assertThat(refusal(owner, "DELETE FROM audit_event WHERE id = ?", row)
+                            .getMessage())
+                    .contains(APPEND_ONLY);
+
+            row = insertAuditRow(owner, "SAMPLE_REGISTERED", "now()");
+            execute(owner, "SET LOCAL labplatform.audit_purge = 'on'");
+            assertThat(update(owner, "DELETE FROM audit_event WHERE id = ?", row))
+                    .isEqualTo(1);
+            owner.rollback();
+        }
+    }
+
+    @Test
+    void aRoleWithDeleteThatIsNotTheOwnerIsRefusedEvenWithTheSetting() throws SQLException {
+        try (Connection superuser = database.superuser()) {
+            execute(superuser, "GRANT SELECT, INSERT, DELETE ON audit_event TO " + DELETER);
+        }
+        try (Connection deleter = database.as(DELETER)) {
+            UUID row = insertAuditRow(deleter, "SAMPLE_REGISTERED", "now()");
+            execute(deleter, "SET LOCAL labplatform.audit_purge = 'on'");
+            SQLException refused = refusal(deleter, "DELETE FROM audit_event WHERE id = ?", row);
+            assertThat(refused.getSQLState()).isEqualTo(RAISED);
+            assertThat(refused.getMessage()).contains(APPEND_ONLY);
+        } finally {
+            try (Connection superuser = database.superuser()) {
+                execute(superuser, "REVOKE SELECT, INSERT, DELETE ON audit_event FROM " + DELETER);
+            }
+        }
+    }
+
+    // ---- The purge function ----
+
+    @Test
+    void aCutoffInsideEitherFloorRaisesAndDeletesNothing() throws SQLException {
+        try (Connection runtime = database.as(RUNTIME)) {
+            UUID read = insertAuditRow(runtime, "SAMPLE_VIEWED", "now() - interval '3 years'");
+            UUID other = insertAuditRow(runtime, "EXPORT_CREATED", "now() - interval '12 years'");
+            long purgeRows = purgeRows(runtime);
+            for (String[] call : List.of(
+                    new String[] {"READ", "now() - interval '2 years' + interval '1 day'"},
+                    new String[] {"OTHER", "now() - interval '10 years' + interval '1 day'"})) {
+                Savepoint before = runtime.setSavepoint();
+                UUID record = UUID.randomUUID();
+                SQLException refused = catchThrowableOfType(
+                        SQLException.class, () -> purge(runtime, call[0], call[1], record, UUID.randomUUID()));
+                assertThat((Throwable) refused)
+                        .as(call[0] + " inside its floor")
+                        .isNotNull();
+                assertThat(refused.getMessage()).contains(FLOOR);
+                runtime.rollback(before);
+                assertThat(exists(runtime, read)).isTrue();
+                assertThat(exists(runtime, other)).isTrue();
+                assertThat(exists(runtime, record)).isFalse();
+                assertThat(purgeRows(runtime)).isEqualTo(purgeRows);
+            }
+            runtime.rollback();
+        }
+    }
+
+    @Test
+    void aReadPurgeDeletesOnlyOlderReadRowsAndRecordsItself() throws SQLException {
+        try (Connection runtime = database.as(RUNTIME)) {
+            UUID oldRead = insertAuditRow(runtime, "SAMPLE_VIEWED", "now() - interval '3 years'");
+            UUID oldList = insertAuditRow(runtime, "RESULTS_LISTED", "now() - interval '5 years'");
+            UUID youngRead = insertAuditRow(runtime, "RESULT_VIEWED", "now() - interval '1 year'");
+            UUID oldOther = insertAuditRow(runtime, "EXPORT_CREATED", "now() - interval '3 years'");
+            String cutoff = "now() - interval '2 years' - interval '1 day'";
+            long expected = count(
+                    runtime,
+                    "SELECT count(*) FROM audit_event WHERE occurred_at < " + cutoff
+                            + " AND action IN (SELECT action FROM audit_read_action)");
+            long purgeRows = purgeRows(runtime);
+            UUID record = UUID.randomUUID();
+            UUID event = UUID.randomUUID();
+
+            long deleted = purge(runtime, "READ", cutoff, record, event);
+
+            assertThat(deleted).isEqualTo(expected).isGreaterThanOrEqualTo(2);
+            assertThat(exists(runtime, oldRead)).isFalse();
+            assertThat(exists(runtime, oldList)).isFalse();
+            assertThat(exists(runtime, youngRead)).isTrue();
+            assertThat(exists(runtime, oldOther)).isTrue();
+            assertPurgeRecord(runtime, record, event, "READ", deleted);
+            assertThat(purgeRows(runtime)).isEqualTo(purgeRows + 1);
+            // The function switched its setting off before it returned (Erratum 1, E7).
+            assertThat(one(runtime, "SELECT current_setting('labplatform.audit_purge', true)"))
+                    .isEqualTo("off");
+            runtime.rollback();
+        }
+    }
+
+    @Test
+    void anOtherPurgeDeletesOnlyOlderRowsOfEveryOtherAction() throws SQLException {
+        try (Connection runtime = database.as(RUNTIME)) {
+            UUID oldOther = insertAuditRow(runtime, "EXPORT_CREATED", "now() - interval '12 years'");
+            UUID youngOther = insertAuditRow(runtime, "RESULT_RECORDED", "now() - interval '9 years'");
+            UUID oldRead = insertAuditRow(runtime, "SAMPLE_VIEWED", "now() - interval '12 years'");
+            String cutoff = "now() - interval '10 years' - interval '1 day'";
+            long expected = count(
+                    runtime,
+                    "SELECT count(*) FROM audit_event WHERE occurred_at < " + cutoff
+                            + " AND action NOT IN (SELECT action FROM audit_read_action)");
+            UUID record = UUID.randomUUID();
+            UUID event = UUID.randomUUID();
+
+            long deleted = purge(runtime, "OTHER", cutoff, record, event);
+
+            assertThat(deleted).isEqualTo(expected).isGreaterThanOrEqualTo(1);
+            assertThat(exists(runtime, oldOther)).isFalse();
+            assertThat(exists(runtime, youngOther)).isTrue();
+            assertThat(exists(runtime, oldRead)).isTrue();
+            assertPurgeRecord(runtime, record, event, "OTHER", deleted);
+            runtime.rollback();
+        }
+    }
+
+    @Test
+    void theDeletionAndItsRecordRollBackTogether() throws SQLException {
+        UUID oldRead;
+        try (Connection runtime = database.as(RUNTIME)) {
+            oldRead = insertAuditRow(runtime, "SAMPLE_LOOKED_UP", "now() - interval '4 years'");
+            runtime.commit();
+        }
+        UUID record = UUID.randomUUID();
+        try (Connection runtime = database.as(RUNTIME)) {
+            long purgeRows = purgeRows(runtime);
+            assertThat(purge(runtime, "READ", "now() - interval '3 years'", record, UUID.randomUUID()))
+                    .isGreaterThanOrEqualTo(1);
+            assertThat(exists(runtime, oldRead)).isFalse();
+            assertThat(exists(runtime, record)).isTrue();
+            runtime.rollback();
+
+            assertThat(exists(runtime, oldRead)).as("the deleted row is back").isTrue();
+            assertThat(exists(runtime, record))
+                    .as("the purge's own row is gone")
+                    .isFalse();
+            assertThat(purgeRows(runtime)).isEqualTo(purgeRows);
+            runtime.rollback();
+        }
+    }
+
+    /**
+     * A caller's temporary table named like one the function reads does not change which rows it deletes: the
+     * function names every table with its schema and puts {@code pg_temp} last. The runtime account still holds
+     * {@code TEMPORARY} here (left to {@code PUBLIC}), so the function is tested on its own; the temporary table is
+     * readable by everyone, as an attacker would make it.
+     */
+    @Test
+    void aTemporaryTableCannotStandInForTheReadActions() throws SQLException {
+        try (Connection runtime = database.as(RUNTIME)) {
+            UUID oldRead = insertAuditRow(runtime, "SAMPLE_VIEWED", "now() - interval '3 years'");
+            UUID otherWithinItsFloor = insertAuditRow(runtime, "EXPORT_CREATED", "now() - interval '3 years'");
+            execute(runtime, "CREATE TEMPORARY TABLE audit_read_action (action text)");
+            execute(runtime, "INSERT INTO pg_temp.audit_read_action VALUES ('SAMPLE_VIEWED'), ('EXPORT_CREATED')");
+            execute(runtime, "GRANT SELECT ON pg_temp.audit_read_action TO PUBLIC");
+
+            purge(
+                    runtime,
+                    "READ",
+                    "now() - interval '2 years' - interval '1 day'",
+                    UUID.randomUUID(),
+                    UUID.randomUUID());
+
+            assertThat(exists(runtime, oldRead)).isFalse();
+            assertThat(exists(runtime, otherWithinItsFloor))
+                    .as("an OTHER row younger than 10 years, listed only in the temporary table")
+                    .isTrue();
+            runtime.rollback();
+        }
+    }
+
+    // ---- One account (app_role empty) ----
+
+    /**
+     * With {@code app_role} empty the migration runs on one account (the container's superuser, as in {@code dev},
+     * {@code demo} and CI), grants nothing, and the trigger still refuses that account's {@code UPDATE}.
+     */
+    @Test
+    void withOneAccountTheMigrationGrantsNothingAndTheTriggerStillRefuses() throws SQLException {
+        try (Connection superuser = database.superuser()) {
+            execute(superuser, "CREATE DATABASE one_account");
+        }
+        AppendOnlyAuditDatabase.migrate(
+                database.url("one_account"), database.superuserName(), database.superuserPassword(), "");
+        try (Connection single = database.superuser("one_account")) {
+            assertThat(one(
+                            single,
+                            "SELECT relowner::regrole::text FROM pg_class WHERE oid = 'public.audit_event'::regclass"))
+                    .isEqualTo(database.superuserName());
+            assertThat(privileges(single, RUNTIME_GROUP, "audit_event")).isEmpty();
+            assertThat(privileges(single, RUNTIME_GROUP, "department")).isEmpty();
+            assertThat(one(
+                            single,
+                            "SELECT has_function_privilege(?, 'public.labplatform_audit_purge(text, timestamptz, uuid,"
+                                    + " uuid)', 'EXECUTE')",
+                            RUNTIME_GROUP))
+                    .isEqualTo("f");
+
+            single.setAutoCommit(false);
+            UUID row = insertAuditRow(single, "SAMPLE_REGISTERED", "now()");
+            SQLException refused =
+                    refusal(single, "UPDATE audit_event SET action = 'EXPORT_CREATED' WHERE id = ?", row);
+            assertThat(refused.getSQLState()).isEqualTo(RAISED);
+            assertThat(refused.getMessage()).contains(APPEND_ONLY);
+        }
+    }
+
+    // ---- helpers ----
+
+    /** The table privileges {@code role} holds on {@code table}, in a fixed order. */
+    private static List<String> privileges(Connection connection, String role, String table) throws SQLException {
+        List<String> held = new ArrayList<>();
+        for (String privilege :
+                List.of("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN")) {
+            if ("t"
+                    .equals(one(
+                            connection, "SELECT has_table_privilege(?, ?, ?)", role, "public." + table, privilege))) {
+                held.add(privilege);
+            }
+        }
+        return held;
+    }
+
+    private static long purgeRows(Connection connection) throws SQLException {
+        return count(connection, "SELECT count(*) FROM audit_event WHERE action = 'AUDIT_PURGED'");
+    }
+
+    private static void assertPurgeRecord(Connection connection, UUID record, UUID event, String category, long rows)
+            throws SQLException {
+        assertThat(one(
+                        connection,
+                        "SELECT concat_ws('|', event_id, action, entity_type, coalesce(actor_id::text, 'none'),"
+                                + " coalesce(entity_id::text, 'none'), coalesce(department_id::text, 'none'))"
+                                + " FROM audit_event WHERE id = ?",
+                        record))
+                .isEqualTo(event + "|AUDIT_PURGED|AUDIT_LOG|none|none|none");
+        JsonNode diff = JSON.readTree(one(connection, "SELECT diff::text FROM audit_event WHERE id = ?", record));
+        assertThat(diff.propertyNames()).containsExactlyInAnyOrder("category", "cutoff", "rows", "source");
+        assertThat(diff.get("category").asString()).isEqualTo(category);
+        assertThat(diff.get("rows").asLong()).isEqualTo(rows);
+        assertThat(diff.get("source").asString()).isEqualTo("audit-purge");
+        assertThat(diff.get("cutoff").isString()).isTrue();
+    }
+}
