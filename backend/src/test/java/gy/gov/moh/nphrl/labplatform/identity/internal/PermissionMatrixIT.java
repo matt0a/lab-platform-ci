@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import gy.gov.moh.nphrl.labplatform.MigrationVersions;
 import gy.gov.moh.nphrl.labplatform.TestcontainersConfiguration;
 import gy.gov.moh.nphrl.labplatform.config.SeededDepartments;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -183,6 +184,55 @@ class PermissionMatrixIT {
                 .collect(Collectors.toMap(Role::getCode, Role::getPermissionCodes));
 
         assertThat(sorted(fromEntities)).isEqualTo(sorted(EXPECTED));
+    }
+
+    /**
+     * Each laboratory-data write and the read it presupposes (privacy review of unit M3-U2's fix, NOTE 2). The by-id
+     * write paths answer 404 unless the caller holds the read OR the path's own write in the record's department
+     * ({@code QcEntryService.enteringRun}, {@code QcReviewService.correctingRun}, {@code QcEntryService.newReading}); a
+     * role holding the write without the read would be told a record exists that it may not read, so that rule is only
+     * as safe as this invariant. Pairs:
+     *
+     * <ul>
+     *   <li>{@code QC_ENTER} and {@code QC_CORRECTIVE_ACTION} need {@code QC_READ}: the QC write paths above.
+     *   <li>{@code RESULT_ENTER} and {@code RESULT_VERIFY} need {@code RESULT_READ}: entering or verifying a result
+     *       one may not read back is meaningless, and the verify path (test-only until verification is built,
+     *       {@code ScopingTestConfiguration.verifyChecked}) answers 404 without {@code RESULT_READ}.
+     *   <li>{@code SAMPLE_REGISTER} needs {@code RESULT_READ}: reading a sample, by id or accession number, needs
+     *       {@code RESULT_READ} (there is no sample-read permission), so a registrar must be able to read what it
+     *       registers.
+     * </ul>
+     *
+     * No other permission is a write with a read beside it: {@code USER_ADMIN} and {@code IDENTITY_STORE_READ} are
+     * all-departments administration with no department read to pair, {@code EXPORT} and the {@code *_READ} codes are
+     * reads, and {@code RESTRICTED_DEPARTMENT_ACCESS} and {@code IDENTIFIED_VIEW} widen what a read shows.
+     */
+    private static final Map<String, String> WRITE_NEEDS_READ = Map.of(
+            "QC_ENTER", "QC_READ",
+            "QC_CORRECTIVE_ACTION", "QC_READ",
+            "RESULT_ENTER", "RESULT_READ",
+            "RESULT_VERIFY", "RESULT_READ",
+            "SAMPLE_REGISTER", "RESULT_READ");
+
+    @Test
+    void everyRoleHoldingALabDataWriteAlsoHoldsItsRead() {
+        assertThat(WRITE_NEEDS_READ.keySet())
+                .as("every laboratory-data write (D36) has its read pair here")
+                .isEqualTo(LAB_DATA_WRITES);
+
+        List<String> violations = new ArrayList<>();
+        sorted(seededMatrix())
+                .forEach((role, permissions) -> WRITE_NEEDS_READ.forEach((write, read) -> {
+                    if (permissions.contains(write) && !permissions.contains(read)) {
+                        violations.add(role + " holds " + write + " without " + read);
+                    }
+                }));
+
+        assertThat(violations)
+                .as("A role with a write but not its read would learn that records exist which it may not read:"
+                        + " QcEntryService.enteringRun (and QcReviewService.correctingRun, QcEntryService.newReading)"
+                        + " answer 404 only without the read AND the write")
+                .isEmpty();
     }
 
     @Test

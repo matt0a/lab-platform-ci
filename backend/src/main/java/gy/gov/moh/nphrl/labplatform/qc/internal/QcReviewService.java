@@ -36,11 +36,12 @@ import org.springframework.web.ErrorResponseException;
  * {@link QcEvaluationService#recordCorrectiveAction}, which takes the per-test QC lock, refuses a run whose review is not
  * OPEN (409, nothing written), writes the action and closes the review, and publishes
  * {@code QcCorrectiveActionRecorded}, audited in the same transaction. A retry with the same key gets the stored
- * response and writes nothing. Checks: a run the caller cannot see is 404, a visible one without
- * {@code QC_CORRECTIVE_ACTION} 403 (Data Entry, Director, and Admin under D36).
+ * response and writes nothing. Checks: a run of a department where the caller
+ * holds neither {@code QC_READ} nor {@code QC_CORRECTIVE_ACTION} is 404, the same as an unknown run; a readable one
+ * without {@code QC_CORRECTIVE_ACTION} 403 (Data Entry, Director, and Admin under D36).
  *
  * <p><b>Reads</b> ({@code QC_READ}) follow the QC readiness contract (plan S2.5) like S2.6a's: the access check first
- * (404 for a lot or action the caller cannot see, 403 for a visible one without {@code QC_READ}), then 503 with
+ * (404 for a lot or action without {@code QC_READ} in its department, the same as an unknown one), then 503 with
  * {@code Retry-After} unless QC is READY and the read's own snapshot holds no unevaluated reading of the test
  * ({@link QcSnapshotGuard}). Each read is one read-only REPEATABLE READ transaction.
  *

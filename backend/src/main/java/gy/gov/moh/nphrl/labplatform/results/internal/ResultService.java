@@ -77,8 +77,9 @@ import tools.jackson.databind.JsonNode;
  *       susceptibility results, audit row and both event publications commit or roll back together.
  * </ol>
  *
- * <p><b>Reads</b> need {@code RESULT_READ}: a department (or result) the caller cannot see is 404 exactly like an
- * unknown one; a visible department without {@code RESULT_READ} is 403.
+ * <p><b>Reads</b> need {@code RESULT_READ}: a department the caller cannot see, and a result of a department where it
+ * lacks {@code RESULT_READ}, are 404 exactly like an unknown one; a department's list read in a department the caller
+ * sees without {@code RESULT_READ} is 403.
  */
 @Service
 class ResultService {

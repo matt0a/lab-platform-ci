@@ -61,17 +61,19 @@ import tools.jackson.databind.JsonNode;
  *
  * <p>Checks, nothing written before the last: the department (403 without {@code QC_ENTER} there, the same for one
  * that does not exist), the test by code among the department's tests (404; a retired test, S2.15, is 409 "This test
- * is no longer offered.", also when adding a level to one of its stored runs), each lot by id among the lots the caller
- * can see (404 for an unknown lot or another department's lot the caller cannot see), the run's time (400 if in the
- * future), then, under the lock, each lot of the run's test and department, in use on the run's date, one per level or
- * kit control, and the value of the right kind (400 with field errors), and only then a numeric value within the test's
- * plausible range (S2.16: the minimum and maximum of the current form's value field, both included; 400 on
- * {@code readings[i].value} or {@code value}, with a message naming the test, the range and the unit, nothing written
- * and no review opened). Adding a level to a run the caller cannot see
- * is 404, and to a visible run without {@code QC_ENTER} 403.
+ * is no longer offered.", also when adding a level to one of its stored runs), each lot by id among the lots of
+ * departments where the caller holds {@code QC_READ} or {@code QC_ENTER} (404 for an unknown lot and for any other
+ * lot, the same answer), the run's time (400 if in the future), then, under the lock, each lot of the run's test and
+ * department, in use on the run's date, one per level or kit control, and the value of the right kind (400 with field
+ * errors), and only then a numeric value within the test's plausible range (S2.16: the minimum and maximum of the
+ * current form's value field, both included; 400 on {@code readings[i].value} or {@code value}, with a message naming
+ * the test, the range and the unit, nothing written and no review opened). Adding a level to a run of a department
+ * where the caller holds neither {@code QC_READ} nor {@code QC_ENTER} is 404, the same as for an unknown run, and to a
+ * readable run without {@code QC_ENTER} 403.
  *
  * <p><b>Reads</b> ({@code QC_READ}) follow the QC readiness contract (plan S2.5): after the department check (404 for a
- * department or run the caller cannot see, 403 for a visible one without {@code QC_READ}), they answer 503 with
+ * department the caller cannot see and for a run without {@code QC_READ} in its department, the same as an unknown
+ * one; 403 for a department the caller sees without {@code QC_READ}), they answer 503 with
  * {@code Retry-After} unless every stored reading has been evaluated, so an unevaluated run is never shown as a pass.
  * Each read is one read-only REPEATABLE READ transaction, so a response's runs and readings come from one snapshot: a
  * reading committed while a response is assembled never appears next to its run's older verdict.

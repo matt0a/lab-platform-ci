@@ -88,8 +88,9 @@ class IdempotentCreatesService implements IdempotentCreates {
         // Lock 1 of 3: the operation row. Every create, abandon and acknowledgement of this key queues here.
         var locked = operationStore.lockOwn(userId, request.key());
         if (locked.isEmpty()) {
-            // Not a key of the caller: first the endpoint's own refusal (403) for a department the caller cannot
-            // create in, as without a key; then 404 for someone else's key, 400 for a key never issued.
+            // Not a key of the caller: first the endpoint's own refusal, as without a key (a 403 for a department the
+            // caller cannot create in, or the record lookup's 404 for a record it may not read or write: the same
+            // answer for an issued and an unissued key); then 404 for someone else's key, 400 for a key never issued.
             department.get();
             throw operationStore.issuedToSomeoneElse(userId, request.key())
                     ? Problems.notFound(NOT_FOUND)

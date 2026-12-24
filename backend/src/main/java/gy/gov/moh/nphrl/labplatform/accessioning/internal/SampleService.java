@@ -58,7 +58,8 @@ import org.springframework.web.ErrorResponseException;
  *       Any code sent must name an active facility; an unknown or inactive one is a 400 field error "Choose a
  *       facility from the list". A sample keeps its facility, and shows it, after the facility is deactivated.
  *   <li>Reading a sample (by accession number or by id) needs {@code RESULT_READ} in its department; a sample of a
- *       department the caller cannot see is 404 exactly like an unknown one.
+ *       department where the caller lacks {@code RESULT_READ} (it cannot see the department, or sees it as a Viewer
+ *       does) is 404 exactly like an unknown one.
  * </ul>
  *
  * Every refusal happens before anything is written, or rolls the transaction back. Every lock wait of a registration

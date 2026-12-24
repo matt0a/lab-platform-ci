@@ -27,7 +27,7 @@ public interface QcLotRepository extends JpaRepository<QcLot, UUID> {
     /**
      * A visible lot's department, as a plain value without loading the lot (before the per-test lock). Empty for an
      * unknown lot and for one the scope cannot see (department filter). The QC writes then require {@code QC_READ}
-     * there before they say anything else about the lot (adversarial review of unit M3-U2).
+     * or {@code QC_ENTER} there before they say anything else about the lot (adversarial review of unit M3-U2).
      */
     @Query("select l.departmentId from QcLot l where l.id = :id")
     Optional<UUID> findDepartmentIdById(@Param("id") UUID id);

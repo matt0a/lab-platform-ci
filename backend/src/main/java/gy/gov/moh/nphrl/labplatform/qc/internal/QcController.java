@@ -87,8 +87,9 @@ class QcController {
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
     @ApiResponse(
             responseCode = "404",
-            description = "The test is not one of the department's, a lot is not in a department where you may read QC,"
-                    + " a key that is someone else's, or a save no longer available to you",
+            description = "The test is not one of the department's, a lot is not in a department where you may read or"
+                    + " enter QC (the same answer whether or not it exists elsewhere), a key that is someone else's,"
+                    + " or a save no longer available to you",
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
     @ApiResponse(
             responseCode = "409",
@@ -152,8 +153,9 @@ class QcController {
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
     @ApiResponse(
             responseCode = "404",
-            description = "No such run or lot in a department where you may read QC (the same answer whether or not"
-                    + " it exists elsewhere), a key that is someone else's, or a save no longer available to you",
+            description = "No such run or lot in a department where you may read or enter QC (the same answer whether"
+                    + " or not it exists elsewhere), a key that is someone else's, or a save no longer available to"
+                    + " you",
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
     @ApiResponse(
             responseCode = "409",
@@ -377,8 +379,9 @@ class QcController {
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
     @ApiResponse(
             responseCode = "404",
-            description = "No such run in a department where you may read QC (the same answer whether or not it exists"
-                    + " elsewhere), a key that is someone else's, or a save no longer available to you",
+            description = "No such run in a department where you may read QC or record corrective actions (the same"
+                    + " answer whether or not it exists elsewhere), a key that is someone else's, or a save no longer"
+                    + " available to you",
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
     @ApiResponse(
             responseCode = "409",

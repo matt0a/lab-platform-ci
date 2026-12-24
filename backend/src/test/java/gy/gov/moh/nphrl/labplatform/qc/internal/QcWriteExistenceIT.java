@@ -14,10 +14,11 @@ import org.springframework.test.web.servlet.MvcResult;
 /**
  * The adversarial Codex review of unit M3-U2: the QC WRITE endpoints must not tell a caller that a run or a lot exists
  * where the caller may not read QC, as the read side no longer does (privacy review P1). A run or a lot of a department
- * where the caller lacks {@code QC_READ} (it cannot see the department, or sees it as a Viewer, dashboards only) is
- * answered with the unknown record's 404, the same status, content type and body, before any write check; a readable
- * record without the write permission keeps its 403; and the idempotency layer, which looks the run up before it
- * refuses a key that is not the caller's, answers the same for an issued and an unissued key.
+ * where the caller holds neither {@code QC_READ} nor the path's write (it cannot see the department, or sees it as a
+ * Viewer, dashboards only) is answered with the unknown record's 404, the same status, content type and body, before
+ * any write check; a readable record without the write permission keeps its 403; and the idempotency layer, which
+ * looks the run up before it refuses a key that is not the caller's, answers the same for an issued key, an unissued
+ * key and a key issued to another user.
  *
  * <p>The callers pass every coarse gate: Senior scientist in Serology holds {@code QC_ENTER} and
  * {@code QC_CORRECTIVE_ACTION} there, and may be issued keys there. {@code VIEWER_SENIOR} also holds Viewer in Haem/Chem;
@@ -155,6 +156,39 @@ class QcWriteExistenceIT extends QcApiSupport {
                 .isEqualTo(409);
     }
 
+    // ---- a key issued to another user ----
+
+    /**
+     * Privacy review of the fix, NOTE 4: a key that is someone else's takes the idempotency layer's third branch, which
+     * also looks the run up first ({@code department.get()}) before its own 404 for someone else's key. On a hidden
+     * run, for both by-id writes, the answer must be the unknown run's, the same as with the caller's own key.
+     */
+    @Test
+    void aViewerSendingAnotherUsersKeyOnAHiddenRunGetsTheUnknownRunsAnswer() throws Exception {
+        Map<String, Object> readingBody = reading(haemLevel2, 200.5);
+        MvcResult unknownReading = withIssuedKey(VIEWER_SENIOR, QC_KIND, readingsPath(UUID.randomUUID()), readingBody);
+        assertThat(unknownReading.getResponse().getStatus())
+                .as("an unknown run, own key")
+                .isEqualTo(404);
+        assertSameAnswer(
+                withKeyOfAnother(VIEWER_SENIOR, SEROLOGY_HEAD, QC_KIND, readingsPath(haemRun), readingBody),
+                unknownReading,
+                "readings, another user's key");
+
+        Map<String, Object> actionBody = Map.of("action", "Recalibrated and re-ran the controls (synthetic).");
+        MvcResult unknownAction =
+                withIssuedKey(VIEWER_SENIOR, CORRECTIVE_KIND, correctivePath(UUID.randomUUID()), actionBody);
+        assertThat(unknownAction.getResponse().getStatus())
+                .as("an unknown run, own key")
+                .isEqualTo(404);
+        assertSameAnswer(
+                withKeyOfAnother(VIEWER_SENIOR, SEROLOGY_HEAD, CORRECTIVE_KIND, correctivePath(haemRun), actionBody),
+                unknownAction,
+                "corrective action, another user's key");
+
+        assertThat(qcCounts(haem).readings()).as("nothing written").isEqualTo(1);
+    }
+
     // ---- a lot reference in the body ----
 
     @Test
@@ -207,6 +241,18 @@ class QcWriteExistenceIT extends QcApiSupport {
             return postWithTokenAndKey(token, path, body, key);
         } finally {
             settle(token, key);
+        }
+    }
+
+    /** The request from {@code username} with a key issued to {@code owner} in Serology; the owner settles it after. */
+    private MvcResult withKeyOfAnother(String username, String owner, String kind, String path, Object body)
+            throws Exception {
+        String ownerToken = tokenFor(owner);
+        String key = issueKeyWithToken(ownerToken, kind, "serology");
+        try {
+            return postWithTokenAndKey(tokenFor(username), path, body, key);
+        } finally {
+            settle(ownerToken, key);
         }
     }
 

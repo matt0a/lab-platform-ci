@@ -13,7 +13,15 @@ import java.util.UUID;
  */
 public interface SampleLookup {
 
-    /** The sample with this accession number in the department; empty if none (or another department's). */
+    /**
+     * The sample with this accession number in the department; empty if none (or another department's).
+     *
+     * <p><b>Not a permission check.</b> It only asks whether the caller can see the department at all (any permission
+     * there, a Viewer's {@code DASHBOARD_READ} included), so on its own it would tell a Viewer whether a sample exists.
+     * Every caller must first require the permission its own path needs in {@code departmentId}: {@code RESULT_ENTER}
+     * for result entry (today's only caller, {@code ResultService.enterOnce}, after {@code enteringDepartment}), or
+     * {@code RESULT_READ} for a read (unit M3-U2's privacy review).
+     */
     Optional<SampleRef> findInDepartment(UUID departmentId, String accessionNo);
 
     /** Accession numbers of the visible samples among {@code sampleIds}, by sample id. */
