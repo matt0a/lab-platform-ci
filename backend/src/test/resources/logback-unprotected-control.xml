@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  THE UNPROTECTED CONTROL (main-application plan M2.6e, Amendment 13, review unit M2-U2b). TEST RESOURCES ONLY: the
+  logging configuration of UnprotectedControlIT's child JVM, which names this file in the logging.config system
+  property, on a throwaway database with made-up values. It shows that every seam the protected runs assert silent or
+  cut does carry the values as far as the console when the protection is taken away.
+
+  So it is deliberately WITHOUT every measure of logback-spring.xml: no REDACTING appender (throwable messages are
+  printed), no ScrubbingEncoder (identifiers are printed), no LibraryLevelFloor turbo filter (library lines below INFO
+  are printed), no pins. A plain console appender with logback's plain pattern encoder, the full logger name in each
+  line, and the named loggers and the root at TRACE from the first line. The level change propagator sets the
+  java.util.logging levels too, so the driver's FINEST lines reach the bridge.
+
+  Never use it to start the application against a database that holds real data.
+-->
+<configuration>
+
+    <contextListener class="ch.qos.logback.classic.jul.LevelChangePropagator">
+        <resetJUL>true</resetJUL>
+    </contextListener>
+
+    <appender name="PLAIN" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder class="ch.qos.logback.classic.encoder.PatternLayoutEncoder">
+            <pattern>%-5level [%thread] %logger - %msg%n%ex</pattern>
+        </encoder>
+    </appender>
+
+    <logger name="org.hibernate.orm.jdbc.bind" level="TRACE"/>
+    <logger name="org.hibernate.orm.resource.registry" level="TRACE"/>
+    <logger name="org.hibernate.orm.jdbc" level="TRACE"/>
+    <logger name="org.springframework.jdbc" level="TRACE"/>
+    <logger name="org.springframework.transaction" level="TRACE"/>
+    <logger name="org.postgresql" level="TRACE"/>
+
+    <root level="TRACE">
+        <appender-ref ref="PLAIN"/>
+    </root>
+</configuration>

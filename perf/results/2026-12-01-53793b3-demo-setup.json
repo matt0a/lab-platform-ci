@@ -1,0 +1,286 @@
+{
+  "plan": "S3.7 demo-setup checks 1, 3, 5, 4 (one rehearsal volume, anchor 2026-11-30, early case) and 2, 2b (fresh volumes, anchor 2026-12-01, normal case)",
+  "anchor": "2026-11-30",
+  "commit": "53793b3",
+  "measuredAt": "2026-12-01T14:37:54.924Z",
+  "checks": {
+    "check1": {
+      "check": "check 1, clean load (demo profile, fresh rehearsal volume, early case)",
+      "startedGuyana": "2026-12-01T10:13",
+      "seedMs": 9936,
+      "seedLimitMs": 60000,
+      "readinessUpAfterJvmStartS": 52,
+      "readinessLimitS": 300,
+      "rollupKeys": 1541,
+      "rollupBuildMs": 15292,
+      "pass": true
+    },
+    "check3": {
+      "check": "check 3, screens (perf.spec.ts @perf, idle)",
+      "report": "demo-setup-browser-idle.json",
+      "playwrightExit": 0,
+      "pages": [
+        {
+          "page": "department dashboard (Haem/Chem, 30 days)",
+          "login": "haemchem.head",
+          "runsMs": [
+            806,
+            690,
+            698
+          ],
+          "medianMs": 698,
+          "limitMs": 2000,
+          "pass": true
+        },
+        {
+          "page": "results table (Haem/Chem, 90 days)",
+          "login": "haemchem.head",
+          "runsMs": [
+            302,
+            286,
+            276
+          ],
+          "medianMs": 286,
+          "limitMs": 2000,
+          "pass": true
+        },
+        {
+          "page": "QC chart (glucose level 2, 30 days)",
+          "login": "haemchem.head",
+          "runsMs": [
+            1038,
+            986,
+            963
+          ],
+          "medianMs": 986,
+          "limitMs": 2000,
+          "pass": true
+        },
+        {
+          "page": "Director hub (30 days)",
+          "login": "director",
+          "runsMs": [
+            370,
+            344,
+            358
+          ],
+          "medianMs": 358,
+          "limitMs": 2000,
+          "pass": true
+        },
+        {
+          "page": "Microbiology dashboard (all facilities, 30 days)",
+          "login": "micro.head",
+          "runsMs": [
+            729,
+            650,
+            653
+          ],
+          "medianMs": 653,
+          "limitMs": 2000,
+          "pass": true
+        },
+        {
+          "page": "alerts list (open tab)",
+          "login": "haemchem.head",
+          "runsMs": [
+            274,
+            255,
+            259
+          ],
+          "medianMs": 259,
+          "limitMs": 2000,
+          "pass": true
+        },
+        {
+          "page": "audit log (every department, first page)",
+          "login": "admin",
+          "runsMs": [
+            256,
+            252,
+            243
+          ],
+          "medianMs": 252,
+          "limitMs": 2000,
+          "pass": true
+        }
+      ],
+      "pagesExpected": 7,
+      "pass": true
+    },
+    "check5": {
+      "check": "check 5, first export",
+      "login": "haemchem.head",
+      "department": "haem-chem",
+      "format": "xlsx",
+      "range": {
+        "firstDay": "2026-06-04",
+        "lastDay": "2026-11-30",
+        "days": 180
+      },
+      "getStartToDownloadCompleteMs": 1655,
+      "getRequestToResponseEndMs": 1549,
+      "clickToDownloadCompleteMs": 1687,
+      "limitMs": 5000,
+      "pass": true,
+      "playwrightExit": 0
+    },
+    "check4": {
+      "check": "check 4, saves",
+      "login": "haemchem.entry",
+      "kinds": [
+        {
+          "kind": "sample registration",
+          "createCall": "POST /api/v1/samples",
+          "count": 5,
+          "postMs": [
+            71,
+            24,
+            22,
+            27,
+            22
+          ],
+          "postMedianMs": 24,
+          "postMaxMs": 71,
+          "postLimitMs": 1000,
+          "postPass": true,
+          "clickToSavedMs": [
+            149,
+            46,
+            44,
+            54,
+            43
+          ],
+          "clickToSavedMedianMs": 46,
+          "clickToSavedMaxMs": 149,
+          "clickToSavedLimitMs": 2000,
+          "clickToSavedPass": true
+        },
+        {
+          "kind": "result (Haem/Chem, glucose)",
+          "createCall": "POST /api/v1/results",
+          "count": 5,
+          "postMs": [
+            48,
+            27,
+            24,
+            22,
+            22
+          ],
+          "postMedianMs": 24,
+          "postMaxMs": 48,
+          "postLimitMs": 1000,
+          "postPass": true,
+          "clickToSavedMs": [
+            80,
+            55,
+            50,
+            47,
+            47
+          ],
+          "clickToSavedMedianMs": 50,
+          "clickToSavedMaxMs": 80,
+          "clickToSavedLimitMs": 2000,
+          "clickToSavedPass": true
+        },
+        {
+          "kind": "QC run (Haem/Chem, creatinine, both levels at target mean)",
+          "createCall": "POST /api/v1/qc/runs",
+          "count": 5,
+          "postMs": [
+            157,
+            73,
+            67,
+            86,
+            48
+          ],
+          "postMedianMs": 73,
+          "postMaxMs": 157,
+          "postLimitMs": 1000,
+          "postPass": true,
+          "clickToSavedMs": [
+            183,
+            98,
+            88,
+            110,
+            71
+          ],
+          "clickToSavedMedianMs": 98,
+          "clickToSavedMaxMs": 183,
+          "clickToSavedLimitMs": 2000,
+          "clickToSavedPass": true
+        }
+      ],
+      "pass": true,
+      "playwrightExit": 0
+    },
+    "check2": {
+      "check": "check 2, a load interrupted before the seed commits, then repeated",
+      "anchor": "2026-12-01",
+      "killedAtGuyana": "11:37:57",
+      "sampleRelationBytesAtKill": 2236416,
+      "afterKill": {
+        "clientSessions": 0,
+        "patientRows": 0,
+        "sampleRows": 0,
+        "resultRows": 0
+      },
+      "afterAnalyze": {
+        "patient": {
+          "reltuples": 0,
+          "relpages": 294
+        },
+        "sample": {
+          "reltuples": 0,
+          "relpages": 584
+        }
+      },
+      "faultInPlace": true,
+      "attempts": 1,
+      "restart": {
+        "seedMs": 9936,
+        "seedLimitMs": 60000,
+        "readinessUpAfterJvmStartS": 44,
+        "readinessLimitS": 300,
+        "rollupKeys": 1546
+      },
+      "pass": true
+    },
+    "check2b": {
+      "check": "check 2b, a load interrupted after the seed commits",
+      "anchor": "2026-12-01",
+      "killedAtGuyana": "11:42:12",
+      "firstRunSeedMs": 11238,
+      "qcBackfillCompleteLoggedBeforeKill": false,
+      "attempts": 1,
+      "restart": {
+        "readinessUpAfterJvmStartS": 35,
+        "readinessLimitS": 300,
+        "seedLine": "already present, nothing written (98 ms)",
+        "rollupKeysBuiltByRestart": 1505,
+        "rollupKeysCompletedInAll": 1546,
+        "qcBackfillTestsByRestart": 7
+      },
+      "tileAgainstExport": {
+        "range": {
+          "firstDay": "2026-06-05",
+          "lastDay": "2026-12-01",
+          "days": 180
+        },
+        "tileTestsCompleted": 12476,
+        "excelSummaryTestsCompleted": 12476,
+        "excelSummaryRows": 12476,
+        "dashboardApiTestsCompleted": 12476,
+        "pass": true
+      },
+      "pass": true
+    }
+  },
+  "pass": true,
+  "codeCommit": "6fff264 (53793b3 is 6fff264 plus documents only)",
+  "notes": [
+    "Between check 1 and checks 3, 5, 4 the backend was stopped and restarted on the same volume with --no-seed (plan D133).",
+    "A first attempt at checks 3, 5, 4 at 10:31 was interrupted by a JVM crash (EXCEPTION_ACCESS_VIOLATION in the C2 compiler thread, Temurin 21.0.13+9); check 3 had passed; nothing had been written to the database (no EXPORT_CREATED row, no save). The run recorded here is the repeat on a restarted backend.",
+    "Checks 2 and 2b each ran on a volume recreated by the owner; the watcher script made both kills. The 2b comparison ran after a further --no-seed restart on the same volume."
+  ]
+}

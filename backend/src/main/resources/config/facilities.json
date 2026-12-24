@@ -1,0 +1,15 @@
+{
+  "x-illustrative": "Illustrative until the head of Microbiology confirms the list (Decision D12; plan S3b.2, D53): public facility names chosen for the demo, not NPHRL's records. Disa*Lab holds the real coded facility list, which replaces this one later. Once loaded, a facility stays in this file: set \"active\": false to stop offering it.",
+  "facilities": [
+    { "code": "GPH", "name": "Georgetown Public Hospital", "region": 4, "active": true },
+    { "code": "NARH", "name": "New Amsterdam Regional Hospital", "region": 6, "active": true },
+    { "code": "MRH", "name": "Mabaruma Regional Hospital", "region": 1, "active": true },
+    { "code": "SRH", "name": "Suddie Regional Hospital", "region": 2, "active": true },
+    { "code": "WDRH", "name": "West Demerara Regional Hospital", "region": 3, "active": true },
+    { "code": "FWH", "name": "Fort Wellington Hospital", "region": 5, "active": true },
+    { "code": "BRH", "name": "Bartica Regional Hospital", "region": 7, "active": true },
+    { "code": "MDRH", "name": "Mahdia Regional Hospital", "region": 8, "active": true },
+    { "code": "LRH", "name": "Lethem Regional Hospital", "region": 9, "active": true },
+    { "code": "LHC", "name": "Linden Hospital Complex", "region": 10, "active": true }
+  ]
+}
