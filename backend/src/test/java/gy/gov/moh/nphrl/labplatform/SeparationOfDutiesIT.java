@@ -238,9 +238,9 @@ class SeparationOfDutiesIT extends DepartmentIsolationIT {
 
     /**
      * Code review of unit M3-U2, round 1, finding 1: the Admin who is also a Senior scientist holds none of plan (f)'s
-     * five writes (listed in the test, not taken from the code) and no USER_ADMIN; so the verify endpoint refuses it
-     * (no RESULT_VERIFY anywhere: 403). Positive control: a Senior scientist of the department without the Admin role
-     * verifies the same result.
+     * lab-data writes ({@code SeparationOfDutiesTest.PLANNED_LAB_DATA_WRITES}, the plan's list, never the code's; round
+     * 3 suggestion 2) and no USER_ADMIN; so the verify endpoint refuses it (no RESULT_VERIFY anywhere: 403). Positive
+     * control: a Senior scientist of the department without the Admin role verifies the same result.
      */
     @Test
     void anAdminWhoIsAlsoASeniorScientistNeitherVerifiesNorAdministers() throws Exception {
@@ -249,10 +249,12 @@ class SeparationOfDutiesIT extends DepartmentIsolationIT {
         List<String> mixed = strings(json(getAs(ADMIN_AND_SENIOR, "/api/v1/me")).get("permissions"));
         assertThat(mixed)
                 .doesNotContain("USER_ADMIN")
-                .doesNotContain("SAMPLE_REGISTER", "RESULT_ENTER", "QC_ENTER", "QC_CORRECTIVE_ACTION", "RESULT_VERIFY")
+                .doesNotContainAnyElementsOf(writes())
                 .contains("RESULT_READ", "QC_READ", "AUDIT_READ");
         assertThat(verify(ADMIN_AND_SENIOR, result).getResponse().getStatus()).isEqualTo(403);
 
+        // A role literal on purpose, not writes(): the control shows what the Senior scientist's column holds, and a
+        // later lab-data write it is not given (one for lab heads only) must not be demanded of it here.
         assertThat(strings(json(getAs(SENIOR_HAEM, "/api/v1/me")).get("permissions")))
                 .as("positive control: the Senior scientist alone holds every write")
                 .contains("SAMPLE_REGISTER", "RESULT_ENTER", "QC_ENTER", "QC_CORRECTIVE_ACTION", "RESULT_VERIFY");

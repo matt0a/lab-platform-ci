@@ -523,7 +523,7 @@ final class AmrFigures {
 
     /**
      * First isolates and letters of one (form version, organism, specimen group), and of one antibiotic too, from the
-     * grouping-sets statement {@code AmrMetricsJdbc.ANTIBIOGRAM}: first isolates already deduplicated nationally and
+     * grouping-sets statement {@code AmrSql.ANTIBIOGRAM}: first isolates already deduplicated nationally and
      * filtered by facility. On a total row ({@code isolateTotal}) {@code firstIsolates} counts the first isolates, with
      * or without letters, and the letter counts are 0; on an antibiotic row the letter counts are that antibiotic's S,
      * I and R (one letter per isolate and antibiotic) and {@code firstIsolates} is 0.

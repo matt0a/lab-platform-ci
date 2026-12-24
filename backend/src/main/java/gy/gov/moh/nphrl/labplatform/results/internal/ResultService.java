@@ -27,13 +27,11 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.SortedSet;
-import java.util.TreeSet;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.context.ApplicationEventPublisher;
@@ -117,8 +115,7 @@ class ResultService {
     private final ResultForms forms;
     private final SampleLookup samples;
     private final ResultRepository results;
-    private final ResultIsolateRepository isolates;
-    private final ResultIsolateSusceptibilityRepository susceptibilities;
+    private final CultureWriter cultureWriter;
     private final ApplicationEventPublisher events;
     private final IdempotentCreates idempotentCreates;
     private final EntryTransactions entryTransactions;
@@ -129,8 +126,7 @@ class ResultService {
             ResultForms forms,
             SampleLookup samples,
             ResultRepository results,
-            ResultIsolateRepository isolates,
-            ResultIsolateSusceptibilityRepository susceptibilities,
+            CultureWriter cultureWriter,
             ApplicationEventPublisher events,
             IdempotentCreates idempotentCreates,
             EntryTransactions entryTransactions) {
@@ -138,8 +134,7 @@ class ResultService {
         this.forms = forms;
         this.samples = samples;
         this.results = results;
-        this.isolates = isolates;
-        this.susceptibilities = susceptibilities;
+        this.cultureWriter = cultureWriter;
         this.events = events;
         this.idempotentCreates = idempotentCreates;
         this.entryTransactions = entryTransactions;
@@ -252,7 +247,7 @@ class ResultService {
             }
             throw failure;
         }
-        SortedSet<String> phenotypes = saveIsolates(result, form, attributes);
+        SortedSet<String> phenotypes = cultureWriter.saveIsolates(result, form, attributes);
         if (!phenotypes.isEmpty()) {
             // S3b.11: published before ResultRecorded, so a failure at ResultRecorded rolls this publication back too.
             events.publishEvent(new ResistancePhenotypesRecorded(
@@ -277,54 +272,6 @@ class ResultService {
         TestLabel label = new TestLabel(
                 form.testCode(), form.testName(), form.numeric(), form.unit(), form.displayDecimals(), form.retired());
         return response(result, department.code(), sample.accessionNo(), label, form.version());
-    }
-
-    /**
-     * The entries of the test's isolates field as {@code result_isolate} rows, numbered from 1 in the order entered
-     * (S3b.4); nothing for a test without one or a result without isolates. The attributes were validated against the
-     * form, which allows at most three entries, each with an organism code, the screen flag and distinct phenotypes
-     * (only with a complete screen). Each entry's {@code susceptibility} members (S3b.13: antibiotic code to S, I or R,
-     * only antibiotics on the organism's panel, as the form's rules allow) are then saved as
-     * {@code result_isolate_susceptibility} rows of that isolate, as recorded; an absent member was not tested.
-     *
-     * @return the distinct phenotype codes over the saved isolates, sorted; empty when there are none (S3b.11)
-     */
-    private SortedSet<String> saveIsolates(Result result, ResultForm form, JsonNode attributes) {
-        SortedSet<String> recorded = new TreeSet<>();
-        if (form.isolatesField() == null) {
-            return recorded;
-        }
-        JsonNode entries = attributes.path(form.isolatesField());
-        if (!entries.isArray() || entries.isEmpty()) {
-            return recorded;
-        }
-        List<ResultIsolate> rows = new ArrayList<>();
-        int position = 1;
-        for (JsonNode entry : entries) {
-            List<String> phenotypes = new ArrayList<>();
-            entry.path("phenotypes").forEach(phenotype -> phenotypes.add(phenotype.asString()));
-            rows.add(new ResultIsolate(
-                    result,
-                    position++,
-                    entry.path("organism").asString(),
-                    entry.path("screen_complete").booleanValue(),
-                    phenotypes));
-        }
-        List<ResultIsolate> saved = isolates.saveAllAndFlush(rows);
-        saved.forEach(isolate -> recorded.addAll(isolate.getPhenotypes()));
-        List<ResultIsolateSusceptibility> letters = new ArrayList<>();
-        for (int i = 0; i < saved.size(); i++) {
-            ResultIsolate isolate = saved.get(i);
-            entries.get(i)
-                    .path("susceptibility")
-                    .properties()
-                    .forEach(letter -> letters.add(new ResultIsolateSusceptibility(
-                            isolate, letter.getKey(), letter.getValue().asString())));
-        }
-        if (!letters.isEmpty()) {
-            susceptibilities.saveAllAndFlush(letters);
-        }
-        return recorded;
     }
 
     /** One page of a department's results; see {@link ResultListQuery}. */

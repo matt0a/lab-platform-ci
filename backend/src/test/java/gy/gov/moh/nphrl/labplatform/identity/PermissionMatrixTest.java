@@ -305,8 +305,8 @@ class PermissionMatrixTest {
     @Test
     void adminIsReadOnlyForLabDataInEveryDepartment() {
         for (UUID department : List.of(HAEM_CHEM, SEROLOGY)) {
-            for (Permission write :
-                    List.of(SAMPLE_REGISTER, RESULT_ENTER, QC_ENTER, QC_CORRECTIVE_ACTION, RESULT_VERIFY)) {
+            // The plan's list, which the partition test forces every new permission into or out of (round 3).
+            for (Permission write : SeparationOfDutiesTest.PLANNED_LAB_DATA_WRITES) {
                 assertThatThrownBy(() -> admin.requireDepartment(department, write))
                         .as("admin %s", write)
                         .isInstanceOf(AccessDeniedException.class);

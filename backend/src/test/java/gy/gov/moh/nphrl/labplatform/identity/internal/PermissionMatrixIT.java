@@ -200,7 +200,10 @@ class PermissionMatrixIT {
      * ({@code QcEntryService.enteringRun}, {@code QcReviewService.correctingRun}, {@code QcEntryService.newReading}); a
      * role holding the write without the read would be told a record exists that it may not read, so that rule is only
      * as safe as this invariant. The writes must be exactly {@link #LAB_DATA_WRITES}, which comes from the plan list
-     * the partition test forces every new permission into or out of. Pairs:
+     * the partition test forces every new permission into or out of, and each pair must be a read (in
+     * {@code NOT_LAB_DATA_WRITES}, never the write itself). Checking it per role suffices because no all-departments
+     * role holds a laboratory-data write: D40 removes the all-departments {@code RESULT_READ} and leaves the grant's
+     * other permissions, so a write there could outlive its read. Pairs:
      *
      * <ul>
      *   <li>{@code QC_ENTER} and {@code QC_CORRECTIVE_ACTION} need {@code QC_READ}: the QC write paths above.
@@ -229,6 +232,18 @@ class PermissionMatrixIT {
                 .as("every laboratory-data write in SeparationOfDutiesTest.PLANNED_LAB_DATA_WRITES (D36) needs its read"
                         + " pair in WRITE_NEEDS_READ: decide which read a holder of the new write must also hold")
                 .containsExactlyInAnyOrderElementsOf(LAB_DATA_WRITES);
+        // A pair is a read: never the write itself and never another write (code review round 3, suggestion 1).
+        Set<String> notWrites = SeparationOfDutiesTest.NOT_LAB_DATA_WRITES.stream()
+                .map(Permission::name)
+                .collect(Collectors.toUnmodifiableSet());
+        WRITE_NEEDS_READ.forEach((write, read) -> {
+            assertThat(read)
+                    .as("the read pair of %s is not the write itself", write)
+                    .isNotEqualTo(write);
+            assertThat(notWrites)
+                    .as("the read pair of %s is in SeparationOfDutiesTest.NOT_LAB_DATA_WRITES, not a write", write)
+                    .contains(read);
+        });
 
         List<String> violations = new ArrayList<>();
         sorted(seededMatrix())
