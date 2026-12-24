@@ -52,7 +52,7 @@ import org.springframework.transaction.annotation.Transactional;
  * filter the queries themselves carry {@code (department_id IS NULL OR department_id IN (:visible))}, the count in the
  * same query, so a total counts exactly the rows a reader can page through and a cursor is made only from a returned,
  * visible row. Rows of no department stay listed. An actor whose login {@link UserLogins} leaves out (a user granted
- * only in sealed departments) is shown as no actor, never by id.
+ * only in sealed departments) is shown as {@code WITHHELD} (M3.7a), with no login and never by id.
  */
 @Service
 class AuditEventService {
@@ -147,14 +147,20 @@ class AuditEventService {
                 .collect(Collectors.toSet());
         Map<UUID, String> actors = logins.loginsOf(actorIds);
         List<AuditEventResponse> items = rows.stream()
-                .map(event -> new AuditEventResponse(
-                        event.getOccurredAt(),
-                        // M3.7: a login UserLogins leaves out (a user granted only in sealed departments) is shown as
-                        // no actor, never by id; until M3.7a it reads like a system action.
-                        event.getActorId() == null ? null : actors.get(event.getActorId()),
-                        event.getAction(),
-                        event.getEntityType(),
-                        event.getDepartmentId() == null ? null : department(byId, event.getDepartmentId())))
+                .map(event -> {
+                    // M3.7a: who acted in one of three kinds. A login UserLogins leaves out (a user granted only in
+                    // sealed departments, M3.7) is WITHHELD: no login and no id, never shown as a system action.
+                    AuditEventResponse.Actor actor = AuditEventResponse.actorOf(
+                            event.getActorId() != null,
+                            event.getActorId() == null ? null : actors.get(event.getActorId()));
+                    return new AuditEventResponse(
+                            event.getOccurredAt(),
+                            actor.login(),
+                            actor.kind(),
+                            event.getAction(),
+                            event.getEntityType(),
+                            event.getDepartmentId() == null ? null : department(byId, event.getDepartmentId()));
+                })
                 .toList();
         return new AuditEventPageResponse(
                 items,

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
+import gy.gov.moh.nphrl.labplatform.audit.internal.AuditRowFields;
 import io.swagger.v3.oas.annotations.Operation;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -481,12 +482,16 @@ class OpenApiSpecIT extends OpenApiSpecTestSupport {
         assertThat(strings(api.at("/components/schemas/AuditEventPage/required")))
                 .containsExactlyInAnyOrder(
                         "items", "size", "totalItems", "departments", "nextCursor", "previousCursor");
+        // The row's exact fields, one constant shared with AuditEventsApiIT (M3.7a added actorKind).
         assertThat(api.at("/components/schemas/AuditEvent/properties").propertyNames())
-                .containsExactlyInAnyOrder("occurredAt", "actor", "action", "entityType", "department");
+                .containsExactlyInAnyOrderElementsOf(AuditRowFields.FIELDS);
         assertThat(strings(api.at("/components/schemas/AuditEvent/required")))
-                .containsExactlyInAnyOrder("occurredAt", "actor", "action", "entityType", "department");
+                .containsExactlyInAnyOrderElementsOf(AuditRowFields.FIELDS);
         assertThat(strings(api.at("/components/schemas/AuditEvent/properties/actor/type")))
                 .containsExactlyInAnyOrder("string", "null");
+        assertThat(strings(api.at("/components/schemas/AuditEvent/properties/actorKind/enum")))
+                .as("M3.7a: who acted, in exactly three kinds")
+                .containsExactly("USER", "WITHHELD", "SYSTEM");
         assertThat(api.at("/components/schemas/AuditEventDepartment/properties").propertyNames())
                 .containsExactlyInAnyOrder("code", "name");
     }

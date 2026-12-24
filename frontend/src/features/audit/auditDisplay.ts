@@ -1,4 +1,14 @@
-import type { AuditAction } from '@/api/audit'
+import type { AuditAction, AuditActorKind } from '@/api/audit'
+
+/**
+ * The user column of a row whose login is not shown (main-application plan M3.7a): chosen by the row's
+ * `actorKind`, never by a missing login, so a user withheld from this reader is never read as an automatic
+ * action. Neither label holds a login or an id.
+ */
+export const ACTOR_KIND_LABELS: Readonly<Record<Exclude<AuditActorKind, 'USER'>, string>> = {
+  SYSTEM: 'System',
+  WITHHELD: 'User not shown',
+}
 
 /** Each audited action in plain words (sentence case). */
 export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {

@@ -1156,8 +1156,13 @@ export interface components {
              * @example RESULT_RECORDED
              */
             action: string;
-            /** @description Role login of the user who acted, e.g. haemchem.entry; null for system actions */
+            /** @description Role login of the user who acted, e.g. haemchem.entry; null unless actorKind is USER */
             actor: string | null;
+            /**
+             * @description Who acted: USER (a named login, in actor), WITHHELD (a user whose login is not shown to this reader; actor is null) or SYSTEM (no user acted; actor is null)
+             * @enum {string}
+             */
+            actorKind: "USER" | "WITHHELD" | "SYSTEM";
             /** @description The department the action concerned; null for actions outside a department */
             department: components["schemas"]["AuditEventDepartment"] | null;
             /**

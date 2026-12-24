@@ -72,7 +72,8 @@ class AuditEventsApiIT extends DepartmentIsolationIT {
     private static final LocalDate FIRST_FIXTURE_DAY = LocalDate.of(2031, 1, 1);
     private static final AtomicInteger DAYS = new AtomicInteger();
 
-    private static final Set<String> ROW_FIELDS = Set.of("occurredAt", "actor", "action", "entityType", "department");
+    /** Every row's exact fields (M3.7a added {@code actorKind}); one constant shared with {@code OpenApiSpecIT}. */
+    private static final Set<String> ROW_FIELDS = AuditRowFields.FIELDS;
 
     @Autowired
     private PasswordEncoder passwordEncoder;
@@ -1138,8 +1139,9 @@ class AuditEventsApiIT extends DepartmentIsolationIT {
 
     /**
      * A user granted only in the sealed department is never named: the login lookup leaves the login out, and an audit
-     * row of no department whose actor is that user is listed with no actor, never with the login or the id. A user who
-     * also holds a grant outside it, and an ordinary user, keep their logins (the positive control).
+     * row of no department whose actor is that user is listed as {@code WITHHELD} with no actor (M3.7a; M3.7 asserted
+     * only the null actor), never with the login or the id. A user who also holds a grant outside it keeps the login
+     * ({@code USER}), and a row with no actor is {@code SYSTEM} (the controls).
      */
     @Test
     void aUserGrantedOnlyInASealedDepartmentIsNeverNamed() throws Exception {
@@ -1156,14 +1158,16 @@ class AuditEventsApiIT extends DepartmentIsolationIT {
         }
 
         LocalDate day = nextDay();
+        insert(at(day, 8), null, "SEED_LOADED", "SEED_BATCH", null, "{}");
         insert(at(day, 9), SEALED_HEAD, "QC_RUN_REOPENED", "QC_RUN", null, "{}");
         insert(at(day, 10), SEALED_MIXED, "RESULT_RECORDED", "RESULT", HAEM_CHEM, "{}");
         for (String reader : List.of(ADMIN, DIRECTOR)) {
             JsonNode page = ok(reader, AUDIT + "?from=" + day + "&to=" + day);
             List<JsonNode> items = items(page);
-            assertThat(items).hasSize(2);
-            assertRow(items.get(0), at(day, 10), SEALED_MIXED, "RESULT_RECORDED", "RESULT", "haem-chem", null);
-            assertRow(items.get(1), at(day, 9), null, "QC_RUN_REOPENED", "QC_RUN", null, null);
+            assertThat(items).hasSize(3);
+            assertRow(items.get(0), at(day, 10), SEALED_MIXED, "USER", "RESULT_RECORDED", "RESULT", "haem-chem", null);
+            assertRow(items.get(1), at(day, 9), null, "WITHHELD", "QC_RUN_REOPENED", "QC_RUN", null, null);
+            assertRow(items.get(2), at(day, 8), null, "SYSTEM", "SEED_LOADED", "SEED_BATCH", null, null);
             assertThat(page.toString()).doesNotContain(SEALED_HEAD).doesNotContain(sealedOnly.toString());
         }
     }
@@ -1531,6 +1535,7 @@ class AuditEventsApiIT extends DepartmentIsolationIT {
                 .toList();
     }
 
+    /** {@link #assertRow(JsonNode, Instant, String, String, String, String, String, String)}: no actor is SYSTEM. */
     private static void assertRow(
             JsonNode row,
             Instant occurredAt,
@@ -1539,10 +1544,35 @@ class AuditEventsApiIT extends DepartmentIsolationIT {
             String entityType,
             String departmentCode,
             String departmentName) {
+        assertRow(
+                row,
+                occurredAt,
+                actor,
+                actor == null ? "SYSTEM" : "USER",
+                action,
+                entityType,
+                departmentCode,
+                departmentName);
+    }
+
+    /**
+     * One row, its actor kind included (M3.7a): {@code actor} is set exactly when the kind is USER; WITHHELD and SYSTEM
+     * carry a null actor.
+     */
+    private static void assertRow(
+            JsonNode row,
+            Instant occurredAt,
+            String actor,
+            String actorKind,
+            String action,
+            String entityType,
+            String departmentCode,
+            String departmentName) {
         assertThat(Instant.parse(row.get("occurredAt").asString())).isEqualTo(occurredAt);
+        assertThat(row.get("actorKind").asString()).as("actor kind").isEqualTo(actorKind);
         if (actor == null) {
             assertThat(row.get("actor").isNull())
-                    .as("system action: actor null")
+                    .as("%s: actor null", actorKind)
                     .isTrue();
         } else {
             assertThat(row.get("actor").asString()).isEqualTo(actor);
