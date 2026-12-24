@@ -1,0 +1,30 @@
+/**
+ * Imports module (main-application plan, stage 5, file import, first version; D100, D243): a department loads its own
+ * results for samples already registered on the platform, from a file on the platform's template for one test.
+ *
+ * <ul>
+ *   <li><b>Tables (S5.3).</b> {@code import_batch} (a load) and {@code import_row} (its staged rows), department-owned,
+ *       read and written only by the allow-listed native SQL of {@code imports.internal}, with the department in every
+ *       statement ({@code DataAccessArchitectureTest}). No other module's class names either table; the one exception
+ *       is the seed's {@code SeedJdbc$SeedTable}, which registers {@code import_batch} for the seed's refusal check
+ *       (plan 5c (l), K5). No figure reads a staged row.
+ *   <li><b>States (S5.3).</b> A load moves {@code STAGED} → {@code ACCEPTING} → {@code ACCEPTED} → {@code REVERSING}
+ *       → {@code REVERSED}, with the refusals and recoveries of plan 5c (d), each by one compare-and-set
+ *       {@code UPDATE} that also sets the operation's generation, its start and the load's end.
+ *   <li><b>Permissions (S5.3).</b> {@code IMPORT_LOAD} and {@code IMPORT_ACCEPT}, both department-level.
+ *   <li><b>The seed (S5.3).</b> {@link gy.gov.moh.nphrl.labplatform.imports.SyntheticLoads}, the only public type, lets
+ *       the seed's reset delete the synthetic loads; nothing else of this module is used from outside it.
+ *   <li><b>Privacy.</b> Nothing of a file's cells, headers or name is logged or stored, except the profile's valid
+ *       values in staged rows (plan 5c (k)).
+ * </ul>
+ *
+ * <p>Allowed dependencies (plan S5.3): {@code identity}, {@code config}, {@code jobs}, {@code shared}, {@code results}
+ * and {@code accessioning}; never {@code audit}, {@code files} or {@code analytics}: figures after a load are
+ * {@code analytics}' own concern.
+ */
+@ApplicationModule(
+        displayName = "Imports",
+        allowedDependencies = {"identity", "config", "jobs", "shared", "results", "accessioning"})
+package gy.gov.moh.nphrl.labplatform.imports;
+
+import org.springframework.modulith.ApplicationModule;

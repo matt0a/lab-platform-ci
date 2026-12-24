@@ -1,0 +1,1 @@
+-- Test fixture of MigrationNumbersContiguousTest: a file in a subfolder, never applied.
