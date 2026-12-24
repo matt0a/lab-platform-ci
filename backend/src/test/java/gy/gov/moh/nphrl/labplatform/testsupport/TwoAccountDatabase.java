@@ -117,7 +117,10 @@ public final class TwoAccountDatabase {
      * handle tracks it with the class that called this method: {@link #closeSharedPools()}, called from that class,
      * closes it (a test class that takes these calls that in {@code @AfterEach}), and the handle closes whatever is left
      * when the JVM ends. A shared pool must not outlive the test that took it: do not keep one in a cached Spring
-     * context or a field of another class.
+     * context or a field of another class. The taker is the class that declares the calling method, and only a call to
+     * {@link #closeSharedPools()} from that same declaring class closes the pool: a helper class, a superclass or a
+     * nested class that takes it is recorded as the taker, so the matching {@code closeSharedPools()} must be called
+     * there too (otherwise the pool stays open until the JVM ends).
      */
     public static DataSource observedRuntimeDataSource(StatementObserver observer) {
         return shared().observedRuntimeDataSource(observer, CALLER.getCallerClass());

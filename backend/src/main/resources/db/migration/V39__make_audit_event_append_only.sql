@@ -47,7 +47,8 @@
 --    and flyway:defaultSchema in as text, before PL/pgSQL parses the block; the application checks both before Flyway
 --    is configured (DatabaseAccountsConfiguration), and that is the only defence against injection. The DO block
 --    checks app_role again only for well-formed wrong names (public, upper case and the like), refuses an app_role that
---    names the account running the migration or the schema's owner (whose own rights the revokes would take), then
+--    names the account running the migration, the schema's owner or the audit tables' owner (whose own rights the
+--    revokes would take), then
 --    uses both names only through format('%I').
 
 -- ---------------------------------------------------------------------------------------------------------------------
@@ -223,12 +224,18 @@ BEGIN
     IF v_role !~ '^[a-z_][a-z0-9_]{0,62}$' OR v_role IN ('public', 'none') OR left(v_role, 3) = 'pg_' THEN
         RAISE EXCEPTION USING MESSAGE = 'app_role is not a valid role name';
     END IF;
-    -- The group role is never the account running this migration nor the schema's owner (code review round 2,
-    -- suggestion 11): the revokes below would take the owner's own rights on the audit tables, and the purge, or a
-    -- later migration that adds a read action, would fail long after this one.
+    -- The group role is never the account running this migration, the schema's owner, nor the owner of the audit
+    -- tables (code review round 2, suggestion 11, and its confirm reading, suggestion 1): the revokes below take rights
+    -- from the role they name, so the role at risk is the tables' owner, whose own rights on them would go, and the
+    -- purge, or a later migration that adds a read action, would fail long after this one. That owner is current_user
+    -- in every set-up here, but need not be: a login that inherits a group role which created the tables runs as
+    -- itself and can still revoke as that role.
     IF v_role = current_user
-            OR v_role = (SELECT n.nspowner::regrole::text FROM pg_catalog.pg_namespace n WHERE n.nspname = v_schema) THEN
-        RAISE EXCEPTION USING MESSAGE = 'app_role names the account that runs the migration or owns the schema';
+            OR v_role = (SELECT n.nspowner::regrole::text FROM pg_catalog.pg_namespace n WHERE n.nspname = v_schema)
+            OR v_role = (SELECT c.relowner::regrole::text FROM pg_catalog.pg_class c
+                          WHERE c.oid = pg_catalog.to_regclass(pg_catalog.format('%I.%I', v_schema, 'audit_event'))) THEN
+        RAISE EXCEPTION USING
+            MESSAGE = 'app_role names the account that runs the migration, or owns the schema or the audit tables';
     END IF;
 
     -- No USAGE grant on the schema: PUBLIC holds it on public, and the schema's owner (not the migration account in a

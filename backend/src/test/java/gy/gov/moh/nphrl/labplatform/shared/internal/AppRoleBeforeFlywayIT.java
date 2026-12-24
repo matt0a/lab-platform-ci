@@ -3,6 +3,7 @@ package gy.gov.moh.nphrl.labplatform.shared.internal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import gy.gov.moh.nphrl.labplatform.MigrationVersions;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -46,9 +47,9 @@ class AppRoleBeforeFlywayIT {
 
     private static final AtomicInteger DATABASES = new AtomicInteger();
 
-    /** The migration's fixed refusal of an app_role that names the migrating account or the schema's owner. */
+    /** The migration's fixed refusal of an app_role that names the migrating account or an owner it would strip. */
     private static final String MIGRATING_ACCOUNT_REFUSED =
-            "app_role names the account that runs the migration or owns the schema";
+            "app_role names the account that runs the migration, or owns the schema or the audit tables";
 
     private static PostgreSQLContainer container;
 
@@ -288,6 +289,99 @@ class AppRoleBeforeFlywayIT {
                         .single())
                 .as("no trigger left on audit_event")
                 .isZero();
+    }
+
+    /**
+     * The schema-owner clause alone (confirm reading of code review round 2, suggestion 2): the migrations run as the
+     * superuser into a schema owned by a separate named role, and {@code app_role} names that role.
+     */
+    @Test
+    void theMigrationRefusesAnAppRoleThatNamesTheSchemasOwner() {
+        String database = newDatabase();
+        JdbcClient jdbc = superuser(database);
+        jdbc.sql("CREATE ROLE app_schema_owner NOLOGIN").update();
+        jdbc.sql("CREATE SCHEMA app_owned AUTHORIZATION app_schema_owner").update();
+        Throwable refused = catchThrowable(() -> Flyway.configure()
+                .dataSource(url(database), container.getUsername(), container.getPassword())
+                .locations("classpath:db/migration")
+                .schemas("app_owned")
+                .defaultSchema("app_owned")
+                .placeholders(Map.of(DatabaseAccountsConfiguration.APP_ROLE_PLACEHOLDER, "app_schema_owner"))
+                .outputQueryResults(false)
+                .load()
+                .migrate());
+        assertThat(refused).hasStackTraceContaining(MIGRATING_ACCOUNT_REFUSED);
+        assertAuditMigrationRolledBack(jdbc, "app_owned");
+    }
+
+    /**
+     * The audit-tables-owner clause alone (confirm reading, suggestion 1): the earlier migrations run as a login that
+     * thereby owns {@code audit_event}; the audit log's migration then runs as a second login that inherits the first
+     * (INHERIT, no SET), and {@code app_role} names the first. Neither {@code current_user} nor the schema's owner
+     * ({@code pg_database_owner}) is that role.
+     */
+    @Test
+    void theMigrationRefusesAnAppRoleThatNamesTheAuditTablesOwner() {
+        String database = newDatabase();
+        assertThat(auditMigrationAsLaterLogin(database, "tables_owner"))
+                .hasStackTraceContaining(MIGRATING_ACCOUNT_REFUSED);
+        assertAuditMigrationRolledBack(superuser(database), "public");
+    }
+
+    /**
+     * The current_user clause alone: the same two logins, and {@code app_role} names the login running the audit log's
+     * migration, which owns neither the schema nor the audit tables.
+     */
+    @Test
+    void theMigrationRefusesAnAppRoleThatNamesTheLoginRunningIt() {
+        String database = newDatabase();
+        assertThat(auditMigrationAsLaterLogin(database, "later_login"))
+                .hasStackTraceContaining(MIGRATING_ACCOUNT_REFUSED);
+        assertAuditMigrationRolledBack(superuser(database), "public");
+    }
+
+    /**
+     * Runs every migration before the audit log's as {@code tables_owner} (which then owns {@code audit_event}), then
+     * the rest as {@code later_login}, a member of {@code tables_owner} with INHERIT and without SET, with
+     * {@code appRole}; returns what the second run threw.
+     */
+    private static Throwable auditMigrationAsLaterLogin(String database, String appRole) {
+        JdbcClient jdbc = superuser(database);
+        jdbc.sql("DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tables_owner') THEN"
+                        + " CREATE ROLE tables_owner LOGIN PASSWORD 'made-up-tables-owner-test-only';"
+                        + " CREATE ROLE later_login LOGIN PASSWORD 'made-up-later-login-test-only'; END IF; END $$")
+                .update();
+        jdbc.sql("GRANT CREATE ON SCHEMA public TO tables_owner").update();
+        jdbc.sql("GRANT tables_owner TO later_login WITH INHERIT TRUE, SET FALSE")
+                .update();
+        String auditMigration = MigrationVersions.of("make_audit_event_append_only");
+        Flyway.configure()
+                .dataSource(url(database), "tables_owner", "made-up-tables-owner-test-only")
+                .locations("classpath:db/migration")
+                .target(String.valueOf(Integer.parseInt(auditMigration) - 1))
+                .outputQueryResults(false)
+                .load()
+                .migrate();
+        return catchThrowable(() -> Flyway.configure()
+                .dataSource(url(database), "later_login", "made-up-later-login-test-only")
+                .locations("classpath:db/migration")
+                .placeholders(Map.of(DatabaseAccountsConfiguration.APP_ROLE_PLACEHOLDER, appRole))
+                .outputQueryResults(false)
+                .load()
+                .migrate());
+    }
+
+    /** The audit log's migration left nothing in {@code schema}: no read-action table, no function, no trigger. */
+    private static void assertAuditMigrationRolledBack(JdbcClient jdbc, String schema) {
+        assertThat(jdbc.sql("""
+                        SELECT to_regclass(:s || '.audit_read_action') IS NULL
+                           AND to_regprocedure(:s || '.labplatform_refuse_change()') IS NULL
+                           AND to_regprocedure(:s || '.labplatform_audit_purge(text, timestamptz, uuid, uuid)') IS NULL
+                           AND NOT EXISTS (SELECT 1 FROM pg_trigger
+                                            WHERE tgrelid = to_regclass(:s || '.audit_event') AND NOT tgisinternal)
+                        """).param("s", schema).query(Boolean.class).single())
+                .as("the audit log's migration rolled back whole in " + schema)
+                .isTrue();
     }
 
     /**

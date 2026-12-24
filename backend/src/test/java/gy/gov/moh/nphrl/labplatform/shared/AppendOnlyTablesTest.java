@@ -336,6 +336,40 @@ class AppendOnlyTablesTest {
         assertOnly(list, "rule 3");
     }
 
+    /** Confirm reading of code review round 2, suggestion 3: a class A row trigger with a WHEN clause never fires. */
+    @Test
+    void rule3AClassATableWhoseRowTriggerHasAWhenClause() {
+        ClassBList list = buildTheValidFixture();
+        String original = "CREATE TRIGGER audit_read_action_refuse_change BEFORE UPDATE OR DELETE ON audit_read_action"
+                + " FOR EACH ROW EXECUTE FUNCTION labplatform_refuse_change('labplatform.audit_read_action_change')";
+        owner.sql("DROP TRIGGER audit_read_action_refuse_change ON audit_read_action")
+                .update();
+        undo.add(original);
+        owner.sql("CREATE TRIGGER audit_read_action_refuse_change BEFORE UPDATE OR DELETE ON audit_read_action"
+                        + " FOR EACH ROW WHEN (false)"
+                        + " EXECUTE FUNCTION labplatform_refuse_change('labplatform.audit_read_action_change')")
+                .update();
+        undo.add("DROP TRIGGER audit_read_action_refuse_change ON audit_read_action");
+
+        assertOnly(list, "rule 3");
+    }
+
+    /** Confirm reading of code review round 2, suggestion 3: a class A trigger enabled ALWAYS keeps every rule. */
+    @Test
+    void aClassATableWhoseTriggerIsEnabledAlwaysKeepsEveryRule() {
+        ClassBList list = buildTheValidFixture();
+        owner.sql("ALTER TABLE audit_read_action ENABLE ALWAYS TRIGGER audit_read_action_refuse_change")
+                .update();
+        undo.add("ALTER TABLE audit_read_action ENABLE TRIGGER audit_read_action_refuse_change");
+
+        assertThat(owner.sql("SELECT tgenabled::text FROM pg_trigger WHERE tgname = 'audit_read_action_refuse_change'")
+                        .query(String.class)
+                        .single())
+                .as("the planted state")
+                .isEqualTo("A");
+        assertThat(findings(list, AppendOnlyTables.NEITHER_A_NOR_B)).isEmpty();
+    }
+
     /** Code review round 2, suggestion 2: a right on a class A table granted to the deployment login directly. */
     @Test
     void rule10ADirectGrantOnAClassATableToTheDeploymentLogin() {
@@ -540,8 +574,9 @@ class AppendOnlyTablesTest {
                 findings.add("rule 3: class B table " + table + " carries labplatform_refuse_change()");
             }
         }
-        // Every class A table carries both triggers, enabled (code review round 2, suggestion 2): a row-level BEFORE
-        // UPDATE OR DELETE trigger and a statement-level BEFORE TRUNCATE trigger on labplatform_refuse_change().
+        // Every class A table carries both triggers, enabled and unconditional (code review round 2, suggestion 2, and
+        // its confirm reading, suggestion 3): a row-level BEFORE UPDATE OR DELETE trigger and a statement-level BEFORE
+        // TRUNCATE trigger on labplatform_refuse_change().
         for (String table : AppendOnlyTables.CLASS_A) {
             if (classATriggers(table, ROW_UPDATE_DELETE) == 0) {
                 findings.add("rule 3: class A table " + table
@@ -792,11 +827,15 @@ class AppendOnlyTablesTest {
     private static final String STATEMENT_TRUNCATE =
             "(t.tgtype & 1) = 0 AND (t.tgtype & 2) = 2 AND (t.tgtype & 32) = 32";
 
-    /** Enabled ({@code tgenabled = 'O'}) triggers of {@code table} on labplatform_refuse_change() of the given kind. */
+    /**
+     * Triggers of {@code table} on labplatform_refuse_change() of the given kind that always fire in normal operation:
+     * enabled ({@code tgenabled} 'O', or 'A' for always, which also fires under a replica session; 'R' and 'D' do not
+     * fire normally) and with no {@code WHEN} condition (confirm reading of code review round 2, suggestion 3).
+     */
     private static long classATriggers(String table, String kind) {
         return owner.sql("SELECT count(*) FROM pg_trigger t WHERE t.tgrelid = to_regclass(:t)"
-                        + " AND t.tgfoid = 'public.labplatform_refuse_change()'::regprocedure AND t.tgenabled = 'O' AND "
-                        + kind)
+                        + " AND t.tgfoid = 'public.labplatform_refuse_change()'::regprocedure"
+                        + " AND t.tgenabled IN ('O', 'A') AND t.tgqual IS NULL AND " + kind)
                 .param("t", "public." + table)
                 .query(Long.class)
                 .single();
