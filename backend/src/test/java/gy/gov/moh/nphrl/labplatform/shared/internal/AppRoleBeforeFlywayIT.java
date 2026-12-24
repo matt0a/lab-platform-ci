@@ -1,0 +1,256 @@
+package gy.gov.moh.nphrl.labplatform.shared.internal;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
+
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.sql.DataSource;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.LazyInitializationBeanFactoryPostProcessor;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration;
+import org.springframework.boot.flyway.autoconfigure.FlywayMigrationInitializer;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.utility.DockerImageName;
+
+/**
+ * {@code labplatform.db.app-role} reaches the migrations only checked (main-application plan M4.2; the privacy review
+ * of unit M4-C1a, notes 2 and 3). Flyway pastes the placeholder {@code app_role} into the audit log's migration as raw
+ * text inside a string literal, so a value with a quote would break out of it and run as the migration account before
+ * the migration's own check. {@link DatabaseAccountsConfiguration} gives Flyway the value of the checked
+ * {@link DatabaseAccountsProperties} through a customizer, so a refused value stops the start before any migration
+ * statement runs, with lazy initialisation too; and the migration refuses {@code public}, {@code none} and
+ * {@code pg_} names again, as a second layer.
+ *
+ * <p>A PostgreSQL 17 container of this class's own; each case migrates a database of its own, created empty, as the
+ * container's superuser (one account, as in {@code dev}), with the group role {@value #GROUP} present.
+ */
+class AppRoleBeforeFlywayIT {
+
+    private static final String GROUP = "labplatform_runtime";
+
+    /** A value that leaves the migration's string literal if it is pasted in unchecked. */
+    private static final String QUOTED = "x'y";
+
+    private static final AtomicInteger DATABASES = new AtomicInteger();
+
+    private static PostgreSQLContainer container;
+
+    @BeforeAll
+    static void start() {
+        container = new PostgreSQLContainer(DockerImageName.parse("postgres:17"))
+                .withCommand("postgres", "-c", "fsync=off", "-c", "log_error_verbosity=terse");
+        container.start();
+        superuser("test").sql("CREATE ROLE " + GROUP + " NOLOGIN").update();
+    }
+
+    @AfterAll
+    static void stop() {
+        container.stop();
+    }
+
+    /** Not vacuous: the same wiring with a plain role name migrates, and the group holds the migration's grants. */
+    @Test
+    void aPlainRoleNameMigratesAndIsGrantedTo() {
+        String database = newDatabase();
+        runner(database, GROUP).run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context.getBean(Flyway.class).getConfiguration().getPlaceholders())
+                    .containsEntry(DatabaseAccountsConfiguration.APP_ROLE_PLACEHOLDER, GROUP);
+        });
+        assertThat(superuser(database)
+                        .sql("SELECT has_table_privilege(?, 'public.audit_event', 'INSERT')")
+                        .param(GROUP)
+                        .query(Boolean.class)
+                        .single())
+                .isTrue();
+    }
+
+    @Test
+    void aValueWithAQuoteIsRefusedBeforeAnyMigrationStatementRuns() {
+        String database = newDatabase();
+        runner(database, QUOTED).run(context -> {
+            assertThat(context).hasFailed();
+            assertThat(context.getStartupFailure()).rootCause().hasMessage(DatabaseAccountsProperties.INVALID_APP_ROLE);
+        });
+        assertNothingMigrated(database);
+    }
+
+    /**
+     * The same when a bean created before the settings needs the database first, as the application's JPA and JDBC
+     * beans can: the order of bean creation does not decide it. (In the case above the settings happen to be created
+     * before the migration; with no customizer that order alone would refuse the value, and this case would not.)
+     */
+    @Test
+    void aValueWithAQuoteIsRefusedEvenWhenABeanNeedsTheDatabaseBeforeTheSettingsAreCreated() {
+        String database = newDatabase();
+        runner(database, QUOTED, EarlyDatabaseUser.class).run(context -> {
+            assertThat(context).hasFailed();
+            assertThat(context.getStartupFailure()).rootCause().hasMessage(DatabaseAccountsProperties.INVALID_APP_ROLE);
+        });
+        assertNothingMigrated(database);
+    }
+
+    /**
+     * Under lazy initialisation the properties are created only on demand; the customizer is that demand when the
+     * migration is built, so the refusal still comes first. Nothing else in this context asks for Flyway, so the case
+     * asks for the migration's initialiser itself, as the application's first use of the database does.
+     */
+    @Test
+    void underLazyInitialisationTheValueIsStillRefusedBeforeAnyMigrationStatementRuns() {
+        String database = newDatabase();
+        runner(database, QUOTED)
+                .withInitializer(context ->
+                        context.addBeanFactoryPostProcessor(new LazyInitializationBeanFactoryPostProcessor()))
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    Throwable refused = catchThrowable(() -> context.getBean(FlywayMigrationInitializer.class));
+                    assertThat(refused).rootCause().hasMessage(DatabaseAccountsProperties.INVALID_APP_ROLE);
+                });
+        assertNothingMigrated(database);
+    }
+
+    /** Whatever {@code spring.flyway.placeholders.app_role} holds, the migration gets the checked setting. */
+    @Test
+    void thePlaceholderSetDirectlyIsReplacedByTheCheckedSetting() {
+        String database = newDatabase();
+        runner(database, "")
+                .withPropertyValues(
+                        "spring.flyway.placeholders[app_role]=" + QUOTED, "spring.flyway.placeholders.other=kept")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context.getBean(Flyway.class).getConfiguration().getPlaceholders())
+                            .containsEntry(DatabaseAccountsConfiguration.APP_ROLE_PLACEHOLDER, "")
+                            .containsEntry("other", "kept");
+                });
+        assertThat(superuser(database)
+                        .sql("SELECT has_table_privilege(?, 'public.audit_event', 'SELECT')")
+                        .param(GROUP)
+                        .query(Boolean.class)
+                        .single())
+                .as("one account: nothing granted")
+                .isFalse();
+    }
+
+    /**
+     * The second layer: the migration itself, given a name the Java check refuses ({@code public}, {@code none}, a
+     * {@code pg_} name; Flyway built by hand, so the check is bypassed), refuses it, and nothing is granted to anyone.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"public", "none", "pg_monitor"})
+    void theMigrationRefusesPublicNoneAndPredefinedNames(String role) {
+        String database = newDatabase();
+        Throwable refused = catchThrowable(() -> Flyway.configure()
+                .dataSource(url(database), container.getUsername(), container.getPassword())
+                .locations("classpath:db/migration")
+                .placeholders(Map.of(DatabaseAccountsConfiguration.APP_ROLE_PLACEHOLDER, role))
+                .outputQueryResults(false)
+                .load()
+                .migrate());
+        assertThat(refused).hasStackTraceContaining("app_role is not a valid role name");
+        JdbcClient jdbc = superuser(database);
+        assertThat(jdbc.sql("SELECT to_regclass('public.audit_read_action') IS NULL")
+                        .query(Boolean.class)
+                        .single())
+                .as("the audit log's migration rolled back")
+                .isTrue();
+        assertThat(grantsToPublic(jdbc)).as("tables PUBLIC holds a right on").isZero();
+    }
+
+    /**
+     * What PostgreSQL does with the names, which is why they are refused (the review read it from the grammar): a
+     * {@code GRANT} to the quoted name {@code "public"} is a grant to PUBLIC, every role; {@code "none"} is refused as
+     * reserved; a predefined {@code pg_} role takes the grant.
+     */
+    @Test
+    void postgresqlReadsQuotedPublicAsEveryRole() {
+        String database = newDatabase();
+        JdbcClient jdbc = superuser(database);
+        jdbc.sql("CREATE TABLE probe (id int)").update();
+        assertThat(grantsToPublic(jdbc)).isZero();
+
+        jdbc.sql("GRANT SELECT ON probe TO \"public\"").update();
+        assertThat(grantsToPublic(jdbc)).as("after GRANT … TO \"public\"").isEqualTo(1);
+
+        Throwable none = catchThrowable(
+                () -> jdbc.sql("GRANT SELECT ON probe TO \"none\"").update());
+        assertThat(none).hasStackTraceContaining("role name \"none\" is reserved");
+
+        jdbc.sql("GRANT SELECT ON probe TO \"pg_monitor\"").update();
+        assertThat(jdbc.sql("SELECT has_table_privilege('pg_monitor', 'public.probe', 'SELECT')")
+                        .query(Boolean.class)
+                        .single())
+                .isTrue();
+    }
+
+    // ---- helpers ----
+
+    /**
+     * The application's Flyway wiring: the auto-configuration, the two customizers and the setting; {@code first}, if
+     * given, is registered before the application's configuration classes.
+     */
+    private static ApplicationContextRunner runner(String database, String appRole, Class<?>... first) {
+        DataSource dataSource =
+                new DriverManagerDataSource(url(database), container.getUsername(), container.getPassword());
+        return new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(FlywayAutoConfiguration.class))
+                .withUserConfiguration(first)
+                .withUserConfiguration(DatabaseAccountsConfiguration.class, FlywayQueryOutputConfiguration.class)
+                .withBean(DataSource.class, () -> dataSource)
+                .withPropertyValues("labplatform.db.app-role=" + appRole);
+    }
+
+    /** No table at all in the database: not even Flyway's history, so no migration statement ran. */
+    private static void assertNothingMigrated(String database) {
+        List<String> tables = superuser(database)
+                .sql(
+                        "SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')")
+                .query(String.class)
+                .list();
+        assertThat(tables).as("tables after the refused start").isEmpty();
+    }
+
+    private static long grantsToPublic(JdbcClient jdbc) {
+        return jdbc.sql("""
+                        SELECT count(*) FROM pg_class c
+                         WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
+                           AND EXISTS (SELECT 1 FROM aclexplode(c.relacl) a WHERE a.grantee = 0)
+                        """).query(Long.class).single();
+    }
+
+    private static String newDatabase() {
+        String name = "app_role_case_" + DATABASES.incrementAndGet();
+        superuser("test").sql("CREATE DATABASE " + name).update();
+        return name;
+    }
+
+    private static String url(String database) {
+        return "jdbc:postgresql://" + container.getHost() + ":" + container.getMappedPort(5432) + "/" + database;
+    }
+
+    private static JdbcClient superuser(String database) {
+        return JdbcClient.create(
+                new DriverManagerDataSource(url(database), container.getUsername(), container.getPassword()));
+    }
+
+    /** A bean that needs the migrated database when it is created, registered before the settings. */
+    @Configuration(proxyBeanMethods = false)
+    static class EarlyDatabaseUser {
+
+        EarlyDatabaseUser(ObjectProvider<FlywayMigrationInitializer> migration) {
+            migration.getObject();
+        }
+    }
+}
