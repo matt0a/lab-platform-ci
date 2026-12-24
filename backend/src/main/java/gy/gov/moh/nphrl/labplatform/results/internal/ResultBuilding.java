@@ -14,14 +14,14 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * The rules a result is built by, shared by typed entry ({@link ResultService}) and a file's load (main-application plan
- * S5.8, used by {@link ImportedResultsAdapter} now and by S5.9b to build the inserted rows): the test (configured in the
- * department, not retired), the sample (within the department), the form version (the test's current one), the value
- * columns (the configured value and interpretation fields, at least one present) and the flags (from the version's
- * ranges and the patient's sex). Extracted from {@code ResultService.enterOnce} without a change of behaviour: the same
- * checks, in the same order, with the same answers.
+ * S5.8, used by {@link ImportedResultsService} to classify a file's rows and, since S5.9b, to build the rows an accept
+ * inserts): the test (configured in the department, not retired), the sample (within the department), the form version
+ * (the test's current one), the value columns (the configured value and interpretation fields, at least one present)
+ * and the flags (from the version's ranges and the patient's sex). Extracted from {@code ResultService.enterOnce}
+ * without a change of behaviour: the same checks, in the same order, with the same answers.
  *
- * <p>Nothing here concerns who enters a result: that stays with the caller (typed entry's actor; for a load, deferred
- * item 83 and D272, built later).
+ * <p>Nothing here concerns who enters a result: that stays with the caller (typed entry's actor; for a load, the
+ * accepting person from {@code ImportBatchContext.actorId}, and the person who loaded the file on the manifest, D272).
  */
 @Component
 class ResultBuilding {

@@ -354,6 +354,12 @@ class RowValidatorTest {
      * a row whose sample is the department's (the number kept, but in its own place) and over every corpus file of an
      * offered test, whose accession column is filled. This is the validator's own rule, held without a database; the
      * check behind it ({@code import_row_values_without_accession_no_check}, unit S5-U2) refuses only at insert.
+     *
+     * <p>The corpus half is the one that holds the rule. For a row whose sample is the department's, a leaked
+     * {@code accession_no} key would also be removed by the form's schema ({@code additionalProperties: false}: the
+     * validator drops a field that fails it). For a row whose number names no sample of the department, that field
+     * already has its {@code SAMPLE_NOT_FOUND} problem, so the schema's error on it is skipped as settled and a leaked
+     * key would stay; such rows are in the corpus (planted fault P1, unit S5-U3's evidence).
      */
     @Test
     void aValidatedRowsStoredValuesNeverHoldTheAccessionNumber() {
