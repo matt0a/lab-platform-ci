@@ -1,0 +1,20 @@
+{
+  "specimen": "URINE",
+  "category": "ORGANISM_ISOLATED",
+  "isolates": [
+    {
+      "organism": "STAPHYLOCOCCUS_AUREUS",
+      "screen_complete": false,
+      "susceptibility": {
+        "OXA": "S"
+      }
+    },
+    {
+      "organism": "ESCHERICHIA_COLI",
+      "screen_complete": false,
+      "susceptibility": {
+        "CIP": "SDD"
+      }
+    }
+  ]
+}
