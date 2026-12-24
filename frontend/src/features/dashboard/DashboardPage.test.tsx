@@ -1789,6 +1789,81 @@ describe('/d/$dept dashboard', () => {
       ).toHaveAttribute('href', '/d/haem-chem')
     })
 
+    // Register item 110 (a review of Errata 2 to section 5a, round 5, findings 3 and 4): the
+    // fourth sentence of the departments index and a mixed grant's index were not tested.
+    /** The departments index row of one department: its list item, found by its heading. */
+    const departmentRow = (name: string) => {
+      const heading = within(screen.getByRole('main')).getByRole('heading', { level: 2, name })
+      const row = heading.closest('li')
+      expect(row, `the row of ${name}`).not.toBeNull()
+      return row as HTMLElement
+    }
+
+    it('says a department with neither dashboard nor results is not open, with no link in its row', async () => {
+      // /me lists a department only where the account holds some permission: QC_READ alone here.
+      const qcOnlyInHaemChem: Me = {
+        username: 'probe.qc.reader.entry',
+        displayName: 'Synthetic test login',
+        role: 'DATA_ENTRY',
+        permissions: ME_FIXTURES['serology.entry'].permissions,
+        allDepartments: false,
+        departments: [
+          { code: 'haem-chem', name: 'Haematology/Chemistry', permissions: ['QC_READ'] },
+          {
+            code: 'serology',
+            name: 'Serology',
+            permissions: ME_FIXTURES['serology.entry'].permissions,
+          },
+        ],
+      }
+      asMe(qcOnlyInHaemChem)
+      renderRoute('/departments')
+      expect(await screen.findByRole('heading', { level: 1, name: 'Departments' })).toBeVisible()
+      const haem = departmentRow('Haematology/Chemistry')
+      expect(within(haem).getByText(/are open to your account\./)).toHaveTextContent(
+        /^No dashboard or results of Haematology\/Chemistry are open to your account\.$/,
+      )
+      expect(within(haem).queryAllByRole('link')).toEqual([])
+      // The account's other department keeps its own sentence and links.
+      const serology = departmentRow('Serology')
+      expect(within(serology).getByText('for Serology.', { exact: false })).toHaveTextContent(
+        /^Dashboard and results for Serology\.$/,
+      )
+      expect(
+        within(serology)
+          .getAllByRole('link')
+          .map((link) => link.getAttribute('href')),
+      ).toEqual(['/d/serology', '/d/serology/results'])
+    })
+
+    it('gives a mixed grant (Viewer in one department, Data entry in another) each row its own links', async () => {
+      asMe(VIEWER_AND_ENTRY)
+      renderRoute('/departments')
+      expect(await screen.findByRole('heading', { level: 1, name: 'Departments' })).toBeVisible()
+      const haem = departmentRow('Haematology/Chemistry')
+      expect(
+        within(haem).getByText('for Haematology/Chemistry.', { exact: false }),
+      ).toHaveTextContent(/^Dashboard for Haematology\/Chemistry\.$/)
+      expect(
+        within(haem)
+          .getAllByRole('link')
+          .map((link) => [link.getAttribute('aria-label'), link.getAttribute('href')]),
+      ).toEqual([['Dashboard, Haematology/Chemistry', '/d/haem-chem']])
+      const serology = departmentRow('Serology')
+      expect(within(serology).getByText('for Serology.', { exact: false })).toHaveTextContent(
+        /^Dashboard and results for Serology\.$/,
+      )
+      expect(within(serology).getByRole('link', { name: 'Dashboard, Serology' })).toHaveAttribute(
+        'href',
+        '/d/serology',
+      )
+      expect(within(serology).getByRole('link', { name: 'Results, Serology' })).toHaveAttribute(
+        'href',
+        '/d/serology/results',
+      )
+      expect(within(serology).getAllByRole('link')).toHaveLength(2)
+    })
+
     it.each([
       ['/d/haem-chem/results', 'the results list'],
       ['/d/haem-chem/results/0193a1b2-0000-7000-8000-000000000701', 'a result'],
