@@ -1,6 +1,7 @@
 package gy.gov.moh.nphrl.labplatform;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import gy.gov.moh.nphrl.labplatform.shared.Problems;
@@ -99,6 +100,27 @@ class ReadAuditApiIT extends SamplesAndResultsApiSupport {
                 .isEqualTo(new Row("RESULT_VIEWED", "RESULT", served, HAEM_CHEM, canonical("{\"count\": 1}")));
     }
 
+    /**
+     * A {@code HEAD} request runs the {@code GET} handler, so it writes the same row although no body is served: the
+     * over-recording {@code ENVIRONMENT.md} states (privacy review, round 1, note 8).
+     */
+    @Test
+    void aHeadRequestRunsTheGetHandlerAndWritesItsRow() throws Exception {
+        String reader = reader("SEROLOGY", "DATA_ENTRY");
+        JsonNode sample = registerSample(SEROLOGY_ENTRY, sampleBody("serology"));
+        remember(sample);
+
+        MvcResult result = mockMvc.perform(head(SAMPLES + "/" + sample.get("id").asString())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenFor(reader)))
+                .andReturn();
+
+        assertThat(result.getResponse().getStatus()).isEqualTo(200);
+        UUID id = UUID.fromString(sample.get("id").asString());
+        assertThat(rows(reader))
+                .singleElement()
+                .isEqualTo(new Row("SAMPLE_VIEWED", "SAMPLE", id, SEROLOGY, canonical("{\"count\": 1}")));
+    }
+
     @Test
     void aFoundLookupWritesOneRowWithTheSamplesDepartmentAndTheServedId() throws Exception {
         String reader = reader("SEROLOGY", "DATA_ENTRY");
@@ -128,12 +150,15 @@ class ReadAuditApiIT extends SamplesAndResultsApiSupport {
         for (Instant received : List.of(DAY_ONE, DAY_ONE.plusSeconds(600), DAY_TWO)) {
             String accession = "NPHRL-970510-" + String.format(Locale.ROOT, "%04d", nextSequence());
             identifiers.add(accession);
-            UUID sample = fixtures.sample(SEROLOGY, fixtures.patient(patientCode()), accession, received);
+            String code = patientCode();
+            identifiers.add(code);
+            UUID sample = fixtures.sample(SEROLOGY, fixtures.patient(code), accession, received);
             fixtures.qualitativeResult(SEROLOGY, sample, test, schema, received, userId(SEROLOGY_ENTRY));
         }
+        // "from" at 22:00 Guyana time on 9 May is 02:00 UTC on 10 May: the first day named is the Guyana date, 9 May.
         // "to" exactly at Guyana midnight: the last day named is the day before.
         String filters = "?department=serology&test=dengue_igm&status=ENTERED&size=1"
-                + "&from=1997-05-10T00:00:00-04:00&to=1997-05-11T00:00:00-04:00";
+                + "&from=1997-05-09T22:00:00-04:00&to=1997-05-11T00:00:00-04:00";
 
         JsonNode first = json(okGet(reader, RESULTS + filters));
         JsonNode second = json(okGet(
@@ -213,6 +238,22 @@ class ReadAuditApiIT extends SamplesAndResultsApiSupport {
 
         assertThat(result.getResponse().getStatus()).isEqualTo(403);
         assertThat(result.getResponse().getContentType()).startsWith("application/problem+json");
+        assertThat(rows(reader)).singleElement().isEqualTo(refusedLookup());
+    }
+
+    /**
+     * The coarse check holds for an unknown number too: 403 and one {@code found:false} row. Without the check inside the
+     * lookup, the service would answer this caller's unknown number 404 (code review, round 1, suggestion 5).
+     */
+    @Test
+    void aCallerWithResultReadNowhereLookingUpAnUnknownNumberIsRecordedAsRefused() throws Exception {
+        String reader = testUser("readaudit.noread", Map.of(SEROLOGY, List.of(QC_READER_ROLE)));
+        String unknown = "NPHRL-970104-" + String.format(Locale.ROOT, "%04d", nextSequence());
+        identifiers.add(unknown);
+
+        MvcResult result = lookupAs(reader, unknown);
+
+        assertThat(result.getResponse().getStatus()).isEqualTo(403);
         assertThat(rows(reader)).singleElement().isEqualTo(refusedLookup());
     }
 
@@ -418,7 +459,7 @@ class ReadAuditApiIT extends SamplesAndResultsApiSupport {
                 .put("count", count)
                 .put("test", "dengue_igm")
                 .put("status", "ENTERED")
-                .put("firstDay", "1997-05-10")
+                .put("firstDay", "1997-05-09")
                 .put("lastDay", "1997-05-10");
         diff.put(PAGE, page);
         return diff;

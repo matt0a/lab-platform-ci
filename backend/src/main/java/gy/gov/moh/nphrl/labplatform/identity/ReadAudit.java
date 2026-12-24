@@ -32,7 +32,9 @@ import org.springframework.web.context.request.RequestContextHolder;
  * and given its connection back, and before the answer is written. Each call writes one audit row in a transaction of
  * its own ({@code REQUIRES_NEW}): it publishes {@link ReadAudited}, the audit module's listener inserts the row in that
  * transaction, and the transaction commits before the call returns. So a served answer always has a committed row,
- * and a row means "served or about to be served".
+ * and a row means "served or about to be served". A {@code HEAD} request runs the {@code GET} handler (Spring MVC
+ * answers it so), so it writes the same row although no body is served: over-recording, like a server that stops
+ * between the commit and the answer ({@code backend/ENVIRONMENT.md}, "Audit log").
  *
  * <p><b>Fails closed.</b> A call inside an active transaction is refused (it would otherwise be called from a service by
  * mistake), and so is a call without a request or outside a user scope: the actor is the signed-in user of the scope,

@@ -84,6 +84,33 @@ class ReadAuditAnswersIT extends SamplesAndResultsApiSupport {
                 .isEqualTo(created.getResponse().getContentAsString());
         compare("sample-created", created.getResponse().getContentAsString());
         compare("sample-replayed", replayed.getResponse().getContentAsString());
+
+        // Non-empty nested values (code review, round 1, suggestion 6): a Microbiology sample with its facility, and a
+        // result entered through the API, with an event id, a flag and a comment.
+        String microAccession = microAccession("micro.entry");
+        String microLookup = ok(lookupAs("micro.entry", microAccession));
+        compare("micro-sample-looked-up", microLookup);
+        compare(
+                "micro-sample-viewed",
+                ok(getAs(
+                        "micro.entry",
+                        SAMPLES + "/" + PLAIN.readTree(microLookup).get("id").asString())));
+        String haemAccession = newAccession(HAEM_CHEM_ENTRY, "haem-chem");
+        JsonNode entered = enterResult(
+                HAEM_CHEM_ENTRY,
+                resultBody(
+                        "haem-chem",
+                        haemAccession,
+                        "glucose",
+                        1,
+                        Map.of("value", 9.4, "comment", "Synthetic note for a recorded answer")));
+        compare(
+                "entered-result-viewed",
+                ok(getAs(HAEM_CHEM_ENTRY, RESULTS + "/" + entered.get("id").asString())));
+
+        assertThat(RECORD)
+                .as("the answers were recorded, not compared: run again without -Dreadaudit.record")
+                .isFalse();
     }
 
     private static String ok(MvcResult result) throws Exception {

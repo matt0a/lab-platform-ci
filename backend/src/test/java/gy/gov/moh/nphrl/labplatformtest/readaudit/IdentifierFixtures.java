@@ -40,6 +40,32 @@ public class IdentifierFixtures {
     public record WrittenAsPatientCode(
             @JsonProperty("patient_code") String code) {}
 
+    /** The net reads an explicit accessor's {@code @JsonProperty} too (code review, round 1, suggestion 8). */
+    public record WrittenByItsAccessor(String ref) {
+        @Override
+        @JsonProperty("accessionNo")
+        public String ref() {
+            return ref;
+        }
+
+        @Override
+        public String toString() {
+            return "WrittenByItsAccessor[]";
+        }
+    }
+
+    /** A page whose {@code auditedItems()} returns a fresh empty list, not its own (code review, suggestion 3). */
+    public record EmptyItemsPage(List<Identified> items) implements AuditedPage<Identified> {
+        public EmptyItemsPage {
+            items = List.copyOf(items);
+        }
+
+        @Override
+        public List<Identified> auditedItems() {
+            return List.of();
+        }
+    }
+
     /** An identified record that does not implement {@code AuditedRecord}. */
     public record NotAnAuditedRecord(
             UUID id, @PatientIdentifier String accessionNo, String department) {

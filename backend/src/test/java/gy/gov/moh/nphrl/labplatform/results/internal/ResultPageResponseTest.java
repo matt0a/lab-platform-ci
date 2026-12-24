@@ -18,13 +18,15 @@ class ResultPageResponseTest {
 
     @Test
     void aChangeToTheSourceListAfterBuildingDoesNotReachThePage() {
-        List<ResultResponse> source = new ArrayList<>(List.of(result()));
+        ResultResponse original = result();
+        List<ResultResponse> source = new ArrayList<>(List.of(original));
         ResultPageResponse page = new ResultPageResponse(source, 50, 1, null, null);
 
+        // A size change and a replacement: a live view of the source (Collections.unmodifiableList) would show both.
         source.add(result());
-        source.remove(0);
+        source.set(0, result());
 
-        assertThat(page.items()).hasSize(1).isNotSameAs(source);
+        assertThat(page.items()).containsExactly(original).isNotSameAs(source);
         assertThat(page.auditedItems()).isSameAs(page.items());
         assertThatThrownBy(() -> page.items().add(result())).isInstanceOf(UnsupportedOperationException.class);
     }

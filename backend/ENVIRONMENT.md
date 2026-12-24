@@ -124,6 +124,15 @@ The audit log is append-only at the database (plan-main-app.md, section 5d, step
 
 Whatever the accounts, no account can change, delete or empty an audit record except through the purge function, which never removes a record of a read younger than 2 years or any other record younger than 10 years: a database trigger refuses it, the owner of the tables included unless the purge function is running.
 
+## Audit log
+
+A read of a sample or a result (one sample, a sample looked up by its accession number, one result, a page of the results list) writes its audit record and commits it before the answer is written, so a record means "served or about to be served" (plan-main-app.md, section 5d, step M4.6). It can over-record, never under-record:
+
+- A server that stops between the commit and the answer leaves a record for an answer that was not delivered.
+- A `HEAD` request on one of the three `GET` reads (`/api/v1/samples/{id}`, `/api/v1/results/{id}`, `/api/v1/results`) runs the same handler, so it writes the same record although no body is sent.
+
+If the record cannot be saved, the read answers 503 (`audit-unavailable`) and shows nothing.
+
 ## Synthetic profiles only
 
 These settings work only in the `dev`, `demo` and `ci` profiles, which hold synthetic data. Startup stops if the seed is switched on in any other profile.
