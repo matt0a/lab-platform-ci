@@ -1,0 +1,192 @@
+# Base configuration for every profile. Never imports .env: only application-dev.yaml and
+# application-demo.yaml do (plan §2.1). Secrets are only ever referenced as ${...} placeholders.
+# What a deployment provides, and which settings are secret: backend/ENVIRONMENT.md.
+spring:
+  config:
+    # Secrets from a mounted directory (plan M2.1): each file is one setting, named by the file, holding only the value,
+    # so a file named JWT_SECRET resolves ${JWT_SECRET:} below. The directory is LABPLATFORM_SECRETS_DIR (it must end
+    # with "/"), by default /run/secrets/, where Docker and Kubernetes mount secrets. "optional:" means a missing
+    # directory is skipped. An environment variable of the same name outranks the file. Never a .env file or a file:
+    # location here (ProfileConfigFilesTest); dev and demo add their own .env import.
+    import: optional:configtree:${LABPLATFORM_SECRETS_DIR:/run/secrets/}
+  application:
+    name: lab-platform
+  threads:
+    virtual:
+      enabled: true
+  docker:
+    compose:
+      # Docker Compose support is switched on only in the dev and demo profiles.
+      enabled: false
+  datasource:
+    hikari:
+      data-source-properties:
+        # PgJDBC must not copy the server's DETAIL ("Failing row contains (...)", "Key (username)=(...)") into
+        # exception messages: rows contain password hashes, usernames and later patient codes, and Hibernate
+        # logs these messages at WARN. The constraint name stays in the message; code that needs to tell
+        # constraint violations apart must use the constraint name (e.g. Hibernate's
+        # ConstraintViolationException.getConstraintName()), never parse the detail text.
+        logServerErrorDetail: false
+  flyway:
+    enabled: true
+    # Flyway prints at INFO the rows of any migration statement that returns columns (a SELECT, and an INSERT, UPDATE
+    # or DELETE with RETURNING), which can be record data. Off (main-application plan M2.6c, Amendment 13, correction 4).
+    output-query-results: false
+  modulith:
+    events:
+      # Deliver outstanding event publications again when the application starts (plan §2.2, S2.4b).
+      republish-outstanding-events-on-restart: true
+      # Publications still in flight after two minutes count as failed, so the recovery job can deliver them again:
+      # Spring Modulith never resubmits one left in the RESUBMITTED state by a crash. All three must be set: a state
+      # left at its default of zero would be marked failed at once.
+      staleness:
+        published: PT2M
+        processing: PT2M
+        resubmitted: PT2M
+  jpa:
+    open-in-view: false
+    hibernate:
+      # Flyway owns the schema; entities must match the migrations exactly.
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+        type:
+          # jsonb columns (form_schema.schema/ui, result.attributes, idempotency_record.response_body) use
+          # Hibernate's Jackson 3 mapper with exact decimals (floats read as BigDecimal, never double; S1.8 review).
+          # Pinned because Hibernate 7.4 prefers Jackson 2 when it is on the classpath (springdoc brings it).
+          json_format_mapper: gy.gov.moh.nphrl.labplatform.shared.internal.ExactDecimalJsonFormatMapper
+  jackson:
+    # Jackson 3 (Boot 4): times are written as ISO-8601 strings in UTC; display zone is a frontend concern.
+    time-zone: UTC
+    datatype:
+      datetime:
+        write-dates-as-timestamps: false
+        write-durations-as-timestamps: false
+  mvc:
+    problemdetails:
+      enabled: true
+  web:
+    error:
+      # Boot 4 prefix (server.error.* is no longer bound). Set explicitly so DevTools' dev defaults
+      # (include-stacktrace/message/binding-errors=always) never reach a response.
+      include-stacktrace: never
+      include-exception: false
+      include-message: never
+      include-binding-errors: never
+
+
+# OpenAPI (S1.11). Off by default: the description and Swagger UI are switched on only in the dev profile
+# (public there, loopback only) and the test profile (description only, needs a token). Never in demo or ci.
+# Paths stay at the springdoc defaults (/v3/api-docs, /swagger-ui); SecurityConfiguration relies on them.
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+  # Responses are JSON (or application/problem+json for errors), not "*/*".
+  default-produces-media-type: application/json
+  # Sorted keys: the generated TypeScript client does not churn when nothing changed.
+  writer-with-order-by-keys: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      # Liveness and readiness groups (/actuator/health/liveness, /actuator/health/readiness), public like health
+      # and without details. Readiness also waits for the daily rollups (S2.4a): the "rollups" contributor is
+      # OUT_OF_SERVICE until the initial build (and any full rebuild) has completed. And for the QC backfill (S2.3b):
+      # "qcBackfill" is OUT_OF_SERVICE until every stored QC reading has been evaluated. Liveness includes neither.
+      # The "jobs" contributor (plan M2.7) is in neither group: a failed background job never takes the application out
+      # of service.
+      probes:
+        enabled: true
+      # The "database" group (plan Amendment 16, D209): /actuator/health/database answers 200 UP while the application's
+      # connection to its database is valid ("db", Spring Boot's data source indicator, which asks the driver whether a
+      # connection is valid: not table access, not writing) and 503 DOWN when it is not, without components or details,
+      # to anyone. A failed background job does not touch it. The demo script's database drill reads it; the overall
+      # status cannot answer that question, because it also stays DOWN for a day after a job was given up.
+      group:
+        readiness:
+          include: readinessState,rollups,qcBackfill
+        database:
+          include: db
+
+# Logging: the privacy pins (loggers that would print request paths containing accession numbers) are in
+# logback-spring.xml, not under logging.level here, so that every logging (re)initialisation applies them. Never
+# set org.hibernate.orm.jdbc.bind or org.springframework.jdbc.core.StatementCreatorUtils to TRACE: they log SQL bind
+# values, which include patient codes and accession numbers.
+
+labplatform:
+  security:
+    # Required (validated at startup by JwtProperties). Comes from JWT_SECRET in .env for dev/demo,
+    # from a fake value in application-test.yaml for tests, and from the JWT_SECRET environment variable or
+    # a JWT_SECRET file in the secrets directory (spring.config.import above) everywhere else.
+    jwt-secret: ${JWT_SECRET:}
+    # Lifetime of login tokens (Decision D13: 8 hours, the demo working day). ISO-8601 duration.
+    access-token-ttl: PT8H
+  seed:
+    # Local-only password for the eight users kept by DevUserSeeder (profiles dev, demo, ci only). From
+    # SEED_USER_PASSWORD in .env. Checked (12-72 characters) whenever it is set, or when a seed user has to be
+    # created; seed users whose password no longer matches get the new one (S1.5b). If it is unset and all eight
+    # users exist, nothing changes and a warning is logged.
+    user-password: ${SEED_USER_PASSWORD:}
+    # Synthetic demo data (seed module, S1.9/S1.10). Off unless passed on the command line:
+    #   cd backend && ./mvnw spring-boot:run -Dspring-boot.run.arguments=--labplatform.seed.enabled=true
+    # Runs only in the dev, demo and ci profiles, never prod (startup fails otherwise), and refuses if any row is
+    # not synthetic. Re-running writes nothing. --labplatform.seed.reset=true (dev and ci only, never demo) deletes
+    # the synthetic rows first and seeds again.
+    # The 180 days end on today in America/Guyana unless --labplatform.seed.anchor=YYYY-MM-DD is given (tests and
+    # CI always give it, so their data is reproducible). No default here on purpose. In the demo profile the anchor
+    # is required (the demo day): demo data can't be reset, so seeding early would leave recent days empty.
+    # An anchor after today in Guyana is refused, and no seeded patient, sample or result lies after the time the seed
+    # runs (S2.14): on the anchor day itself that data stops at that moment. QC rows are not cut: anchor-day QC runs
+    # start between 07:00 and 11:00 Guyana time, so seed at or after 11:30 on the anchor day to avoid future QC runs.
+    enabled: false
+    reset: false
+  # Daily rollups (analytics module, S2.4a). Built at startup for every key without a progress marker (resumable),
+  # rebuilt in full after the synthetic seed writes data, and for the last 90 days every night at 02:00 Guyana time.
+  # On demand, rebuild everything from the raw results:
+  #   cd backend && ./mvnw spring-boot:run -Dspring-boot.run.arguments=--labplatform.rollups.rebuild=full
+  # No default here on purpose: only the value "full" is accepted.
+  # rollups:
+  #   rebuild: full
+  rollups:
+    # Longest single wait for a rollup lock. A build then fails that key and retries it; a seed rolls back completely.
+    lock-timeout: PT30S
+  # Event publication registry recovery (S2.4b): every five minutes, incomplete publications older than two minutes
+  # are delivered again and completed ones older than seven days are deleted. "-" switches the schedule off.
+  events:
+    recovery-cron: "0 */5 * * * *"
+  # Background jobs (jobs module, plan M2.4 to M2.7). The defaults are in JobsProperties and ENVIRONMENT.md; nothing is
+  # set here. The worker (labplatform.jobs.worker.enabled, default true) runs a batch of due jobs every
+  # labplatform.jobs.poll-interval (default PT2S); the tests switch it off and drain the queue themselves. Once a day
+  # (labplatform.jobs.purge-cron, default 03:30 Guyana time; "-" switches it off) finished jobs are purged: DONE after
+  # labplatform.jobs.purge-done-after (P7D), FAILED after labplatform.jobs.purge-failed-after (P30D). The two keeping
+  # times are capped at 90 days; rows go at the next successful purge after that. "-" stops the start unless the active
+  # profiles are exactly test or exactly ci (Amendment 18). The health contributor "jobs" is DOWN while a job failed
+  # within the last 24 hours; it is deliberately not in the readiness group below the management settings.
+  entry:
+    # Longest single wait for a database lock in a sample registration or result entry (S2.13): the operation row,
+    # the idempotency claim, the per-day accession counter, a patient or the result's sample. The request is then
+    # rolled back and answered 503 record-busy; the frontend checks the save before anything is entered again.
+    # Between 1 millisecond and 24 hours (startup fails otherwise). QC entry has its own limit (qc.lock-timeout).
+    lock-timeout: PT30S
+  qc:
+    # Longest single wait for a per-test QC lock (evaluation, backfill, seed). A backfill then fails that test and
+    # retries it; a seed rolls back completely; a request is answered 503.
+    lock-timeout: PT30S
+    # QC backfill (qc module, S2.3b). Evaluates every test with readings and no checkpoint in qc_backfill_progress, at
+    # startup and after the synthetic seed writes data. Delete a test's checkpoint row to have it walked again. Until
+    # it has finished, readiness reports qcBackfill OUT_OF_SERVICE and QC reads answer 503.
+    backfill:
+      # Only the ci profile may switch it off (tests of the seed's raw rows); anywhere else startup fails.
+      enabled: true
+      retry-delay: PT30S
+      # After this many failed passes the state is FAILED (still unavailable) and passes continue less often.
+      max-attempts: 5
+      exhausted-retry-delay: PT5M

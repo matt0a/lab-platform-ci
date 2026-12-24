@@ -1,0 +1,209 @@
+package gy.gov.moh.nphrl.labplatform.identity.internal;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import gy.gov.moh.nphrl.labplatform.TestcontainersConfiguration;
+import gy.gov.moh.nphrl.labplatform.config.SeededDepartments;
+import java.time.Instant;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.transaction.PlatformTransactionManager;
+
+/**
+ * {@link IdentityLookup} on PostgreSQL 17 (plan §2.2 {@code UserScope} bootstrap): returns exactly one user's
+ * enabled flag, permissions and departments, caches them for 60 s per user id, and sees a disabled user once
+ * the entry expires or is evicted. The cache clock is a controllable ticker, so the TTL path is deterministic.
+ * Synthetic role logins only; each test rolls back.
+ */
+@DataJpaTest
+@Import(TestcontainersConfiguration.class)
+class IdentityLookupIT {
+
+    private static final String HASH = new BCryptPasswordEncoder(4).encode("synthetic-test-only");
+
+    private final AtomicLong nanos = new AtomicLong();
+
+    @Autowired
+    private JdbcClient jdbc;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
+    @Autowired
+    private AppUserRepository users;
+
+    @Autowired
+    private RoleRepository roles;
+
+    @Autowired
+    private UserDepartmentRoleRepository grants;
+
+    private IdentityLookup lookup;
+
+    @BeforeEach
+    void createLookup() {
+        lookup = new IdentityLookup(jdbc, transactionManager, nanos::get);
+    }
+
+    @Test
+    void labHeadGetsTheRolePermissionsInOneDepartment() {
+        AppUser head = user("probe.head");
+        grant(UserDepartmentRole.inDepartment(
+                head, roles.findById(SeededRoles.LAB_HEAD_ID).orElseThrow(), SeededDepartments.SEROLOGY_ID));
+
+        UserGrants loaded = lookup.loadGrants(head.getId()).orElseThrow();
+
+        assertThat(loaded.userId()).isEqualTo(head.getId());
+        assertThat(loaded.username()).isEqualTo("probe.head");
+        assertThat(loaded.enabled()).isTrue();
+        assertThat(loaded.allDepartments()).isFalse();
+        assertThat(loaded.departmentIds()).containsExactly(SeededDepartments.SEROLOGY_ID);
+        assertThat(loaded.roleCodes()).containsExactly("LAB_HEAD");
+        assertThat(loaded.permissions())
+                .containsExactly(
+                        "AI_ASK",
+                        "ALERT_READ",
+                        "DASHBOARD_READ",
+                        "EXPORT",
+                        "QC_CORRECTIVE_ACTION",
+                        "QC_ENTER",
+                        "QC_READ",
+                        "RESULT_ENTER",
+                        "RESULT_READ",
+                        "SAMPLE_REGISTER");
+    }
+
+    @Test
+    void directorGetsAllDepartmentsWithoutDepartmentRows() {
+        AppUser director = user("probe.director");
+        grant(UserDepartmentRole.allDepartments(
+                director, roles.findById(SeededRoles.DIRECTOR_ID).orElseThrow()));
+
+        UserGrants loaded = lookup.loadGrants(director.getId()).orElseThrow();
+
+        assertThat(loaded.allDepartments()).isTrue();
+        assertThat(loaded.departmentIds()).isEmpty();
+        assertThat(loaded.permissions())
+                .containsExactlyInAnyOrder(
+                        "RESULT_READ",
+                        "DASHBOARD_READ",
+                        "HUB_READ",
+                        "QC_READ",
+                        "EXPORT",
+                        "ALERT_READ",
+                        "AUDIT_READ",
+                        "AI_ASK",
+                        "RESTRICTED_DEPARTMENT_ACCESS");
+    }
+
+    @Test
+    void onlyTheRequestedUsersGrantsAreReturned() {
+        AppUser entry = user("probe.entry");
+        grant(UserDepartmentRole.inDepartment(
+                entry, roles.findById(SeededRoles.DATA_ENTRY_ID).orElseThrow(), SeededDepartments.HAEM_CHEM_ID));
+        AppUser other = user("probe.other");
+        grant(UserDepartmentRole.allDepartments(
+                other, roles.findById(SeededRoles.ADMIN_ID).orElseThrow()));
+
+        UserGrants loaded = lookup.loadGrants(entry.getId()).orElseThrow();
+
+        assertThat(loaded.grants()).hasSize(1);
+        assertThat(loaded.allDepartments()).isFalse();
+        assertThat(loaded.departmentIds()).containsExactly(SeededDepartments.HAEM_CHEM_ID);
+        assertThat(loaded.permissions()).doesNotContain("AUDIT_READ", "EXPORT", "HUB_READ");
+    }
+
+    @Test
+    void userWithoutGrantsHasNoPermissions() {
+        AppUser bare = user("probe.bare");
+
+        UserGrants loaded = lookup.loadGrants(bare.getId()).orElseThrow();
+
+        assertThat(loaded.grants()).isEmpty();
+        assertThat(loaded.permissions()).isEmpty();
+        assertThat(loaded.allDepartments()).isFalse();
+        assertThat(loaded.departmentIds()).isEmpty();
+    }
+
+    @Test
+    void unknownUserIsEmpty() {
+        assertThat(lookup.loadGrants(UUID.randomUUID())).isEmpty();
+    }
+
+    @Test
+    void disabledUserIsSeenAfterTheCacheEntryExpires() {
+        AppUser entry = user("probe.disabled");
+        assertThat(lookup.loadGrants(entry.getId()).orElseThrow().enabled()).isTrue();
+
+        disable(entry);
+
+        advanceSeconds(59);
+        assertThat(lookup.loadGrants(entry.getId()).orElseThrow().enabled())
+                .as("still cached within 60 s")
+                .isTrue();
+        advanceSeconds(1);
+        assertThat(lookup.loadGrants(entry.getId()).orElseThrow().enabled())
+                .as("reloaded after 60 s")
+                .isFalse();
+    }
+
+    @Test
+    void disabledUserIsSeenAtOnceAfterEviction() {
+        AppUser entry = user("probe.evicted");
+        assertThat(lookup.loadGrants(entry.getId()).orElseThrow().enabled()).isTrue();
+
+        disable(entry);
+        lookup.evict(entry.getId());
+
+        assertThat(lookup.loadGrants(entry.getId()).orElseThrow().enabled()).isFalse();
+    }
+
+    @Test
+    void evictAllForgetsEveryUser() {
+        AppUser entry = user("probe.all");
+        lookup.loadGrants(entry.getId());
+
+        disable(entry);
+        lookup.evictAll();
+
+        assertThat(lookup.loadGrants(entry.getId()).orElseThrow().enabled()).isFalse();
+    }
+
+    @Test
+    void grantChangesAreSeenAfterExpiry() {
+        AppUser entry = user("probe.granted");
+        assertThat(lookup.loadGrants(entry.getId()).orElseThrow().permissions()).isEmpty();
+
+        grant(UserDepartmentRole.inDepartment(
+                entry, roles.findById(SeededRoles.DATA_ENTRY_ID).orElseThrow(), SeededDepartments.HAEM_CHEM_ID));
+        assertThat(lookup.loadGrants(entry.getId()).orElseThrow().permissions()).isEmpty();
+
+        advanceSeconds(60);
+        assertThat(lookup.loadGrants(entry.getId()).orElseThrow().permissions()).contains("RESULT_ENTER");
+    }
+
+    private AppUser user(String username) {
+        return users.saveAndFlush(new AppUser(username, HASH, "Probe user", Instant.parse("2026-11-17T12:00:00Z")));
+    }
+
+    private void grant(UserDepartmentRole grant) {
+        grants.saveAndFlush(grant);
+    }
+
+    private void disable(AppUser user) {
+        user.disable();
+        users.saveAndFlush(user);
+    }
+
+    private void advanceSeconds(long seconds) {
+        nanos.addAndGet(TimeUnit.SECONDS.toNanos(seconds));
+    }
+}

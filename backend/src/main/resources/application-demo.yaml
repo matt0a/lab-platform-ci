@@ -1,0 +1,43 @@
+# Profile "demo". Demo rehearsals, demo-setup checks, department visits and the live demo (plan S3.7, D109, D111):
+# same wiring as dev, except that the OpenAPI description and Swagger UI stay off (springdoc is disabled in
+# application.yaml), the synthetic seed may not be reset (labplatform.seed.reset is refused in this profile), and
+# the database is the rehearsal Compose project (backend/compose.demo.yaml), never the dev database.
+# Started only by demo/start.sh (<anchor>, or --no-seed for check 2's preparation start), which pins the Compose
+# settings on the command line and runs the JVM in the working folder <run>/app of a fresh run folder: the ../.env
+# import below then finds only <run>/.env, which the script writes from the repo-root .env (checked under strict
+# rules) with JWT_SECRET and SEED_USER_PASSWORD alone; Compose gets <run>/compose.env with POSTGRES_PASSWORD alone.
+# No secret is in the JVM's environment (plan S3.7 review, confirm round).
+# Run from backend/ by hand, this profile would read secrets (JWT_SECRET, SEED_USER_PASSWORD, POSTGRES_PASSWORD) from
+# the repo-root .env, hence ../.env (KEY=value lines read as properties); demo starts never do that.
+# Startup fails with a clear message if JWT_SECRET is missing (see env.example).
+# Listen on the loopback interface only: the local demo backend is not reachable from the network.
+server:
+  address: 127.0.0.1
+
+spring:
+  config:
+    import: optional:file:../.env[.properties]
+  docker:
+    compose:
+      # Starts backend/compose.demo.yaml (PostgreSQL 17; project nphrl-labplatform-rehearsal, its own volume, host
+      # port 5434) and builds the datasource from the container. Path relative to backend/.
+      file: compose.demo.yaml
+      enabled: true
+      # Interpolate POSTGRES_PASSWORD in compose.demo.yaml from the repo-root .env (path relative to backend/).
+      arguments:
+        - "--env-file"
+        - "../.env"
+
+# Synthetic seed anchor: the last day of the 180 days of data (YYYY-MM-DD, America/Guyana calendar date).
+# In this profile it is REQUIRED whenever the seed runs (labplatform.seed.enabled=true): without it startup fails
+# before the server serves. An invalid date, or a date after today in Guyana, also fails startup. Without the seed
+# flag the demo profile starts normally and needs no anchor. (dev and ci still default to today in Guyana.)
+# The anchor is passed on the command line for each seed, never set here (D109, D111): bash -p demo/start.sh <anchor>
+# passes --labplatform.seed.enabled=true --labplatform.seed.anchor=<anchor>. The demo database is loaded fresh on
+# the day of the demo, on a freshly recreated volume, with the demo day as anchor (seeded at or after 11:30 Guyana
+# time), or with the day before it when the audience is due early (plan S3.7, "Data on the day"). Checks,
+# rehearsals and visits use their own day (or the day before it in the early case). The value below therefore
+# stays commented out for good.
+#labplatform:
+#  seed:
+#    anchor: "YYYY-MM-DD"

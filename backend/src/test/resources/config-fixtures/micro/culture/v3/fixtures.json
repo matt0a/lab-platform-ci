@@ -1,0 +1,426 @@
+{
+  "x-illustrative": "Synthetic fixture documents; values are illustrative (Decision D12).",
+  "note": "Microbiology culture form version 3 (S3b.13 U1c: per-antibiotic susceptibility results on the invented, illustrative panel, D106): copies of the v2 fixtures, which stay unchanged (D31), plus the susceptibility cases with their nested JSON Pointers. Organisms, antibiotics and letters are standard vocabulary, never real results.",
+  "department": "micro",
+  "test": "culture",
+  "formSchema": "forms/micro/culture.v3",
+  "fixtures": [
+    {
+      "file": "valid-cre-klebsiella.json",
+      "valid": true,
+      "description": "Blood culture: Klebsiella pneumoniae, screen complete, CRE and ESBL"
+    },
+    {
+      "file": "valid-three-isolates.json",
+      "valid": true,
+      "description": "Urine culture with three isolates, each with its own eligible phenotypes"
+    },
+    {
+      "file": "valid-partial-screen.json",
+      "valid": true,
+      "description": "A partly assessed isolate is saved with the screen not complete and no phenotypes"
+    },
+    {
+      "file": "valid-none-detected.json",
+      "valid": true,
+      "description": "Screen complete, no phenotype detected (empty list)"
+    },
+    {
+      "file": "valid-screened-ineligible-organism.json",
+      "valid": true,
+      "description": "An organism with no applicable phenotype, screen complete, empty list"
+    },
+    {
+      "file": "valid-mbl-acinetobacter.json",
+      "valid": true,
+      "description": "MBL on Acinetobacter baumannii"
+    },
+    {
+      "file": "valid-no-growth.json",
+      "valid": true,
+      "description": "No growth, no isolates"
+    },
+    {
+      "file": "valid-other-specimen-contaminated.json",
+      "valid": true,
+      "description": "Other specimen (wound), possible contamination"
+    },
+    {
+      "file": "valid-rejected.json",
+      "valid": true,
+      "description": "Rejected, no culture performed"
+    },
+    {
+      "file": "missing-category.json",
+      "valid": false,
+      "description": "No culture result",
+      "errors": [
+        {
+          "path": "/category",
+          "keyword": "required"
+        }
+      ]
+    },
+    {
+      "file": "missing-specimen.json",
+      "valid": false,
+      "description": "No specimen type",
+      "errors": [
+        {
+          "path": "/specimen",
+          "keyword": "required"
+        }
+      ]
+    },
+    {
+      "file": "unknown-category.json",
+      "valid": false,
+      "description": "A category that is not on the list",
+      "errors": [
+        {
+          "path": "/category",
+          "keyword": "enum"
+        }
+      ]
+    },
+    {
+      "file": "organism-isolated-without-isolates.json",
+      "valid": false,
+      "description": "Organism isolated but no isolates",
+      "errors": [
+        {
+          "path": "/isolates",
+          "keyword": "required"
+        }
+      ]
+    },
+    {
+      "file": "organism-isolated-empty-isolates.json",
+      "valid": false,
+      "description": "Organism isolated with an empty isolate list",
+      "errors": [
+        {
+          "path": "/isolates",
+          "keyword": "minItems"
+        }
+      ]
+    },
+    {
+      "file": "four-isolates.json",
+      "valid": false,
+      "description": "More than three isolates",
+      "errors": [
+        {
+          "path": "/isolates",
+          "keyword": "maxItems"
+        }
+      ]
+    },
+    {
+      "file": "isolates-with-no-growth.json",
+      "valid": false,
+      "description": "Isolates recorded with no growth",
+      "errors": [
+        {
+          "path": "/isolates",
+          "keyword": "false"
+        }
+      ]
+    },
+    {
+      "file": "isolates-with-contamination.json",
+      "valid": false,
+      "description": "Isolates recorded with possible contamination",
+      "errors": [
+        {
+          "path": "/isolates",
+          "keyword": "false"
+        }
+      ]
+    },
+    {
+      "file": "isolates-not-a-list.json",
+      "valid": false,
+      "description": "Isolates given as an object",
+      "errors": [
+        {
+          "path": "/isolates",
+          "keyword": "type"
+        }
+      ]
+    },
+    {
+      "file": "unknown-organism.json",
+      "valid": false,
+      "description": "An organism code that is not on the list",
+      "errors": [
+        {
+          "path": "/isolates/1/organism",
+          "keyword": "enum"
+        }
+      ]
+    },
+    {
+      "file": "missing-organism.json",
+      "valid": false,
+      "description": "An isolate without its organism",
+      "errors": [
+        {
+          "path": "/isolates/0/organism",
+          "keyword": "required"
+        }
+      ]
+    },
+    {
+      "file": "missing-screen.json",
+      "valid": false,
+      "description": "An isolate without the screen flag",
+      "errors": [
+        {
+          "path": "/isolates/0/screen_complete",
+          "keyword": "required"
+        }
+      ]
+    },
+    {
+      "file": "screen-not-boolean.json",
+      "valid": false,
+      "description": "The screen flag given as text",
+      "errors": [
+        {
+          "path": "/isolates/0/screen_complete",
+          "keyword": "type"
+        }
+      ]
+    },
+    {
+      "file": "screen-complete-without-phenotypes.json",
+      "valid": false,
+      "description": "A complete screen without the phenotype list (empty when none detected)",
+      "errors": [
+        {
+          "path": "/isolates/0/phenotypes",
+          "keyword": "required"
+        }
+      ]
+    },
+    {
+      "file": "phenotypes-with-partial-screen.json",
+      "valid": false,
+      "description": "ESBL found but CRE still pending: phenotypes recorded without a complete screen",
+      "errors": [
+        {
+          "path": "/isolates/0/phenotypes",
+          "keyword": "false"
+        }
+      ]
+    },
+    {
+      "file": "empty-phenotypes-with-partial-screen.json",
+      "valid": false,
+      "description": "An empty phenotype list without a complete screen",
+      "errors": [
+        {
+          "path": "/isolates/0/phenotypes",
+          "keyword": "false"
+        }
+      ]
+    },
+    {
+      "file": "duplicate-phenotype.json",
+      "valid": false,
+      "description": "The same phenotype twice",
+      "errors": [
+        {
+          "path": "/isolates/0/phenotypes",
+          "keyword": "uniqueItems"
+        }
+      ]
+    },
+    {
+      "file": "ineligible-phenotype.json",
+      "valid": false,
+      "description": "MRSA on Escherichia coli",
+      "errors": [
+        {
+          "path": "/isolates/0/phenotypes/1",
+          "keyword": "enum"
+        }
+      ]
+    },
+    {
+      "file": "ineligible-phenotype-second-isolate.json",
+      "valid": false,
+      "description": "VRE on Staphylococcus aureus, second isolate",
+      "errors": [
+        {
+          "path": "/isolates/1/phenotypes/0",
+          "keyword": "enum"
+        }
+      ]
+    },
+    {
+      "file": "cre-on-pseudomonas.json",
+      "valid": false,
+      "description": "CRE on Pseudomonas aeruginosa (only MBL applies)",
+      "errors": [
+        {
+          "path": "/isolates/0/phenotypes/0",
+          "keyword": "enum"
+        }
+      ]
+    },
+    {
+      "file": "phenotype-on-organism-without-phenotypes.json",
+      "valid": false,
+      "description": "ESBL on Candida albicans",
+      "errors": [
+        {
+          "path": "/isolates/0/phenotypes",
+          "keyword": "maxItems"
+        }
+      ]
+    },
+    {
+      "file": "unknown-phenotype.json",
+      "valid": false,
+      "description": "A phenotype code that is not on the list",
+      "errors": [
+        {
+          "path": "/isolates/0/phenotypes/0",
+          "keyword": "enum"
+        }
+      ]
+    },
+    {
+      "file": "other-specimen-without-type.json",
+      "valid": false,
+      "description": "Other specimen without saying which",
+      "errors": [
+        {
+          "path": "/specimen_other",
+          "keyword": "required"
+        }
+      ]
+    },
+    {
+      "file": "specimen-type-with-blood.json",
+      "valid": false,
+      "description": "Other specimen type given for blood",
+      "errors": [
+        {
+          "path": "/specimen_other",
+          "keyword": "false"
+        }
+      ]
+    },
+    {
+      "file": "unknown-specimen-type.json",
+      "valid": false,
+      "description": "Other specimen type that is not on the list",
+      "errors": [
+        {
+          "path": "/specimen_other",
+          "keyword": "enum"
+        }
+      ]
+    },
+    {
+      "file": "extra-property.json",
+      "valid": false,
+      "description": "A field that is not on the form",
+      "errors": [
+        {
+          "path": "/colony_count",
+          "keyword": "additionalProperties"
+        }
+      ]
+    },
+    {
+      "file": "extra-isolate-property.json",
+      "valid": false,
+      "description": "A field that is not part of an isolate",
+      "errors": [
+        {
+          "path": "/isolates/0/mic",
+          "keyword": "additionalProperties"
+        }
+      ]
+    },
+    {
+      "file": "valid-susceptibility-three-isolates.json",
+      "valid": true,
+      "description": "Urine culture, three isolates with letters on their own panels (ESBL E. coli, MRSA S. aureus, VRE E. faecium)"
+    },
+    {
+      "file": "valid-susceptibility-without-screen.json",
+      "valid": true,
+      "description": "Letters do not depend on the resistance screen (no cross-check, open question 33)"
+    },
+    {
+      "file": "valid-susceptibility-empty.json",
+      "valid": true,
+      "description": "An organism with a panel and no letter recorded (the renderer omits the key; an empty object is still accepted)"
+    },
+    {
+      "file": "valid-urine-only-agent-on-blood.json",
+      "valid": true,
+      "description": "NIT on a blood E. coli isolate is accepted and stored (the form has no urine-only rule)"
+    },
+    {
+      "file": "susceptibility-off-panel.json",
+      "valid": false,
+      "description": "OXA is not on the Enterobacterales panel",
+      "errors": [
+        {
+          "path": "/isolates/0/susceptibility/OXA",
+          "keyword": "false"
+        }
+      ]
+    },
+    {
+      "file": "susceptibility-excluded-for-organism.json",
+      "valid": false,
+      "description": "AMP is on the Enterobacterales panel but excluded for Klebsiella pneumoniae",
+      "errors": [
+        {
+          "path": "/isolates/0/susceptibility/AMP",
+          "keyword": "false"
+        }
+      ]
+    },
+    {
+      "file": "susceptibility-bad-letter-second-isolate.json",
+      "valid": false,
+      "description": "A letter other than S, I or R on the second isolate",
+      "errors": [
+        {
+          "path": "/isolates/1/susceptibility/CIP",
+          "keyword": "enum"
+        }
+      ]
+    },
+    {
+      "file": "susceptibility-unknown-antibiotic.json",
+      "valid": false,
+      "description": "A code that is not an antibiotic of the form",
+      "errors": [
+        {
+          "path": "/isolates/0/susceptibility/XYZ",
+          "keyword": "additionalProperties"
+        }
+      ]
+    },
+    {
+      "file": "susceptibility-on-organism-without-panel.json",
+      "valid": false,
+      "description": "Candida albicans has no antibiotic panel, so no susceptibility results",
+      "errors": [
+        {
+          "path": "/isolates/0/susceptibility",
+          "keyword": "false"
+        }
+      ]
+    }
+  ]
+}
