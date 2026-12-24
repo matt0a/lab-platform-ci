@@ -19,7 +19,9 @@
 -- A role's permissions change here, so the version of every user who holds LAB_HEAD or DATA_ENTRY is raised by one in
 -- the same migration (plan section 5a, errata, G7: a migration that changes role_permission raises the version of
 -- every holder of the role, so a grants cache checked against the account's version reloads). No other role changes,
--- and nothing else about those users changes. On an empty database no user exists yet and nothing is raised.
+-- and nothing else about those users changes. Each migration that changes a role raises its holders once; a user
+-- raised by an earlier migration just before is raised again here. On an empty database no user exists yet and nothing
+-- is raised.
 --
 -- Both tables are written only by the allow-listed native SQL of imports.internal, with department_id = :department
 -- and department_id = ANY(:allowed) in every statement (DataAccessArchitectureTest). The runtime account's rights come

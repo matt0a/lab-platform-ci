@@ -17,8 +17,8 @@ import java.util.Set;
  *
  * <table>
  *   <caption>Plan §2.4, with main-application plan M3.4 (migration
- *       add_permissions_and_roles_for_identity_stage) and stage 5, S5.3 (migration create_import_batch_and_row):
- *       the roles as seeded</caption>
+ *       add_permissions_and_roles_for_identity_stage) and stage 5, S5.3 and S5.3a (migrations
+ *       create_import_batch_and_row and grant_import_to_senior_scientist): the roles as seeded</caption>
  *   <tr><th>Permission</th><th>Admin</th><th>Director</th><th>Lab head</th><th>Senior scientist</th>
  *       <th>Data entry</th><th>Viewer</th></tr>
  *   <tr><td>SAMPLE_REGISTER</td><td></td><td></td><td>yes</td><td>yes</td><td>yes</td><td></td></tr>
@@ -38,8 +38,8 @@ import java.util.Set;
  *   <tr><td>USER_ADMIN</td><td>yes</td><td></td><td></td><td></td><td></td><td></td></tr>
  *   <tr><td>IDENTIFIED_VIEW</td><td></td><td></td><td>yes (off)</td><td>yes (off)</td><td>yes (off)</td><td></td></tr>
  *   <tr><td>IDENTITY_STORE_READ</td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
- *   <tr><td>IMPORT_LOAD</td><td></td><td></td><td>yes</td><td></td><td>yes</td><td></td></tr>
- *   <tr><td>IMPORT_ACCEPT</td><td></td><td></td><td>yes</td><td></td><td></td><td></td></tr>
+ *   <tr><td>IMPORT_LOAD</td><td></td><td></td><td>yes</td><td>yes</td><td>yes</td><td></td></tr>
+ *   <tr><td>IMPORT_ACCEPT</td><td></td><td></td><td>yes</td><td>yes</td><td></td><td></td></tr>
  * </table>
  *
  * <p>Admin and Director are all-departments roles; the others are granted per department.
@@ -95,14 +95,16 @@ public enum Permission {
     IDENTITY_STORE_READ,
     /**
      * Load results from a file in a department: upload, read the preview, discard one's own load (main-application
-     * plan stage 5, S5.3, migration {@code create_import_batch_and_row}). Data entry and Lab head; never the Admin or
-     * the Director (D36). A laboratory-data write ({@link SeparationOfDuties#LAB_DATA_WRITES}) and department-only
+     * plan stage 5, S5.3, migration {@code create_import_batch_and_row}). Data entry, Lab head and (S5.3a, migration
+     * {@code grant_import_to_senior_scientist}) Senior scientist; never the Admin, the Director or the Viewer (D36). A
+     * laboratory-data write ({@link SeparationOfDuties#LAB_DATA_WRITES}) and department-only
      * ({@link #DEPARTMENT_ONLY}): plan section 5c (i), errata E50 and E51.
      */
     IMPORT_LOAD,
     /**
-     * Accept or reverse a load of results in a department, and discard any load there (stage 5, S5.3). Lab head only;
-     * never the Admin or the Director (D36). A laboratory-data write and department-only, as {@link #IMPORT_LOAD}.
+     * Accept or reverse a load of results in a department, and discard any load there (stage 5, S5.3). Lab head and
+     * (S5.3a) Senior scientist; never Data entry, the Admin, the Director or the Viewer (D36). A laboratory-data write
+     * and department-only, as {@link #IMPORT_LOAD}.
      */
     IMPORT_ACCEPT;
 

@@ -32,6 +32,12 @@ spring:
     # Flyway prints at INFO the rows of any migration statement that returns columns (a SELECT, and an INSERT, UPDATE
     # or DELETE with RETURNING), which can be record data. Off (main-application plan M2.6c, Amendment 13, correction 4).
     output-query-results: false
+    placeholders:
+      # The runtime group role the audit log's migration grants to (main-application plan M4.2, section 5d (d)). Set
+      # labplatform.db.app-role, never this key: DatabaseAccountsConfiguration checks that setting and then puts it
+      # here, over this value, before Flyway is built. This literal empty value (one account: the grants are skipped)
+      # is only for the test slices that run the migrations without the application's configuration classes.
+      app_role: ""
   modulith:
     events:
       # Deliver outstanding event publications again when the application starts (plan §2.2, S2.4b).

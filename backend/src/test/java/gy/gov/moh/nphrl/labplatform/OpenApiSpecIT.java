@@ -472,7 +472,9 @@ class OpenApiSpecIT extends OpenApiSpecTestSupport {
                         "QC_RUN_REJECTION_CLEARED",
                         "QC_CORRECTIVE_ACTION_RECORDED",
                         "NOTIFICATION_ACKNOWLEDGED",
-                        "EXPORT_CREATED");
+                        "EXPORT_CREATED",
+                        // M4.2: written only by the database's purge function.
+                        "AUDIT_PURGED");
         assertThat(operation.at("/parameters/2/schema/format").asString()).isEqualTo("date");
         assertThat(operation.at("/parameters/3/schema/format").asString()).isEqualTo("date");
 

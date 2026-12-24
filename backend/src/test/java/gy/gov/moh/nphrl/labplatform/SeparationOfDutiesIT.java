@@ -257,7 +257,15 @@ class SeparationOfDutiesIT extends DepartmentIsolationIT {
         // later lab-data write it is not given (one for lab heads only) must not be demanded of it here.
         assertThat(strings(json(getAs(SENIOR_HAEM, "/api/v1/me")).get("permissions")))
                 .as("positive control: the Senior scientist alone holds every write")
-                .contains("SAMPLE_REGISTER", "RESULT_ENTER", "QC_ENTER", "QC_CORRECTIVE_ACTION", "RESULT_VERIFY");
+                .contains(
+                        "SAMPLE_REGISTER",
+                        "RESULT_ENTER",
+                        "QC_ENTER",
+                        "QC_CORRECTIVE_ACTION",
+                        "RESULT_VERIFY",
+                        // Stage 5, S5.3a (E51): the Senior scientist loads and accepts files.
+                        "IMPORT_LOAD",
+                        "IMPORT_ACCEPT");
         assertThat(verify(SENIOR_HAEM, result).getResponse().getStatus())
                 .as("positive control")
                 .isEqualTo(200);

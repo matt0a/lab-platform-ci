@@ -11,6 +11,7 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   QC_CORRECTIVE_ACTION_RECORDED: 'Corrective action recorded',
   NOTIFICATION_ACKNOWLEDGED: 'Alert acknowledged',
   EXPORT_CREATED: 'Export created',
+  AUDIT_PURGED: 'Old audit records removed',
 }
 
 /** The kinds of record the audit log names. */
@@ -21,6 +22,7 @@ const ENTITY_LABELS: Readonly<Record<string, string>> = {
   QC_RUN: 'QC run',
   NOTIFICATION: 'Alert',
   EXPORT: 'Export',
+  AUDIT_LOG: 'Audit log',
 }
 
 /** `UPPER_SNAKE_CASE` in sentence case, for a code this screen does not know yet. */

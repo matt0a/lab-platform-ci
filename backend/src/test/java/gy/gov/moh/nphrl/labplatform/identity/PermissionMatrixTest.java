@@ -94,7 +94,10 @@ class PermissionMatrixTest {
     static final Set<Permission> DATA_ENTRY =
             EnumSet.of(SAMPLE_REGISTER, RESULT_ENTER, RESULT_READ, DASHBOARD_READ, QC_ENTER, QC_READ, IMPORT_LOAD);
 
-    /** Senior scientist's effective permissions (M3.4), without the IDENTIFIED_VIEW its role holds. */
+    /**
+     * Senior scientist's effective permissions (M3.4), without the IDENTIFIED_VIEW its role holds; with both import
+     * permissions from stage 5, S5.3a (migration grant_import_to_senior_scientist).
+     */
     static final Set<Permission> SENIOR_SCIENTIST = EnumSet.of(
             SAMPLE_REGISTER,
             RESULT_ENTER,
@@ -103,7 +106,9 @@ class PermissionMatrixTest {
             DASHBOARD_READ,
             QC_ENTER,
             QC_READ,
-            QC_CORRECTIVE_ACTION);
+            QC_CORRECTIVE_ACTION,
+            IMPORT_LOAD,
+            IMPORT_ACCEPT);
 
     /** Viewer (M3.4): a department's dashboards only. */
     static final Set<Permission> VIEWER = EnumSet.of(DASHBOARD_READ);
@@ -202,11 +207,12 @@ class PermissionMatrixTest {
     /**
      * Stage 5, S5.3 (plan 5c (i)): both import permissions are department-level, so a department task scope may hold
      * them and a department grant gives them, and department-only (errata E50 and E51), so an all-departments grant
-     * never gives them; neither belongs to the Admin or the Director (D36), and a data entry grant gives loading but
-     * not accepting, in its own department only.
+     * never gives them. The Lab head and (S5.3a) the Senior scientist hold both in their department; a data entry grant
+     * gives loading but not accepting, in its own department only; the Admin, the Director and the Viewer hold neither,
+     * anywhere (D36; E51, "Tests added").
      */
     @Test
-    void theImportPermissionsArePerDepartmentAndHeldByLabHeadsAndDataEntryOnly() {
+    void theImportPermissionsArePerDepartmentAndHeldByTheirThreeRolesOnly() {
         assertThat(Permission.DEPARTMENT_LEVEL).contains(IMPORT_LOAD, IMPORT_ACCEPT);
         assertThat(Permission.GLOBAL_ONLY).doesNotContain(IMPORT_LOAD, IMPORT_ACCEPT);
         assertThat(Permission.DEPARTMENT_ONLY).contains(IMPORT_LOAD, IMPORT_ACCEPT);
@@ -226,6 +232,17 @@ class PermissionMatrixTest {
                 .doesNotThrowAnyException();
         assertThatThrownBy(() -> serologyEntry.requireDepartment(SEROLOGY, IMPORT_ACCEPT))
                 .isInstanceOf(AccessDeniedException.class);
+        AccessContext senior = inDepartment(HAEM_CHEM, SENIOR_SCIENTIST_ROLE);
+        assertThat(senior.permissionsIn(HAEM_CHEM)).contains(IMPORT_LOAD, IMPORT_ACCEPT);
+        assertThat(senior.permissionsIn(SEROLOGY)).doesNotContain(IMPORT_LOAD, IMPORT_ACCEPT);
+        AccessContext viewer = inDepartment(HAEM_CHEM, VIEWER);
+        for (AccessContext neither : List.of(admin, director, viewer)) {
+            for (UUID department : List.of(HAEM_CHEM, SEROLOGY)) {
+                assertThat(neither.permissionsIn(department)).doesNotContain(IMPORT_LOAD, IMPORT_ACCEPT);
+            }
+            assertThat(neither.hasPermission(IMPORT_LOAD)).isFalse();
+            assertThat(neither.hasPermission(IMPORT_ACCEPT)).isFalse();
+        }
         assertThatThrownBy(() -> haemChemHead.requireDepartment(SEROLOGY, IMPORT_LOAD))
                 .isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> serologyEntry.requireDepartment(HAEM_CHEM, IMPORT_LOAD))

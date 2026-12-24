@@ -23,5 +23,11 @@ enum AuditAction {
     /** A recipient acknowledged a notification (alerts, S3.3). */
     NOTIFICATION_ACKNOWLEDGED,
     /** An export file was generated (exports, S3.1). */
-    EXPORT_CREATED
+    EXPORT_CREATED,
+    /**
+     * Old audit rows were purged (main-application plan M4.2). Written only by the database function
+     * {@code labplatform_audit_purge}, never by {@link AuditLog}: entity type {@code AUDIT_LOG}, no actor, no
+     * department, {@code diff} {@code {"category", "cutoff", "rows", "source": "audit-purge"}}.
+     */
+    AUDIT_PURGED
 }

@@ -73,7 +73,10 @@ class EnvironmentDocTest {
             "today in Guyana",
             // The file store's folder (plan M2.13): no store unless it is set.
             "labplatform.files.root",
-            "not set");
+            "not set",
+            // The runtime group role (plan M4.2): empty means one account, and the migration grants nothing.
+            "labplatform.db.app-role",
+            "empty");
 
     private static final Pattern PLACEHOLDER_ONLY = Pattern.compile("^\\$\\{([A-Za-z0-9_]+):?\\}$");
     private static final Pattern SECRETS_DIRECTORY_DEFAULT =
@@ -97,7 +100,8 @@ class EnvironmentDocTest {
                         "ExportProperties",
                         "QcProperties",
                         "EntryProperties",
-                        "FilesProperties");
+                        "FilesProperties",
+                        "DatabaseAccountsProperties");
         assertThat(propertiesTypes)
                 .as("properties types are records, so their settings can be read from their components")
                 .allMatch(Class::isRecord);

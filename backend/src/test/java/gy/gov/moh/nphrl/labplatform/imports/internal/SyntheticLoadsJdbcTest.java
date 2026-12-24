@@ -8,9 +8,13 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import gy.gov.moh.nphrl.labplatform.identity.AccessContext;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
+import gy.gov.moh.nphrl.labplatform.identity.DepartmentCatalog;
 import gy.gov.moh.nphrl.labplatform.identity.Permission;
 import gy.gov.moh.nphrl.labplatform.imports.SyntheticLoads;
+import java.util.EnumSet;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -81,6 +85,47 @@ class SyntheticLoadsJdbcTest {
                         () -> AccessContextHolder.callInSystemScope(SyntheticLoads.SEED_SCOPE_REASON, loads::deleteAll))
                 .as("the seed's scope without a transaction")
                 .hasMessage(SyntheticLoadsJdbc.REFUSED);
+        verifyNoInteractions(jdbc);
+    }
+
+    /**
+     * Plan section 5c, E73 New (1): a lab head's user scope of a department, with a transaction, is refused before any
+     * statement too (the scope is not the seed's, whatever the user may do in the department), proved the same way as
+     * the other refusals above: the database client is never touched.
+     */
+    @Test
+    void aLabHeadsUserScopeIsRefusedBeforeAnyStatement() {
+        SyntheticLoadsJdbc loads = new SyntheticLoadsJdbc(jdbc, environment("ci"));
+        UUID department = UUID.randomUUID();
+        // The Lab head's column (plan section 2.4, M3.4, S5.3), import permissions included.
+        Set<Permission> labHead = EnumSet.of(
+                Permission.SAMPLE_REGISTER,
+                Permission.RESULT_ENTER,
+                Permission.RESULT_READ,
+                Permission.RESULT_VERIFY,
+                Permission.DASHBOARD_READ,
+                Permission.QC_ENTER,
+                Permission.QC_READ,
+                Permission.QC_CORRECTIVE_ACTION,
+                Permission.EXPORT,
+                Permission.ALERT_READ,
+                Permission.AI_ASK,
+                Permission.IMPORT_LOAD,
+                Permission.IMPORT_ACCEPT);
+        AccessContext head = AccessContext.forUser(
+                UUID.randomUUID(),
+                List.of(AccessContext.Grant.inDepartment(department, labHead)),
+                DepartmentCatalog.unrestricted(List.of(department)));
+        assertThat(head.hasPermission(department, Permission.IMPORT_ACCEPT))
+                .as("positive control: a real lab head of the department")
+                .isTrue();
+
+        try (AccessContextHolder.OpenScope user = AccessContextHolder.openUserScope(head)) {
+            assertThatThrownBy(() -> inTransaction(loads::deleteAll).get())
+                    .as("a lab head's user scope, in a transaction")
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage(SyntheticLoadsJdbc.REFUSED);
+        }
         verifyNoInteractions(jdbc);
     }
 

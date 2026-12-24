@@ -27,6 +27,7 @@ export const AUDIT_ACTIONS = [
   'QC_CORRECTIVE_ACTION_RECORDED',
   'NOTIFICATION_ACKNOWLEDGED',
   'EXPORT_CREATED',
+  'AUDIT_PURGED',
 ] as const satisfies readonly AuditAction[]
 
 /** Rows per page (fixed by the API). */

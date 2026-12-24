@@ -68,7 +68,7 @@ class PermissionMatrixIT {
             .map(Permission::name)
             .collect(Collectors.toUnmodifiableSet());
 
-    /** Plan §2.4, M3.4 and stage 5's S5.3, column by column. */
+    /** Plan §2.4, M3.4 and stage 5's S5.3 and S5.3a, column by column. */
     private static final Map<String, Set<String>> EXPECTED = Map.of(
             "ADMIN",
                     Set.of(
@@ -118,7 +118,9 @@ class PermissionMatrixIT {
                             "QC_ENTER",
                             "QC_READ",
                             "QC_CORRECTIVE_ACTION",
-                            "IDENTIFIED_VIEW"),
+                            "IDENTIFIED_VIEW",
+                            "IMPORT_LOAD",
+                            "IMPORT_ACCEPT"),
             "DATA_ENTRY",
                     Set.of(
                             "SAMPLE_REGISTER",
@@ -145,6 +147,9 @@ class PermissionMatrixIT {
 
     /** Stage 5's migration (S5.3), by its description, for the same reason. */
     private static final String S5_3_MIGRATION = "create_import_batch_and_row";
+
+    /** Stage 5's migration of S5.3a, by its description, for the same reason. */
+    private static final String S5_3A_MIGRATION = "grant_import_to_senior_scientist";
 
     @Test
     void seededMatrixEqualsThePlanExactly() {
@@ -225,7 +230,7 @@ class PermissionMatrixIT {
      *   <li>{@code IMPORT_LOAD} and {@code IMPORT_ACCEPT} need {@code RESULT_READ} (stage 5, S5.3): a PROPOSAL,
      *       pending the import track's reviewed erratum to plan section 5c, not a settled decision. A load writes
      *       results, and whoever loads or accepts them must be able to read the results of the department; Data entry
-     *       and the Lab head, the roles granted them, both hold {@code RESULT_READ}.
+     *       and the Lab head, and (S5.3a) the Senior scientist, the roles granted them, all hold {@code RESULT_READ}.
      * </ul>
      *
      * No other permission is a write with a read beside it: {@code USER_ADMIN} and {@code IDENTITY_STORE_READ} are
@@ -301,15 +306,16 @@ class PermissionMatrixIT {
                 .extracting(Map.Entry::getKey)
                 .containsExactly("DIRECTOR");
         assertThat(matrix.entrySet())
-                .as("stage 5, S5.3 (plan 5c (i)): Data entry and Lab head load files; Admin and Director never (D36)")
+                .as("stage 5, S5.3 and S5.3a (plan 5c (i)): Data entry, Lab head and Senior scientist load files;"
+                        + " Admin, Director and Viewer never (D36)")
                 .filteredOn(entry -> entry.getValue().contains("IMPORT_LOAD"))
                 .extracting(Map.Entry::getKey)
-                .containsExactlyInAnyOrder("DATA_ENTRY", "LAB_HEAD");
+                .containsExactlyInAnyOrder("DATA_ENTRY", "LAB_HEAD", "SENIOR_SCIENTIST");
         assertThat(matrix.entrySet())
-                .as("stage 5, S5.3: only the Lab head accepts or reverses a load")
+                .as("stage 5, S5.3 and S5.3a: the Lab head and the Senior scientist accept or reverse a load")
                 .filteredOn(entry -> entry.getValue().contains("IMPORT_ACCEPT"))
                 .extracting(Map.Entry::getKey)
-                .containsExactly("LAB_HEAD");
+                .containsExactlyInAnyOrder("LAB_HEAD", "SENIOR_SCIENTIST");
         assertThat(matrix.entrySet())
                 .as("M3.4: only the Admin administers users")
                 .filteredOn(entry -> entry.getValue().contains("USER_ADMIN"))
@@ -472,11 +478,95 @@ class PermissionMatrixIT {
         }
     }
 
+    /**
+     * Plan section 5a, errata G7, for stage 5's migration of S5.3a, the same way as for the two above: on a database
+     * migrated to the migration before it, with users already there, it raises the version of each user holding
+     * SENIOR_SCIENTIST (the one role it changes) by exactly one, also a user with a second role, and leaves the holders
+     * of the roles it does not change (Lab head, Data entry, Viewer) and a user without a grant as they were. Starting
+     * versions differ from zero, so a reset would show. Its own schema, dropped afterwards.
+     */
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void theSeniorScientistImportMigrationRaisesTheVersionOfEveryHolderOfAChangedRoleOnce() {
+        String version = MigrationVersions.of(S5_3A_MIGRATION);
+        String before = Long.toString(Long.parseLong(version) - 1);
+        String schema = "s53a_upgrade_" + Long.toString(System.nanoTime(), 36);
+        try {
+            flyway(schema, before).migrate();
+            assertThat(seniorImportGrants(schema))
+                    .as("positive control: the schema stands before S5.3a's migration")
+                    .isZero();
+            Map<String, Long> versionsBefore = new LinkedHashMap<>();
+            versionsBefore.put("upgrade.senior", 2L);
+            versionsBefore.put("upgrade.senior.and.entry", 4L);
+            versionsBefore.put("upgrade.head", 3L);
+            versionsBefore.put("upgrade.entry", 1L);
+            versionsBefore.put("upgrade.viewer", 5L);
+            versionsBefore.put("upgrade.nogrant", 6L);
+            Map<String, UUID> ids = new LinkedHashMap<>();
+            versionsBefore.forEach((username, start) -> ids.put(username, upgradeUser(schema, username, start)));
+            upgradeGrant(
+                    schema, ids.get("upgrade.senior"), SeededRoles.SENIOR_SCIENTIST_ID, SeededDepartments.HAEM_CHEM_ID);
+            upgradeGrant(
+                    schema,
+                    ids.get("upgrade.senior.and.entry"),
+                    SeededRoles.SENIOR_SCIENTIST_ID,
+                    SeededDepartments.HAEM_CHEM_ID);
+            upgradeGrant(
+                    schema,
+                    ids.get("upgrade.senior.and.entry"),
+                    SeededRoles.DATA_ENTRY_ID,
+                    SeededDepartments.SEROLOGY_ID);
+            upgradeGrant(schema, ids.get("upgrade.head"), SeededRoles.LAB_HEAD_ID, SeededDepartments.HAEM_CHEM_ID);
+            upgradeGrant(schema, ids.get("upgrade.entry"), SeededRoles.DATA_ENTRY_ID, SeededDepartments.SEROLOGY_ID);
+            upgradeGrant(schema, ids.get("upgrade.viewer"), SeededRoles.VIEWER_ID, SeededDepartments.HAEM_CHEM_ID);
+
+            flyway(schema, version).migrate();
+
+            Map<String, Long> versionsAfter = new LinkedHashMap<>();
+            ids.forEach((username, id) -> versionsAfter.put(
+                    username,
+                    jdbc.sql("SELECT version FROM " + schema + ".app_user WHERE id = :id")
+                            .param("id", id)
+                            .query(Long.class)
+                            .single()));
+            assertThat(versionsAfter)
+                    .containsExactlyInAnyOrderEntriesOf(Map.of(
+                            "upgrade.senior", 3L,
+                            "upgrade.senior.and.entry", 5L,
+                            "upgrade.head", 3L,
+                            "upgrade.entry", 1L,
+                            "upgrade.viewer", 5L,
+                            "upgrade.nogrant", 6L));
+            assertThat(seniorImportGrants(schema))
+                    .as("positive control: S5.3a's migration ran")
+                    .isEqualTo(2L);
+        } finally {
+            jdbc.sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE").update();
+        }
+    }
+
+    /** How many import permissions the Senior scientist holds in {@code schema}. */
+    private long seniorImportGrants(String schema) {
+        return jdbc.sql("SELECT count(*) FROM " + schema + ".role_permission rp"
+                        + " JOIN " + schema + ".role r ON r.id = rp.role_id"
+                        + " JOIN " + schema + ".permission p ON p.id = rp.permission_id"
+                        + " WHERE r.code = 'SENIOR_SCIENTIST' AND p.code IN ('IMPORT_LOAD', 'IMPORT_ACCEPT')")
+                .query(Long.class)
+                .single();
+    }
+
+    /**
+     * Flyway for a schema of its own, migrated to {@code target}. The audit log's migration (M4.2,
+     * {@code make_audit_event_append_only}) needs the {@code app_role} placeholder: empty here, as in
+     * {@code application.yaml} for the test slices (one account: its grants are skipped).
+     */
     private Flyway flyway(String schema, String target) {
         return Flyway.configure()
                 .dataSource(dataSource)
                 .schemas(schema)
                 .locations("classpath:db/migration")
+                .placeholders(Map.of("app_role", ""))
                 .target(target)
                 .load();
     }

@@ -223,6 +223,9 @@ class MeEndpointIT extends SeededUsersIntegrationTest {
 
         List<String> seniorPermissions = List.of(
                 "DASHBOARD_READ",
+                // Stage 5, S5.3a (grant_import_to_senior_scientist).
+                "IMPORT_ACCEPT",
+                "IMPORT_LOAD",
                 "QC_CORRECTIVE_ACTION",
                 "QC_ENTER",
                 "QC_READ",

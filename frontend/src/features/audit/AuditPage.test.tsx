@@ -945,6 +945,26 @@ describe('/admin/audit audit log', () => {
   })
 
   describe('filters', () => {
+    it('lists every action in words, the purge of old records last (M4.2)', async () => {
+      asUser('admin')
+      await openAudit()
+      await table()
+      const form = screen.getByRole('form', { name: 'Audit log filters' })
+      expect(optionTexts(within(form).getByLabelText('Action'))).toEqual([
+        'All actions',
+        'Sample registered',
+        'Result entered',
+        'QC reading entered',
+        'QC run rejected by a rule',
+        'QC run rejection cleared',
+        'QC run reopened',
+        'Corrective action recorded',
+        'Alert acknowledged',
+        'Export created',
+        'Old audit records removed',
+      ])
+    })
+
     it('applies department, action and days together, in the URL and the query, from the first page', async () => {
       const backend = asUser('admin')
       // From a cursor page: new filters drop its cursor and row.

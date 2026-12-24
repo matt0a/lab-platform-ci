@@ -178,10 +178,17 @@ describe('words for the table', () => {
       expect(label.slice(1)).not.toMatch(/\b[A-Z][a-z]/)
     }
     expect(actionText('EXPORT_CREATED')).toBe('Export created')
+    expect(actionText('AUDIT_PURGED')).toBe('Old audit records removed')
     expect(actionText('USER_DISABLED')).toBe('User disabled')
   })
 
+  it('lists the purge of old audit records as an action filter (M4.2)', () => {
+    expect(AUDIT_ACTIONS.at(-1)).toBe('AUDIT_PURGED')
+    expect(auditSearchSchema.parse({ action: 'AUDIT_PURGED' }).action).toBe('AUDIT_PURGED')
+  })
+
   it('names the kinds of record, and an unknown one from its code', () => {
+    expect(entityText('AUDIT_LOG')).toBe('Audit log')
     expect(entityText('QC_MEASUREMENT')).toBe('QC reading')
     expect(entityText('NOTIFICATION')).toBe('Alert')
     expect(entityText('SEED_BATCH')).toBe('Seed batch')

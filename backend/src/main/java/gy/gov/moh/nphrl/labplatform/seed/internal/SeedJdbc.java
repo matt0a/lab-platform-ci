@@ -13,6 +13,7 @@ import gy.gov.moh.nphrl.labplatform.seed.internal.MicroSeedData.Susceptibility;
 import gy.gov.moh.nphrl.labplatform.seed.internal.QcSeedData.Lot;
 import gy.gov.moh.nphrl.labplatform.seed.internal.QcSeedData.Measurement;
 import gy.gov.moh.nphrl.labplatform.seed.internal.QcSeedData.Run;
+import gy.gov.moh.nphrl.labplatform.shared.AppendOnlyTables.ClassB;
 import gy.gov.moh.nphrl.labplatform.shared.BoundedLockWaits;
 import gy.gov.moh.nphrl.labplatform.shared.EntryProperties;
 import gy.gov.moh.nphrl.labplatform.shared.UuidV7;
@@ -28,6 +29,7 @@ import java.util.Collection;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -63,7 +65,8 @@ import tools.jackson.databind.json.JsonMapper;
  * seed's {@code SystemScope("seed")} and a transaction (fail closed otherwise). That scope sees every department,
  * which is what the seed needs: the refusal check ({@link #nonSyntheticRows()}) and the reset are deliberately
  * database-wide, and inserts carry the department of each row from the configuration, so no
- * {@code department_id = ANY(:allowed)} restriction applies. Table names come only from {@link SeedTable}.
+ * {@code department_id = ANY(:allowed)} restriction applies. Table names come only from {@link SeedTable} and, for the
+ * reset's class B phase ({@link #deleteSyntheticClassB}), from the class B list.
  *
  * <p>Inserted rows always set {@code is_synthetic = true}; deletes only ever touch {@code is_synthetic} rows.
  */
@@ -473,6 +476,54 @@ class SeedJdbc {
     int deleteSynthetic(SeedTable table) {
         requireSeedTransaction();
         return jdbc.sql(table.deleteSql).update();
+    }
+
+    /** The owner of the audit log, which is the migration account: the role the class B phase acts as. */
+    private static final String OWNER_OF_THE_AUDIT_LOG =
+            "SELECT relowner::regrole::text FROM pg_class WHERE oid = 'public.audit_event'::regclass";
+
+    /**
+     * The class B phase of a reset (main-application plan M4.2b; section 5d, part (d), "The seed's reset with class B
+     * tables", parts 1 and 2): deletes the synthetic rows of every {@code seeded} entry, in the list's order, with
+     * {@code DELETE FROM public.<table> WHERE is_synthetic} (schema-qualified, so a temporary table of the same name is
+     * never the one emptied), as the owner of the audit log: {@code SET LOCAL ROLE <owner>} before the deletes and
+     * {@code SET LOCAL ROLE NONE} after them, on the seed transaction's own connection, so the role also ends with the
+     * transaction whatever happens. With one account (the current user already is the owner) the switch is skipped.
+     * Table names come only from the class B list ({@link ClassB} refuses anything but a plain name); the owner's name
+     * only from the catalogue. With no {@code seeded} entry there is nothing to delete, so the phase neither reads the
+     * owner nor switches to it (the privacy review of unit M4-C1a, note 4): such a reset needs no grant of the owner's
+     * role.
+     *
+     * @param endOfDeletion run after the last delete and before {@code SET LOCAL ROLE NONE} (a test's probe); with no
+     *     seeded entry, run once with no switch made
+     * @return the rows deleted per seeded table, by name, in the list's order (0 for a table with nothing to delete)
+     */
+    Map<String, Long> deleteSyntheticClassB(List<ClassB> entries, Runnable endOfDeletion) {
+        requireSeedTransaction();
+        if (entries.stream().noneMatch(ClassB::seeded)) {
+            endOfDeletion.run();
+            return Map.of();
+        }
+        String owner = jdbc.sql(OWNER_OF_THE_AUDIT_LOG).query(String.class).single();
+        String current =
+                jdbc.sql("SELECT quote_ident(current_user)").query(String.class).single();
+        boolean switchRole = !owner.equals(current);
+        if (switchRole) {
+            jdbc.sql("SET LOCAL ROLE " + owner).update();
+        }
+        Map<String, Long> deleted = new LinkedHashMap<>();
+        for (ClassB entry : entries) {
+            if (entry.seeded()) {
+                deleted.put(
+                        entry.table(), (long) jdbc.sql("DELETE FROM public." + entry.table() + " WHERE is_synthetic")
+                                .update());
+            }
+        }
+        endOfDeletion.run();
+        if (switchRole) {
+            jdbc.sql("SET LOCAL ROLE NONE").update();
+        }
+        return deleted;
     }
 
     /** Synthetic rows of {@code table} in one of {@code departments} (S3b.8); only tables with a department. */
