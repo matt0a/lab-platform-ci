@@ -20,6 +20,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -193,10 +194,10 @@ class SessionService {
      * @param replacedToken the session cookie the browser sent with the sign-in, or null
      * @throws SessionStartRefusedException if the user is unknown or not active; nothing is written
      */
-    StartedSession start(UUID userId, SessionMethod method, String replacedToken, Instant now) {
+    StartedSession start(UUID userId, SessionMethod method, String replacedToken, Instant at) {
         Objects.requireNonNull(userId, "userId");
         Objects.requireNonNull(method, "method");
-        Objects.requireNonNull(now, "now");
+        Instant now = atDatabasePrecision(Objects.requireNonNull(at, "now"));
         return required.execute(status -> {
             Boolean enabled = jdbc.sql(USER_FOR_SHARE)
                     .param("user", userId)
@@ -247,8 +248,8 @@ class SessionService {
      * user is not active is refused first, without any write (even if it is also past a deadline); a session past a
      * deadline is ended in a new transaction ({@link #expire}) and answered {@code ENDED}.
      */
-    Admission admit(String token, Instant now) {
-        Objects.requireNonNull(now, "now");
+    Admission admit(String token, Instant at) {
+        Instant now = atDatabasePrecision(Objects.requireNonNull(at, "now"));
         Optional<byte[]> hash = SessionTokens.hash(token);
         if (hash.isEmpty()) {
             return Admission.refused(AdmissionOutcome.UNKNOWN);
@@ -293,10 +294,21 @@ class SessionService {
      * binding without writing; otherwise moves {@code last_activity_at} forward only and sets the idle deadline to the
      * new activity plus the idle limit, never past the absolute deadline. Its own transaction, committed before the
      * answer.
+     *
+     * <p>A wrong binding is refused before the deadlines are looked at, so a caller with the wrong binding causes no
+     * write, not even the end of an expired row (left to the next admission or the reaper; for the next erratum to
+     * section 5a, whose text reloads, ends, then compares).
+     *
+     * @param now the session clock's time ({@link SessionClock#now()}) taken at this call, never the request's admission
+     *     time or any earlier reading: a stale time could renew a session whose idle deadline has already passed in
+     *     real time (unit M3-U4, review 1, code finding 5; the parameter stays, as the plan's contract has it)
      */
     Activity recordActivity(UUID sessionId, String binding, Instant now) {
         Objects.requireNonNull(sessionId, "sessionId");
-        Objects.requireNonNull(now, "now");
+        return recordActivityAt(sessionId, binding, atDatabasePrecision(Objects.requireNonNull(now, "now")));
+    }
+
+    private Activity recordActivityAt(UUID sessionId, String binding, Instant now) {
         return requiresNew.execute(status -> {
             Optional<LockedRow> found = jdbc.sql(ROW_FOR_UPDATE)
                     .param("id", sessionId)
@@ -334,10 +346,10 @@ class SessionService {
      *
      * @return true if this call ended it
      */
-    boolean end(UUID sessionId, SessionEndReason reason, Instant now) {
+    boolean end(UUID sessionId, SessionEndReason reason, Instant at) {
         Objects.requireNonNull(sessionId, "sessionId");
         Objects.requireNonNull(reason, "reason");
-        Objects.requireNonNull(now, "now");
+        Instant now = atDatabasePrecision(Objects.requireNonNull(at, "now"));
         return Boolean.TRUE.equals(requiresNew.execute(status -> {
             Optional<LockedRow> found = jdbc.sql(ROW_FOR_UPDATE)
                     .param("id", sessionId)
@@ -363,7 +375,7 @@ class SessionService {
         Objects.requireNonNull(userId, "userId");
         Objects.requireNonNull(reason, "reason");
         Integer ended = mandatory.execute(status -> {
-            Instant now = clock.now();
+            Instant now = atDatabasePrecision(clock.now());
             List<UUID> live = jdbc.sql(LIVE_OF_USER_FOR_UPDATE)
                     .param("user", userId)
                     .query(UUID.class)
@@ -382,25 +394,37 @@ class SessionService {
      * of at most {@value #REAP_BATCH}; then deletes the ended rows older than the retention. A row another call holds is
      * skipped and left to that call or to the next pass.
      */
-    Reaped reap(Instant now) {
-        Objects.requireNonNull(now, "now");
+    Reaped reap(Instant at) {
+        Instant now = atDatabasePrecision(Objects.requireNonNull(at, "now"));
         int ended = 0;
         while (true) {
-            Integer batch = requiresNew.execute(status -> {
+            int[] batch = requiresNew.execute(status -> {
                 List<LiveRow> rows = jdbc.sql(EXPIRED_FOR_UPDATE_SKIP_LOCKED)
                         .param("now", utc(now))
                         .param("limit", REAP_BATCH)
                         .query(SessionService::liveRow)
                         .list();
+                int endedHere = 0;
                 for (LiveRow row : rows) {
+                    // The SQL and this check compare the same microsecond instant, so they agree; a row the check does
+                    // not find expired is skipped (left to the next pass), never thrown on, so that the start-up run
+                    // cannot stop the application over it (unit M3-U4, review 1, code finding 2).
+                    Optional<SessionEndReason> reason = expiredReason(row, now);
+                    if (reason.isEmpty()) {
+                        continue;
+                    }
                     hooks.beforeReapEnds(row.id());
-                    endLocked(row.id(), row.userId(), expiredReason(row, now).orElseThrow(), true, now);
+                    if (endLocked(row.id(), row.userId(), reason.get(), true, now)) {
+                        endedHere++;
+                    }
                 }
-                return rows.size();
+                return new int[] {rows.size(), endedHere};
             });
-            int count = batch == null ? 0 : batch;
-            ended += count;
-            if (count < REAP_BATCH) {
+            int read = batch == null ? 0 : batch[0];
+            int endedHere = batch == null ? 0 : batch[1];
+            ended += endedHere;
+            // A short batch is the last; a full one that ended nothing would only read the same rows again.
+            if (read < REAP_BATCH || endedHere == 0) {
                 break;
             }
         }
@@ -419,10 +443,10 @@ class SessionService {
      *
      * @param admittedAt the request's admission time; M3.11a measures the request budget from it (not used before then)
      */
-    Validity stillValid(UUID sessionId, String binding, Instant admittedAt, Instant now) {
+    Validity stillValid(UUID sessionId, String binding, Instant admittedAt, Instant at) {
         Objects.requireNonNull(sessionId, "sessionId");
         Objects.requireNonNull(admittedAt, "admittedAt");
-        Objects.requireNonNull(now, "now");
+        Instant now = atDatabasePrecision(Objects.requireNonNull(at, "now"));
         return switch (checkConnections.read(STILL_VALID_READ, sessionId)) {
             case SessionCheckConnections.Unavailable unavailable -> Validity.UNAVAILABLE;
             case SessionCheckConnections.Missing missing -> Validity.ENDED;
@@ -472,20 +496,21 @@ class SessionService {
      * {@link SessionEnded} naming the session's user. Both carry the same derived event id, so at most one audit row
      * is written per lifetime whichever is published.
      */
-    private void endLocked(UUID sessionId, UUID userId, SessionEndReason reason, boolean byReaper, Instant now) {
+    private boolean endLocked(UUID sessionId, UUID userId, SessionEndReason reason, boolean byReaper, Instant now) {
         int updated = jdbc.sql(END)
                 .param("now", utc(now))
                 .param("reason", reason.name())
                 .param("id", sessionId)
                 .update();
         if (updated != 1) {
-            return;
+            return false;
         }
         if (byReaper) {
             events.publishEvent(new SessionReaped(eventId("end", sessionId), sessionId, userId, reason, now));
         } else {
             events.publishEvent(new SessionEnded(eventId("end", sessionId), sessionId, userId, reason, now));
         }
+        return true;
     }
 
     // ---- rules ----
@@ -520,6 +545,17 @@ class SessionService {
     /** A name-based id for the audit event of a session's start or end: the same for every attempt. */
     static UUID eventId(String kind, UUID sessionId) {
         return UUID.nameUUIDFromBytes(("user-session:" + kind + ":" + sessionId).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * {@code now} truncated to the microsecond, the precision of {@code timestamptz}, at every entry that takes a time
+     * (unit M3-U4, review 1, code finding 2). PgJDBC rounds a time with 500 nanoseconds or more past a microsecond up to
+     * the next one, so without this the SQL ({@code deadline <= :now}, rounded) and the Java check
+     * ({@code now.isBefore(deadline)}, exact) could disagree by a microsecond, and an answer's deadlines could differ
+     * from the row's. Truncated, every comparison and every stored time uses the same instant.
+     */
+    static Instant atDatabasePrecision(Instant now) {
+        return now.truncatedTo(ChronoUnit.MICROS);
     }
 
     private static Instant earlier(Instant first, Instant second) {

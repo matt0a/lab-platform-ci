@@ -238,6 +238,150 @@ class AuditEventRepositoryIT {
                 .isEmpty();
     }
 
+    /**
+     * Unit M3-U4, review 1, privacy finding 1 (decision D329): each of the eight queries without a department filter
+     * leaves out the session reaper's end (a {@code USER_SESSION} {@code SIGNED_OUT} row with no actor and no
+     * department) of a session whose {@code SIGNED_IN} row names a withheld user, and keeps the reaper's end of a
+     * visible user's session, a system row of another kind and a reaped end whose sign-in row is not in the table.
+     * Positive control: with only the sentinel withheld, the hidden end (and the withheld user's sign-in) are listed and
+     * counted.
+     */
+    @Test
+    void theReapersEndOfAWithheldUsersSessionIsLeftOutByEveryQueryWithoutADepartment() {
+        Set<UUID> visible = Set.of(SeededDepartments.HAEM_CHEM_ID, SEROLOGY, DepartmentFilter.NO_DEPARTMENT);
+        UUID withheldActor = new SqlFixtures(jdbc).user("sealed.only.session");
+        Set<UUID> withheld = AuditEventService.withheldActors(Set.of(withheldActor));
+        UUID hiddenSession = UUID.randomUUID();
+        UUID visibleSession = UUID.randomUUID();
+        JsonNode reaper = JSON.readTree("{\"reason\": \"IDLE\", \"source\": \"session-reaper\"}");
+        AuditEvent hiddenEnd = auditEvents.save(session(AT, null, "SIGNED_OUT", hiddenSession, reaper));
+        AuditEvent visibleEnd =
+                auditEvents.save(session(AT.minusSeconds(30), null, "SIGNED_OUT", visibleSession, reaper));
+        AuditEvent hiddenStart = auditEvents.save(session(
+                AT.minusSeconds(60),
+                withheldActor,
+                "SIGNED_IN",
+                hiddenSession,
+                JSON.readTree("{\"method\": \"LOCAL\"}")));
+        AuditEvent seed = auditEvents.save(new AuditEvent(
+                UUID.randomUUID(), AT.minusSeconds(90), null, "SEED_LOADED", "SEED_BATCH", null, null, DIFF));
+        AuditEvent visibleStart = auditEvents.save(session(
+                AT.minusSeconds(120), actor, "SIGNED_IN", visibleSession, JSON.readTree("{\"method\": \"LOCAL\"}")));
+        AuditEvent orphanEnd =
+                auditEvents.save(session(AT.minusSeconds(150), null, "SIGNED_OUT", UUID.randomUUID(), reaper));
+        entityManager.flush();
+        entityManager.clear();
+        PageRequest newestFirst = PageRequest.of(
+                0,
+                10,
+                org.springframework.data.domain.Sort.by(
+                        org.springframework.data.domain.Sort.Order.desc("occurredAt"),
+                        org.springframework.data.domain.Sort.Order.desc("id")));
+        PageRequest firstRows = PageRequest.of(0, 10);
+        UUID[] shown = {visibleEnd.getId(), seed.getId(), visibleStart.getId(), orphanEnd.getId()};
+        UUID[] shownOldestFirst = {orphanEnd.getId(), visibleStart.getId(), seed.getId(), visibleEnd.getId()};
+
+        assertThat(auditEvents.findPage(OPEN_FROM, OPEN_TO, visible, withheld, newestFirst))
+                .extracting(AuditEvent::getId)
+                .containsExactly(shown);
+        assertThat(auditEvents
+                        .findPage(OPEN_FROM, OPEN_TO, visible, withheld, PageRequest.of(0, 2, newestFirst.getSort()))
+                        .getTotalElements())
+                .as("findPage's derived count")
+                .isEqualTo(4);
+        assertThat(auditEvents.findPageWithAction("SIGNED_OUT", OPEN_FROM, OPEN_TO, visible, withheld, newestFirst))
+                .extracting(AuditEvent::getId)
+                .containsExactly(visibleEnd.getId(), orphanEnd.getId());
+        assertThat(auditEvents.findPageAfter(
+                        OPEN_FROM, OPEN_TO, visible, withheld, AT.plusSeconds(1), UUID.randomUUID(), firstRows))
+                .extracting(AuditEvent::getId)
+                .containsExactly(shown);
+        assertThat(auditEvents.findPageBefore(
+                        OPEN_FROM, OPEN_TO, visible, withheld, AT.minusSeconds(151), UUID.randomUUID(), firstRows))
+                .extracting(AuditEvent::getId)
+                .containsExactly(shownOldestFirst);
+        assertThat(auditEvents.findPageWithActionAfter(
+                        "SIGNED_OUT",
+                        OPEN_FROM,
+                        OPEN_TO,
+                        visible,
+                        withheld,
+                        AT.plusSeconds(1),
+                        UUID.randomUUID(),
+                        firstRows))
+                .extracting(AuditEvent::getId)
+                .containsExactly(visibleEnd.getId(), orphanEnd.getId());
+        assertThat(auditEvents.findPageWithActionBefore(
+                        "SIGNED_OUT",
+                        OPEN_FROM,
+                        OPEN_TO,
+                        visible,
+                        withheld,
+                        AT.minusSeconds(151),
+                        UUID.randomUUID(),
+                        firstRows))
+                .extracting(AuditEvent::getId)
+                .containsExactly(orphanEnd.getId(), visibleEnd.getId());
+        assertThat(auditEvents.countPage(OPEN_FROM, OPEN_TO, visible, withheld)).isEqualTo(4);
+        assertThat(auditEvents.countPageWithAction("SIGNED_OUT", OPEN_FROM, OPEN_TO, visible, withheld))
+                .isEqualTo(2);
+
+        // The positive control: with only the sentinel withheld, the hidden end and its sign-in are listed and counted.
+        Set<UUID> noneWithheld = AuditEventService.withheldActors(Set.of());
+        assertThat(auditEvents.findPage(OPEN_FROM, OPEN_TO, visible, noneWithheld, newestFirst))
+                .extracting(AuditEvent::getId)
+                .containsExactly(
+                        hiddenEnd.getId(),
+                        visibleEnd.getId(),
+                        hiddenStart.getId(),
+                        seed.getId(),
+                        visibleStart.getId(),
+                        orphanEnd.getId());
+        assertThat(auditEvents.countPageWithAction("SIGNED_OUT", OPEN_FROM, OPEN_TO, visible, noneWithheld))
+                .isEqualTo(3);
+    }
+
+    /**
+     * The index of the withheld-session condition (migration {@code add_audit_event_session_sign_in_index}, decision
+     * D329), read from the catalogue: on {@code (actor_id, entity_id)}, in that order, partial to exactly the
+     * {@code SIGNED_IN} rows of {@code USER_SESSION} (the conditions the queries' subquery states, so the planner may
+     * use it), valid, and commented.
+     */
+    @Test
+    void theSessionSignInIndexIsOnActorAndEntityForSessionSignInsOnly() {
+        record IndexRow(String columns, String predicate, boolean valid, String comment) {}
+        List<IndexRow> found = jdbc.sql("""
+                        SELECT (SELECT string_agg(a.attname, ',' ORDER BY k.ord)
+                                  FROM unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord)
+                                  JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum) AS columns,
+                               pg_get_expr(i.indpred, i.indrelid) AS predicate,
+                               i.indisvalid AS valid,
+                               obj_description(i.indexrelid, 'pg_class') AS comment
+                          FROM pg_index i
+                          JOIN pg_class c ON c.oid = i.indexrelid
+                         WHERE i.indrelid = 'audit_event'::regclass AND c.relname = 'audit_event_session_sign_in_actor_idx'
+                        """)
+                .query((rs, n) -> new IndexRow(
+                        rs.getString("columns"),
+                        rs.getString("predicate"),
+                        rs.getBoolean("valid"),
+                        rs.getString("comment")))
+                .list();
+
+        assertThat(found).singleElement().satisfies(index -> {
+            assertThat(index.columns()).isEqualTo("actor_id,entity_id");
+            assertThat(index.predicate())
+                    .isEqualTo("((entity_type = 'USER_SESSION'::text) AND (action = 'SIGNED_IN'::text))");
+            assertThat(index.valid()).isTrue();
+            assertThat(index.comment()).contains("D329").contains("Ids only");
+        });
+    }
+
+    /** A session audit row of no department ({@code USER_SESSION}, the lifetime's id as entity id). */
+    private static AuditEvent session(Instant at, UUID actorId, String action, UUID sessionId, JsonNode diff) {
+        return new AuditEvent(UUID.randomUUID(), at, actorId, action, "USER_SESSION", sessionId, null, diff);
+    }
+
     @Test
     void duplicateEventIdIsRejected() {
         UUID eventId = UUID.randomUUID();

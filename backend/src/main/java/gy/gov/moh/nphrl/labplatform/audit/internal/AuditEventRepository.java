@@ -53,8 +53,14 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
      * A row of no department whose actor is in {@code withheld} (a user whose login the reader is not shown: one
      * granted only in sealed departments; unit M3-U3, review 1, finding 1) is neither listed nor counted either; rows
      * with a visible department and rows with no actor are untouched by it. {@code withheld} is never empty (it always
-     * holds {@code AuditEventService.NO_USER}). The eight queries without a department filter (this one, the one
-     * below, the four keyset reads and the two counts) carry both predicates in the same text. Spring Data derives the
+     * holds {@code AuditEventService.NO_USER}). A third predicate covers the one kind of row of no department and no
+     * actor that still points at a withheld user (unit M3-U4, review 1, privacy finding 1; decision D329, extending
+     * D325): a {@code USER_SESSION} row with no actor (the session reaper's {@code SIGNED_OUT}) is left out when a
+     * {@code SIGNED_IN} row of the same entity id (the same session lifetime) has an actor in {@code withheld}. It is a
+     * correlated {@code NOT EXISTS} probed on {@code audit_event_entity_idx} (V5, {@code (entity_type, entity_id)}), and
+     * only for rows of that one kind: every other row is decided by the predicate's first three branches. The eight
+     * queries without a department filter (this one, the one below, the four keyset reads and the two counts) carry all
+     * three predicates in the same text. Spring Data derives the
      * page's count from this query, so the total counts exactly the rows a reader can page through. Runs on
      * {@code audit_event_occurred_at_id_idx} (V28), the department predicate applied as a filter;
      * under a generic plan, as before M3.7, the range is read backward on {@code audit_event_occurred_at_idx} with an
@@ -67,6 +73,10 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
                and e.occurredAt < :to
                and (e.departmentId is null or e.departmentId in :visible)
                and (e.departmentId is not null or e.actorId is null or e.actorId not in :withheld)
+               and (e.entityType <> 'USER_SESSION' or e.actorId is not null or e.departmentId is not null
+                    or not exists (select 1 from AuditEvent s
+                                    where s.entityType = 'USER_SESSION' and s.entityId = e.entityId
+                                      and s.action = 'SIGNED_IN' and s.actorId in :withheld))
             """)
     Page<AuditEvent> findPage(
             @Param("from") Instant from,
@@ -83,6 +93,10 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
                and e.occurredAt < :to
                and (e.departmentId is null or e.departmentId in :visible)
                and (e.departmentId is not null or e.actorId is null or e.actorId not in :withheld)
+               and (e.entityType <> 'USER_SESSION' or e.actorId is not null or e.departmentId is not null
+                    or not exists (select 1 from AuditEvent s
+                                    where s.entityType = 'USER_SESSION' and s.entityId = e.entityId
+                                      and s.action = 'SIGNED_IN' and s.actorId in :withheld))
             """)
     Page<AuditEvent> findPageWithAction(
             @Param("action") String action,
@@ -143,6 +157,10 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
                and e.occurredAt < :to
                and (e.departmentId is null or e.departmentId in :visible)
                and (e.departmentId is not null or e.actorId is null or e.actorId not in :withheld)
+               and (e.entityType <> 'USER_SESSION' or e.actorId is not null or e.departmentId is not null
+                    or not exists (select 1 from AuditEvent s
+                                    where s.entityType = 'USER_SESSION' and s.entityId = e.entityId
+                                      and s.action = 'SIGNED_IN' and s.actorId in :withheld))
                and (e.occurredAt < :at or (e.occurredAt = :at and e.id < :id))
              order by e.occurredAt desc, e.id desc
             """)
@@ -162,6 +180,10 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
                and e.occurredAt < :to
                and (e.departmentId is null or e.departmentId in :visible)
                and (e.departmentId is not null or e.actorId is null or e.actorId not in :withheld)
+               and (e.entityType <> 'USER_SESSION' or e.actorId is not null or e.departmentId is not null
+                    or not exists (select 1 from AuditEvent s
+                                    where s.entityType = 'USER_SESSION' and s.entityId = e.entityId
+                                      and s.action = 'SIGNED_IN' and s.actorId in :withheld))
                and (e.occurredAt > :at or (e.occurredAt = :at and e.id > :id))
              order by e.occurredAt asc, e.id asc
             """)
@@ -182,6 +204,10 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
                and e.occurredAt < :to
                and (e.departmentId is null or e.departmentId in :visible)
                and (e.departmentId is not null or e.actorId is null or e.actorId not in :withheld)
+               and (e.entityType <> 'USER_SESSION' or e.actorId is not null or e.departmentId is not null
+                    or not exists (select 1 from AuditEvent s
+                                    where s.entityType = 'USER_SESSION' and s.entityId = e.entityId
+                                      and s.action = 'SIGNED_IN' and s.actorId in :withheld))
                and (e.occurredAt < :at or (e.occurredAt = :at and e.id < :id))
              order by e.occurredAt desc, e.id desc
             """)
@@ -203,6 +229,10 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
                and e.occurredAt < :to
                and (e.departmentId is null or e.departmentId in :visible)
                and (e.departmentId is not null or e.actorId is null or e.actorId not in :withheld)
+               and (e.entityType <> 'USER_SESSION' or e.actorId is not null or e.departmentId is not null
+                    or not exists (select 1 from AuditEvent s
+                                    where s.entityType = 'USER_SESSION' and s.entityId = e.entityId
+                                      and s.action = 'SIGNED_IN' and s.actorId in :withheld))
                and (e.occurredAt > :at or (e.occurredAt = :at and e.id > :id))
              order by e.occurredAt asc, e.id asc
             """)
@@ -226,6 +256,10 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
                and e.occurredAt < :to
                and (e.departmentId is null or e.departmentId in :visible)
                and (e.departmentId is not null or e.actorId is null or e.actorId not in :withheld)
+               and (e.entityType <> 'USER_SESSION' or e.actorId is not null or e.departmentId is not null
+                    or not exists (select 1 from AuditEvent s
+                                    where s.entityType = 'USER_SESSION' and s.entityId = e.entityId
+                                      and s.action = 'SIGNED_IN' and s.actorId in :withheld))
             """)
     long countPage(
             @Param("from") Instant from,
@@ -241,6 +275,10 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
                and e.occurredAt < :to
                and (e.departmentId is null or e.departmentId in :visible)
                and (e.departmentId is not null or e.actorId is null or e.actorId not in :withheld)
+               and (e.entityType <> 'USER_SESSION' or e.actorId is not null or e.departmentId is not null
+                    or not exists (select 1 from AuditEvent s
+                                    where s.entityType = 'USER_SESSION' and s.entityId = e.entityId
+                                      and s.action = 'SIGNED_IN' and s.actorId in :withheld))
             """)
     long countPageWithAction(
             @Param("action") String action,

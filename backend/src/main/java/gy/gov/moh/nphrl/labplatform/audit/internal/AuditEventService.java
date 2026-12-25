@@ -57,7 +57,13 @@ import org.springframework.transaction.annotation.Transactional;
  * their sign-ins) would tell every reader that a sealed department exists and when its staff work, so it is neither
  * listed nor counted, by a second predicate in the same eight queries,
  * {@code (department_id IS NOT NULL OR actor_id IS NULL OR actor_id NOT IN (:withheld))}, with {@code :withheld} read
- * once per request from {@link UserLogins#withheldUsers}. An actor whose login {@link UserLogins} leaves out, on a row
+ * once per request from {@link UserLogins#withheldUsers}. The reaper's end of such a user's session (a
+ * {@code SIGNED_OUT} row with no department and no actor, a system event) would tell the same through its time, so it is
+ * left out and not counted too (unit M3-U4, review 1, privacy finding 1; decision D329, a technical choice extending
+ * D325, for the Director to confirm with decision row 15): a third predicate in the same eight queries leaves out a
+ * {@code USER_SESSION} row with no actor when a {@code SIGNED_IN} row of the same entity id (the same lifetime; both rows
+ * are kept for the same time) has an actor in {@code :withheld}. A reaped end of a user who is not withheld stays listed,
+ * as {@code SYSTEM}. An actor whose login {@link UserLogins} leaves out, on a row
  * that is still listed (one with a visible department, for example written before the user's grants moved to a sealed
  * department), is shown as {@code WITHHELD} (M3.7a), with no login and never by id.
  */
@@ -211,7 +217,9 @@ class AuditEventService {
     /**
      * The users whose rows of no department the page leaves out (unit M3-U3, review 1, finding 1): {@code withheld}, the
      * users whose login the reader is not shown ({@link UserLogins#withheldUsers}), plus {@link #NO_USER}, so the set is
-     * never empty. Rows with no actor (system actions) are kept by their own branch ({@code actor_id IS NULL}).
+     * never empty. Rows with no actor (system actions) are kept by their own branch ({@code actor_id IS NULL}), except
+     * the reaper's end of a withheld user's session, which the third predicate finds through the session's
+     * {@code SIGNED_IN} row (decision D329).
      */
     static Set<UUID> withheldActors(Set<UUID> withheld) {
         Set<UUID> actors = new HashSet<>(withheld);

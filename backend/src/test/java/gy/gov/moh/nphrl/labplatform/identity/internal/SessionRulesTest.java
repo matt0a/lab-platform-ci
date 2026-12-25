@@ -61,6 +61,21 @@ class SessionRulesTest {
                 .contains(SessionEndReason.EXPIRED);
     }
 
+    /**
+     * Unit M3-U4, review 1, code finding 2: a time is taken at the database's microsecond by truncation, never rounded
+     * (600 ns past a microsecond, which PgJDBC would round up, stays in its microsecond), so a time 400 ns before a
+     * deadline is still before it in the check, as in the SQL.
+     */
+    @Test
+    void aTimeIsTruncatedToTheMicrosecondNeverRounded() {
+        Instant withNanos = IDLE.minusNanos(1_000).plusNanos(600);
+
+        assertThat(SessionService.atDatabasePrecision(withNanos)).isEqualTo(IDLE.minusNanos(1_000));
+        assertThat(SessionService.atDatabasePrecision(IDLE)).isEqualTo(IDLE);
+        assertThat(SessionService.expiredReason(IDLE, ABSOLUTE, SessionService.atDatabasePrecision(withNanos)))
+                .isEmpty();
+    }
+
     // ---- ids and tokens ----
 
     @Test

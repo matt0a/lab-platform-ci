@@ -561,6 +561,179 @@ class SessionServiceIT {
                 .isEqualTo(3);
     }
 
+    // ---- review 1 of unit M3-U4: code findings 2 and 4 ----
+
+    /**
+     * Code finding 2: a time with nanoseconds (here 600 ns past a microsecond, which PgJDBC would round up) is taken at
+     * the database's microsecond at every entry. The start's answer equals its row and the plan's deadlines exactly;
+     * the admission's time is truncated; a reap at 400 ns before the idle deadline (600 ns past the microsecond before
+     * it) neither ends the session nor throws, and the reap at the deadline ends it (the positive control).
+     */
+    @Test
+    void aTimeWithNanosecondsIsTakenAtTheDatabasesMicrosecondEverywhere() {
+        UUID user = user("session.nanos");
+        Instant startedAt = T0.plusNanos(600);
+
+        StartedSession started = sessions.start(user, SessionMethod.LOCAL, null, startedAt);
+
+        SessionRow row = row(started.sessionId());
+        assertThat(started.idleDeadline()).isEqualTo(T0.plus(IDLE)).isEqualTo(row.idleDeadline());
+        assertThat(started.absoluteDeadline()).isEqualTo(T0.plus(ABSOLUTE)).isEqualTo(row.absoluteDeadline());
+        assertThat(row.createdAt()).isEqualTo(T0);
+
+        Admission admitted = sessions.admit(started.token(), T0.plusSeconds(1).plusNanos(600));
+        assertThat(admitted.outcome()).isEqualTo(AdmissionOutcome.ADMITTED);
+        assertThat(admitted.session().admittedAt()).isEqualTo(T0.plusSeconds(1));
+
+        Instant idleDeadline = T0.plus(IDLE);
+        Instant justBefore = idleDeadline.minusNanos(1_000).plusNanos(600);
+        Reaped early = sessions.reap(justBefore);
+        assertThat(early.ended())
+                .as("a microsecond before its deadline the session lives")
+                .isZero();
+        assertThat(row(started.sessionId()).endedAt()).isNull();
+
+        Reaped atDeadline = sessions.reap(idleDeadline);
+        assertThat(atDeadline.ended())
+                .as("positive control: at its deadline it ends")
+                .isOne();
+        assertThat(endReasons(started.sessionId())).containsExactly("IDLE");
+    }
+
+    /**
+     * Code finding 4 (a): {@code admit} finds the session past its idle deadline, but before its own transaction locks
+     * the row, another request renews it (the hook runs the renewal on the same thread, after the admission's read
+     * closed). {@code expire} rechecks under the lock, finds it live, and the admission reads it again and admits it:
+     * no end, no {@code SIGNED_OUT} row, the idle deadline moved by the renewal.
+     */
+    @Test
+    void aSessionRenewedBetweenTheAdmissionsReadAndItsLockIsAdmitted() {
+        UUID user = user("session.renewed-between");
+        StartedSession started = sessions.start(user, SessionMethod.LOCAL, null, T0);
+        Instant renewedAt = T0.plus(IDLE).minusSeconds(1);
+        java.util.concurrent.atomic.AtomicInteger renewals = new java.util.concurrent.atomic.AtomicInteger();
+        hooks.afterAdmitFoundExpired.set(id -> {
+            if (renewals.getAndIncrement() == 0) {
+                assertThat(sessions.recordActivity(id, started.binding(), renewedAt)
+                                .outcome())
+                        .isEqualTo(ActivityOutcome.RENEWED);
+            }
+        });
+
+        Admission admission = sessions.admit(started.token(), T0.plus(IDLE));
+
+        assertThat(renewals.get()).as("the admission found it expired once").isOne();
+        assertThat(admission.outcome()).isEqualTo(AdmissionOutcome.ADMITTED);
+        assertThat(admission.session().idleDeadline()).isEqualTo(renewedAt.plus(IDLE));
+        SessionRow row = row(started.sessionId());
+        assertThat(row.endedAt()).isNull();
+        assertThat(row.idleDeadline()).isEqualTo(T0.plus(Duration.ofMinutes(29)).plusSeconds(59));
+        assertThat(endReasons(started.sessionId())).isEmpty();
+    }
+
+    /**
+     * Code finding 4 (b): more expired sessions than one batch ({@link SessionService#REAP_BATCH}) are all ended by one
+     * {@code reap}, each with exactly one {@code SIGNED_OUT} row of the reaper.
+     */
+    @Test
+    void oneReapEndsMoreExpiredSessionsThanOneBatch() {
+        assertThat(SessionService.REAP_BATCH).as("the case crosses one batch").isEqualTo(200);
+        UUID user = user("session.many");
+        List<UUID> ids = new ArrayList<>();
+        for (int i = 0; i < SessionService.REAP_BATCH + 1; i++) {
+            ids.add(sessions.start(user, SessionMethod.LOCAL, null, T0).sessionId());
+        }
+
+        Reaped reaped = sessions.reap(T0.plus(Duration.ofMinutes(20)));
+
+        assertThat(reaped.ended()).isEqualTo(201);
+        assertThat(jdbc.sql("SELECT count(*) FROM user_session WHERE user_id = :user AND ended_at IS NULL")
+                        .param("user", user)
+                        .query(Long.class)
+                        .single())
+                .isZero();
+        List<String> ends = jdbc.sql("""
+                        SELECT entity_id::text || '|' || coalesce(actor_id::text, '-') || '|' || (diff ->> 'source')
+                          FROM audit_event
+                         WHERE action = 'SIGNED_OUT' AND entity_type = 'USER_SESSION' AND entity_id IN (:ids)
+                        """).param("ids", ids).query(String.class).list();
+        assertThat(ends)
+                .hasSize(201)
+                .doesNotHaveDuplicates()
+                .allSatisfy(end -> assertThat(end).endsWith("|-|session-reaper"));
+    }
+
+    /**
+     * Code finding 4 (c): the reaper holds the expired session's row (held at its hook, before it ends it) while a
+     * request's admission finds the same session expired and waits for the lock in {@code expire}. The admission then
+     * sees the reaper's end and answers {@code ENDED}; there is exactly one end, the reaper's (no actor, its source).
+     */
+    @Test
+    void theReaperAndAnAdmissionOfTheSameExpiredSessionEndItOnceAsTheReaper() throws Exception {
+        UUID user = user("session.reap-admit");
+        StartedSession started = sessions.start(user, SessionMethod.LOCAL, null, T0);
+        Instant expired = T0.plus(Duration.ofMinutes(20));
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        hooks.beforeReapEnds.set(id -> {
+            locked.countDown();
+            await(release);
+        });
+
+        Future<Reaped> reap = executor.submit(() -> sessions.reap(expired));
+        assertThat(locked.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
+        Future<Admission> admission = executor.submit(() -> sessions.admit(started.token(), expired));
+        awaitActivityWaitingOnTheRowLock();
+        release.countDown();
+
+        assertThat(reap.get(WAIT_SECONDS, TimeUnit.SECONDS).ended()).isOne();
+        assertThat(admission.get(WAIT_SECONDS, TimeUnit.SECONDS).outcome()).isEqualTo(AdmissionOutcome.ENDED);
+        assertThat(row(started.sessionId()).endReason()).isEqualTo("IDLE");
+        assertThat(audits(started.sessionId()))
+                .filteredOn(audit -> audit.action().equals("SIGNED_OUT"))
+                .containsExactly(new AuditRow("SIGNED_OUT", null, "IDLE", "session-reaper", null, null));
+    }
+
+    /**
+     * Code finding 4 (d): the start-up reap runs when its context starts, with nobody calling it. A context of its own
+     * (an {@link org.springframework.boot.test.context.runner.ApplicationContextRunner}) holding only
+     * {@link SessionStartupReap}, this class's {@link SessionService} and a session clock nine hours on: when that
+     * context has started, the sessions that expired "while no application ran" are already ended and audited by the
+     * reaper. It runs as a {@code SmartInitializingSingleton}, inside the context's refresh, so in the application before
+     * the web server starts (which happens at the end of the refresh); the positive control is that the sessions are live
+     * before the context starts.
+     */
+    @Test
+    void theStartUpReapRunsWhenItsContextStarts() {
+        List<StartedSession> started = new ArrayList<>();
+        for (String login : List.of("session.boot-one", "session.boot-two")) {
+            started.add(sessions.start(user(login), SessionMethod.LOCAL, null, T0));
+        }
+        for (StartedSession session : started) {
+            assertThat(row(session.sessionId()).endedAt())
+                    .as("positive control: live before")
+                    .isNull();
+        }
+        TestSessionClock later = new TestSessionClock();
+        later.set(T0.plus(Duration.ofHours(9)));
+
+        new org.springframework.boot.test.context.runner.ApplicationContextRunner()
+                .withBean(SessionService.class, () -> sessions)
+                .withBean(SessionClock.class, () -> later)
+                .withBean(SessionStartupReap.class)
+                .run(context -> {
+                    assertThat(context).hasNotFailed().hasSingleBean(SessionStartupReap.class);
+                    for (StartedSession session : started) {
+                        assertThat(row(session.sessionId()).endReason()).isEqualTo("IDLE");
+                        assertThat(row(session.sessionId()).endedAt()).isEqualTo(T0.plus(Duration.ofHours(9)));
+                        assertThat(audits(session.sessionId()))
+                                .filteredOn(audit -> audit.action().equals("SIGNED_OUT"))
+                                .containsExactly(
+                                        new AuditRow("SIGNED_OUT", null, "IDLE", "session-reaper", null, null));
+                    }
+                });
+    }
+
     // ---- helpers ----
 
     /**

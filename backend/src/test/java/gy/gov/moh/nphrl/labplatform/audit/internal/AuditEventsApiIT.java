@@ -1356,52 +1356,82 @@ class AuditEventsApiIT extends DepartmentIsolationIT {
      * The plan's F3 (Errata 1) expected exactly these rows from M3.10 on: a {@code SIGNED_IN} or {@code SIGNED_OUT} row
      * of the lab head granted only in the sealed department has no department, so it is neither listed nor counted for
      * the Admin or the Director, under the action filter either. The reaper's end of that head's session has no actor
-     * (a system event, Amendment 27 (h)), so it is listed as {@code SYSTEM} and names no one. Positive control: an
-     * unsealed department's lab head's sign-in is listed with the login ({@code USER}) and counted.
+     * (a system event, Amendment 27 (h)), but its time would still tell when the hidden person worked, so it is neither
+     * listed nor counted either (unit M3-U4, review 1, privacy finding 1; decision D329): it is found through its
+     * session's {@code SIGNED_IN} row, which names the withheld head. Positive controls: the hidden reaped end is in the
+     * table; an unsealed department's lab head's sign-ins are listed with the login ({@code USER}) and counted, and the
+     * reaper's end of that head's session on the same day is listed as {@code SYSTEM}, naming no one, and counted. No
+     * reader of the sealed department reads this page: the audit page needs {@code AUDIT_READ} through an
+     * all-departments grant, which no department grant gives, so the sealed head itself is refused the page (403) as
+     * before.
      */
     @Test
-    void aSealedOnlyUsersSessionRowsAreNeitherListedNorCountedAndTheReapersEndIsASystemRow() throws Exception {
+    void aSealedOnlyUsersSessionRowsAndTheReapersEndOfThemAreNeitherListedNorCounted() throws Exception {
         sealedFixture();
         LocalDate day = nextDay();
         UUID sealedOnly = userId(SEALED_HEAD);
+        UUID haemChemHead = userId(HAEM_CHEM_HEAD);
         UUID hidden = UUID.randomUUID();
         UUID visible = UUID.randomUUID();
         UUID reaped = UUID.randomUUID();
+        UUID visibleReaped = UUID.randomUUID();
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
             publisher.publishEvent(
                     new SessionStarted(UUID.randomUUID(), hidden, sealedOnly, SessionMethod.LOCAL, at(day, 9)));
             publisher.publishEvent(
                     new SessionEnded(UUID.randomUUID(), hidden, sealedOnly, SessionEndReason.SIGNED_OUT, at(day, 10)));
-            publisher.publishEvent(new SessionStarted(
-                    UUID.randomUUID(), visible, userId(HAEM_CHEM_HEAD), SessionMethod.LOCAL, at(day, 11)));
+            publisher.publishEvent(
+                    new SessionStarted(UUID.randomUUID(), visible, haemChemHead, SessionMethod.LOCAL, at(day, 11)));
             publisher.publishEvent(
                     new SessionStarted(UUID.randomUUID(), reaped, sealedOnly, SessionMethod.LOCAL, at(day, 8)));
             publisher.publishEvent(
                     new SessionReaped(UUID.randomUUID(), reaped, sealedOnly, SessionEndReason.IDLE, at(day, 12)));
+            publisher.publishEvent(new SessionStarted(
+                    UUID.randomUUID(), visibleReaped, haemChemHead, SessionMethod.LOCAL, at(day, 7)));
+            publisher.publishEvent(new SessionReaped(
+                    UUID.randomUUID(), visibleReaped, haemChemHead, SessionEndReason.IDLE, at(day, 13)));
         });
         assertThat(rowsWithoutDepartmentBy(SEALED_HEAD, day))
                 .as("positive control: the withheld actor's three session rows of no department are in the table")
                 .isEqualTo(3);
+        assertThat(jdbc.sql("""
+                        SELECT count(*) FROM audit_event
+                         WHERE entity_type = 'USER_SESSION' AND entity_id = :id AND action = 'SIGNED_OUT'
+                           AND actor_id IS NULL AND department_id IS NULL AND diff ->> 'source' = 'session-reaper'
+                        """).param("id", reaped).query(Long.class).single())
+                .as("positive control: the hidden reaped end is in the table, with no actor and no department")
+                .isOne();
         String range = "from=" + day + "&to=" + day;
 
         for (String reader : List.of(ADMIN, DIRECTOR)) {
             JsonNode page = ok(reader, AUDIT + "?" + range);
             assertThat(total(page))
-                    .as("%s: the sealed-only head's rows are not counted", reader)
-                    .isEqualTo(2);
+                    .as(
+                            "%s: the sealed-only head's rows, its reaped end included, are neither listed nor counted",
+                            reader)
+                    .isEqualTo(3);
             List<JsonNode> items = items(page);
-            assertThat(items).hasSize(2);
-            assertRow(items.get(0), at(day, 12), null, "SYSTEM", "SIGNED_OUT", "USER_SESSION", null, null);
+            assertThat(items).hasSize(3);
+            assertRow(items.get(0), at(day, 13), null, "SYSTEM", "SIGNED_OUT", "USER_SESSION", null, null);
             assertRow(items.get(1), at(day, 11), HAEM_CHEM_HEAD, "USER", "SIGNED_IN", "USER_SESSION", null, null);
+            assertRow(items.get(2), at(day, 7), HAEM_CHEM_HEAD, "USER", "SIGNED_IN", "USER_SESSION", null, null);
+            assertThat(times(page))
+                    .as("%s: no row at the hidden end's time", reader)
+                    .doesNotContain(at(day, 12));
             assertThat(total(ok(reader, AUDIT + "?action=SIGNED_IN&" + range)))
                     .as("%s: nor under its action", reader)
+                    .isEqualTo(2);
+            JsonNode signedOut = ok(reader, AUDIT + "?action=SIGNED_OUT&" + range);
+            assertThat(total(signedOut))
+                    .as("%s: only the visible user's reaped end", reader)
                     .isEqualTo(1);
-            assertThat(total(ok(reader, AUDIT + "?action=SIGNED_OUT&" + range)))
-                    .as("%s: only the reaper's end", reader)
-                    .isEqualTo(1);
+            assertThat(times(signedOut)).containsExactly(at(day, 13));
             assertThat(page.toString()).doesNotContain(SEALED_HEAD).doesNotContain(sealedOnly.toString());
             assertThat(items).extracting(row -> row.get("actorKind").asString()).doesNotContain("WITHHELD");
         }
+        assertThat(getAs(SEALED_HEAD, AUDIT + "?" + range).getResponse().getStatus())
+                .as("the sealed department's own head does not read the audit page")
+                .isEqualTo(403);
     }
 
     /** An accession number no sample has (synthetic form). */
