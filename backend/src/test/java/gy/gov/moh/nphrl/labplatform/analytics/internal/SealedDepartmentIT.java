@@ -248,13 +248,18 @@ class SealedDepartmentIT extends MetricsApiSupport {
                     "control, filter off: its lab head, " + pattern);
         }
 
-        String period = period(d0, 7);
+        // The results list takes no dashboard period: its from and to are date-times with an offset, and a date
+        // there is refused (400) before the department check is reached. The department alone, as
+        // SamplesAndResultsIsolationIT asks it.
         for (String outsider : List.of(DIRECTOR, ADMIN)) {
-            MvcResult unknown =
-                    switchedOff(() -> getAs(outsider, "/api/v1/results?department=no-such-department&" + period));
-            assertThat(unknown.getResponse().getStatus()).isEqualTo(404);
+            MvcResult unknown = switchedOff(() -> getAs(outsider, RESULTS + "?department=no-such-department"));
+            assertThat(unknown.getResponse().getStatus())
+                    .as(
+                            "filter off, the results list, %s, an unknown code: %s",
+                            outsider, unknown.getResponse().getContentAsString())
+                    .isEqualTo(404);
             assertSameAnswer(
-                    switchedOff(() -> getAs(outsider, "/api/v1/results?department=" + SEALED_CODE + "&" + period)),
+                    switchedOff(() -> getAs(outsider, RESULTS + "?department=" + SEALED_CODE)),
                     unknown,
                     "filter off, the results list, " + outsider);
         }
@@ -343,7 +348,8 @@ class SealedDepartmentIT extends MetricsApiSupport {
                 "results list",
                 readers,
                 404,
-                (user, code) -> getAs(user, RESULTS + "?department=" + code + "&" + period),
+                // No period: the results list's from and to are date-times with an offset, not the dashboards' dates.
+                (user, code) -> getAs(user, RESULTS + "?department=" + code),
                 sealedHead));
         endpoints.add(new Endpoint(
                 "QC runs list",

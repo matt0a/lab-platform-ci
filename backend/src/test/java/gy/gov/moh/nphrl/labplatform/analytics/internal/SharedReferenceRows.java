@@ -18,9 +18,13 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  * <ul>
  *   <li>{@code department}, {@code test_definition}, {@code facility}, {@code antibiotic}: how many of those rows are
  *       still there, and an MD5 digest of their configured columns (code, name, flags, the test's current form; never
- *       the optimistic-locking version, which a restored row may have moved on);
+ *       the optimistic-locking version, which a restored row may have moved on); for {@code antibiotic} also, since
+ *       stage 6's M6.2, its {@code display_order} and {@code release_id}, and for {@code facility}, since M6.3, its
+ *       {@code kind} and {@code release_id};
  *   <li>{@code form_schema}: per test that existed before the class, the number of stored versions and the newest
- *       version number (the 27 Nov leak was a newer version of a configured test).
+ *       version number (the 27 Nov leak was a newer version of a configured test);
+ *   <li>{@code reference_release} (main-application plan, stage 6, M6.1): how many of the stored releases are still
+ *       there, and a digest of every column (the content by its MD5).
  * </ul>
  *
  * Five small aggregate queries before and after each class (the tables hold tens of rows), so the suite is not slowed
@@ -30,7 +34,7 @@ final class SharedReferenceRows {
 
     /** The tables checked, in the order they are reported. */
     static final List<String> TABLES =
-            List.of("department", "test_definition", "form_schema", "facility", "antibiotic");
+            List.of("department", "test_definition", "form_schema", "facility", "antibiotic", "reference_release");
 
     /** The rows that existed before a class, by primary key, and their fingerprints per table. */
     record Snapshot(
@@ -38,6 +42,7 @@ final class SharedReferenceRows {
             UUID[] tests,
             UUID[] facilities,
             String[] antibiotics,
+            UUID[] releases,
             Map<String, String> fingerprints) {}
 
     private SharedReferenceRows() {}
@@ -51,8 +56,12 @@ final class SharedReferenceRows {
                 .query(String.class)
                 .list()
                 .toArray(String[]::new);
-        Snapshot rows = new Snapshot(departments, tests, facilities, antibiotics, Map.of());
-        return new Snapshot(departments, tests, facilities, antibiotics, fingerprints(jdbc, rows));
+        // Main-application plan, stage 6, M6.1 (search S9): the stored reference releases. Class B, so no class can
+        // change one on a two-account database; the guard still names a removed or edited one where one account owns
+        // everything (before stage 4's M4.3).
+        UUID[] releases = ids(jdbc, "SELECT id FROM reference_release");
+        Snapshot rows = new Snapshot(departments, tests, facilities, antibiotics, releases, Map.of());
+        return new Snapshot(departments, tests, facilities, antibiotics, releases, fingerprints(jdbc, rows));
     }
 
     /** The fingerprints, per table, of the rows {@code before} recorded (as they are now). */
@@ -78,14 +87,24 @@ final class SharedReferenceRows {
                         """, before.tests()));
         fingerprints.put("facility", fingerprint(jdbc, """
                         SELECT count(*) || '/' || coalesce(md5(string_agg(
-                                   concat_ws('|', id, code, name, region, active, is_synthetic), ',' ORDER BY id)), '')
+                                   concat_ws('|', id, code, name, region, active, is_synthetic, kind,
+                                             coalesce(release_id::text, '-')),
+                                   ',' ORDER BY id)), '')
                           FROM facility WHERE id = ANY(:ids)
                         """, before.facilities()));
         fingerprints.put("antibiotic", fingerprint(jdbc, """
                         SELECT count(*) || '/' || coalesce(md5(string_agg(
-                                   concat_ws('|', code, name, aware_group, active), ',' ORDER BY code)), '')
+                                   concat_ws('|', code, name, aware_group, active,
+                                             coalesce(display_order::text, '-'), coalesce(release_id::text, '-')),
+                                   ',' ORDER BY code)), '')
                           FROM antibiotic WHERE code = ANY(:ids)
                         """, before.antibiotics()));
+        fingerprints.put("reference_release", fingerprint(jdbc, """
+                        SELECT count(*) || '/' || coalesce(md5(string_agg(
+                                   concat_ws('|', id, kind, release, checksum, approved_by_role, approved_on, confirmed,
+                                             loaded_at, md5(content::text)), ',' ORDER BY id)), '')
+                          FROM reference_release WHERE id = ANY(:ids)
+                        """, before.releases()));
         return fingerprints;
     }
 

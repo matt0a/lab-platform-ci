@@ -13,6 +13,9 @@ import com.tngtech.archunit.core.domain.Source;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import gy.gov.moh.nphrl.labplatform.accessioning.SampleRegistered;
 import gy.gov.moh.nphrl.labplatform.alerts.NotificationAcknowledged;
+import gy.gov.moh.nphrl.labplatform.config.ApprovingRole;
+import gy.gov.moh.nphrl.labplatform.config.ReferenceKind;
+import gy.gov.moh.nphrl.labplatform.config.ReferenceReleaseLoaded;
 import gy.gov.moh.nphrl.labplatform.exports.ExportGenerated;
 import gy.gov.moh.nphrl.labplatform.identity.ReadAudited;
 import gy.gov.moh.nphrl.labplatform.identity.ReadKind;
@@ -26,6 +29,8 @@ import gy.gov.moh.nphrl.labplatform.qc.QcRunReopened;
 import gy.gov.moh.nphrl.labplatform.results.ResistancePhenotypesRecorded;
 import gy.gov.moh.nphrl.labplatform.results.ResultRecorded;
 import gy.gov.moh.nphrl.labplatform.shared.BulkDataLoaded;
+import gy.gov.moh.nphrl.labplatform.shared.RetentionPurged;
+import gy.gov.moh.nphrl.labplatform.shared.RetentionSource;
 import gy.gov.moh.nphrl.labplatform.testsupport.JavaSourceLexer;
 import gy.gov.moh.nphrl.labplatform.testsupport.MainOutput;
 import gy.gov.moh.nphrl.labplatformtest.events.publishers.PlantedEvent;
@@ -175,7 +180,17 @@ class PublishedEventsArchitectureTest {
                     component(ReadAudited.class, "testCode"),
                     "a test's configured code, from the request's validated filter; EventCodes"),
             Map.entry(component(ReadAudited.class, "resultStatus"), "ENTERED or VERIFIED, validated by the record"),
-            Map.entry(component(BulkDataLoaded.class, "source"), "a kebab-case code, validated by the record"));
+            Map.entry(component(BulkDataLoaded.class, "source"), "a kebab-case code, validated by the record"),
+            // Main-application plan M4.16a (section 5d, part (a)'s inventory table): origin is an enum, and source() is
+            // a method, not a component.
+            Map.entry(
+                    component(RetentionPurged.class, "target"),
+                    "RetentionTarget.name(), a fixed kebab-case code; EventCodes"),
+            // Main-application plan, stage 6, M6.1 (5e (f)).
+            Map.entry(
+                    component(ReferenceReleaseLoaded.class, "checksum"),
+                    "computed from the release file: the SHA-256 of its canonical JSON, 64 lower-case hexadecimal"
+                            + " characters; EventCodes and the record's own pattern"));
 
     /** Every published event of today: what the publisher scan must find. */
     static final Set<Class<?>> TODAYS_EVENTS = Set.of(
@@ -191,7 +206,10 @@ class PublishedEventsArchitectureTest {
             ResultRecorded.class,
             BulkDataLoaded.class,
             // Main-application plan M4.5.
-            ReadAudited.class);
+            ReadAudited.class,
+            // Main-application plan M4.16a.
+            RetentionPurged.class,
+            ReferenceReleaseLoaded.class);
 
     /** Every class of the main output folder, in every package (round 2). */
     private static final JavaClasses PRODUCTION = MainOutput.importAll();
@@ -219,8 +237,14 @@ class PublishedEventsArchitectureTest {
                 .allSatisfy(name -> assertThat(stringComponents(TODAYS_EVENTS)).contains(name));
     }
 
+    /**
+     * The count in the name follows Amendment 27 (e)'s count rule and is the sum of the per-file inventory below: 14 on
+     * {@code main-app/design}, + 1 for stage 4's M4.5 ({@code ReadAudit}), + 3 for stage 4's M4.16a (the retention job
+     * and the jobs purge's two), + 1 for stage 6's M6.1 (the release loader) = nineteen (Erratum 1 to 5e, E14).
+     * Whenever another track's publication merges in, the map and the name are recomputed.
+     */
     @Test
-    void thePublisherScanFindsTodaysFifteenCalls() {
+    void thePublisherScanFindsTodaysNineteenCalls() {
         Published published = publishedTypes(PRODUCTION, mainSourceRoot());
 
         assertThat(published.references())
@@ -243,11 +267,15 @@ class PublishedEventsArchitectureTest {
                 .containsExactlyInAnyOrderEntriesOf(Map.of(
                         application + "accessioning/internal/SampleService.java", 1,
                         application + "alerts/internal/NotificationService.java", 1,
+                        application + "config/internal/ReferenceReleaseLoader.java", 1,
                         application + "exports/internal/ExportService.java", 4,
                         // Main-application plan M4.5: one audit row per patient-level read.
                         application + "identity/ReadAudit.java", 1,
+                        // Main-application plan M4.16a: one record per target and run, and the jobs purge's two.
+                        application + "jobs/internal/JobMaintenance.java", 2,
                         application + "qc/internal/QcEvaluationService.java", 5,
                         application + "results/internal/ResultService.java", 2,
+                        application + "retention/internal/RetentionJob.java", 1,
                         application + "seed/internal/SyntheticSeeder.java", 1));
     }
 
@@ -566,7 +594,10 @@ class PublishedEventsArchitectureTest {
                                     listener(AUDIT + "AuditLog", "on", NotificationAcknowledged.class),
                                     listener(AUDIT + "AuditLog", "on", ExportGenerated.class),
                                     // Main-application plan M4.5.
-                                    listener(AUDIT + "AuditLog", "on", ReadAudited.class)))
+                                    listener(AUDIT + "AuditLog", "on", ReadAudited.class),
+                                    // Main-application plan M4.16a.
+                                    listener(AUDIT + "AuditLog", "on", RetentionPurged.class),
+                                    listener(AUDIT + "AuditLog", "on", ReferenceReleaseLoaded.class)))
                     .collect(Collectors.toUnmodifiableSet()));
 
     @Test
@@ -1293,6 +1324,25 @@ class PublishedEventsArchitectureTest {
             LocalDate.of(2026, 11, 30),
             ReadPage.FIRST
         });
+        // Main-application plan, stage 6, M6.1.
+        fixtures.put(ReferenceReleaseLoaded.class, new Object[] {
+            id(),
+            Instant.EPOCH,
+            id(),
+            ReferenceKind.MARKERS,
+            ApprovingRole.BIOINFORMATICS_OFFICER,
+            1,
+            0,
+            0,
+            0,
+            LocalDate.of(2026, 12, 21),
+            false,
+            "0".repeat(64)
+        });
+        // M4.16a: a system event (AuditActorRuleTest builds one per RetentionSource value itself).
+        fixtures.put(
+                RetentionPurged.class,
+                new Object[] {id(), Instant.EPOCH, "projection-acks", Instant.EPOCH, 0L, RetentionSource.RETENTION});
         return fixtures;
     }
 

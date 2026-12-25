@@ -54,8 +54,11 @@ public final class AppendOnlyTables {
     /** The two audit tables (class A). */
     public static final List<String> CLASS_A = List.of("audit_event", "audit_read_action");
 
-    /** The class B tables, in deletion order (empty today). */
-    public static final List<ClassB> CLASS_B = List.of();
+    /**
+     * The class B tables, in deletion order. {@code reference_release} (stage 6, M6.1): the stored reference releases,
+     * loaded from configuration at every start, not seeded; it refers to no table.
+     */
+    public static final List<ClassB> CLASS_B = List.of(new ClassB("reference_release", false));
 
     /**
      * Derived and working tables, on neither list, each with its reason. A table that does not exist yet on a branch is

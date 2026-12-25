@@ -8,6 +8,7 @@ import gy.gov.moh.nphrl.labplatform.config.DepartmentDashboards.Kpi;
 import gy.gov.moh.nphrl.labplatform.config.Facilities;
 import gy.gov.moh.nphrl.labplatform.config.NumericRanges;
 import gy.gov.moh.nphrl.labplatform.config.QcConfigDirectory;
+import gy.gov.moh.nphrl.labplatform.config.ReferenceKind;
 import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.AntibioticFile;
 import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.AntibioticListFile;
 import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.DepartmentFile;
@@ -17,6 +18,7 @@ import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.KitControlFile;
 import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.LimitControlFile;
 import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.QcLevelFile;
 import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.QcTestFile;
+import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.ReleaseFile;
 import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.TestFile;
 import gy.gov.moh.nphrl.labplatform.shared.CanonicalJson;
 import gy.gov.moh.nphrl.labplatform.shared.JsonRequestReader;
@@ -88,7 +90,13 @@ final class ConfigFileReader {
     /** The facility list (S3b.2). */
     static final String FACILITIES_FILE = "facilities.json";
 
-    private static final Set<String> FACILITIES_KEYS = Set.of("x-illustrative", "facilities");
+    /**
+     * The facility file's keys. {@code x-release} is its release header (stage 6, M6.3), read and required by
+     * {@link ReferenceReleaseReader}.
+     */
+    private static final Set<String> FACILITIES_KEYS =
+            Set.of("x-illustrative", ReferenceReleaseReader.RELEASE_HEADER, "facilities");
+
     private static final Set<String> FACILITY_KEYS = Set.of("code", "name", "region", "active");
 
     /** {@code facility_code_format_check} (V27). */
@@ -100,7 +108,13 @@ final class ConfigFileReader {
     /** The antibiotic reference list (S3b.13). */
     static final String ANTIBIOTICS_FILE = "antibiotics.json";
 
-    private static final Set<String> ANTIBIOTICS_KEYS = Set.of("x-illustrative", "aware", "antibiotics");
+    /**
+     * The antibiotic file's keys. {@code x-release} is its release header (stage 6, M6.2), read and required by
+     * {@link ReferenceReleaseReader}.
+     */
+    private static final Set<String> ANTIBIOTICS_KEYS =
+            Set.of("x-illustrative", ReferenceReleaseReader.RELEASE_HEADER, "aware", "antibiotics");
+
     private static final Set<String> ANTIBIOTIC_KEYS = Set.of("code", "name", "aware", "active");
 
     /** {@code antibiotic_code_format_check} (V32), the {@code result_isolate.organism_code} format (V29). */
@@ -271,6 +285,9 @@ final class ConfigFileReader {
         if (files.length == 0) {
             throw new ConfigLoadException("No department configuration files found (departments/*.json).");
         }
+        // Main-application plan, stage 6, 5e (a) step 1 (M6.1): every release file of every kind read as releases, its
+        // header, numbering and entries checked, before anything else is read or written.
+        Map<ReferenceKind, List<ReleaseFile>> releases = new ReferenceReleaseReader(resolver, location).read();
         AntibioticListFile antibiotics = antibiotics();
         List<DepartmentFile> departments = new ArrayList<>();
         Arrays.stream(files)
@@ -282,7 +299,7 @@ final class ConfigFileReader {
             throw new ConfigLoadException("A department requires a facility at registration, but " + FACILITIES_FILE
                     + " lists no active facility.");
         }
-        return new ConfigFiles(departments, facilities, antibiotics);
+        return new ConfigFiles(departments, facilities, antibiotics, releases);
     }
 
     // ---- facility list ----
@@ -299,52 +316,63 @@ final class ConfigFileReader {
         if (!file.exists()) {
             throw new ConfigLoadException("The facility list is missing (" + FACILITIES_FILE + ").");
         }
-        JsonNode root = readObject(file, FACILITIES_FILE);
+        return facilityList(readObject(file, FACILITIES_FILE), FACILITIES_FILE);
+    }
+
+    /**
+     * The entry parsing of a facility list, callable on any release file of the kind (main-application plan, stage 6,
+     * M6.3: a history copy is read exactly as the current file), {@code path} naming the file in every message. The
+     * rules are those of {@code facilities.json} (S3b.2), unchanged, the reserved {@code DEMO-} prefix included; the
+     * release header is read by {@link ReferenceReleaseReader}.
+     */
+    static List<FacilityFile> facilityList(JsonNode root, String path) {
         if (!FACILITIES_KEYS.containsAll(root.propertyNames())
                 || !root.path("facilities").isArray()) {
             throw new ConfigLoadException(
-                    "The facility list must be an object with a \"facilities\" array only: " + FACILITIES_FILE + ".");
+                    "The facility list must be an object with a \"facilities\" array only: " + path + ".");
         }
         JsonNode note = root.path("x-illustrative");
         if (!note.isMissingNode() && !note.isString()) {
-            throw new ConfigLoadException("\"x-illustrative\" must be text: " + FACILITIES_FILE + ".");
+            throw new ConfigLoadException("\"x-illustrative\" must be text: " + path + ".");
         }
         List<FacilityFile> facilities = new ArrayList<>();
         Set<String> codes = new HashSet<>();
         Set<String> names = new HashSet<>();
         for (JsonNode entry : root.path("facilities")) {
-            FacilityFile facility = facility(entry);
+            FacilityFile facility = facility(entry, path);
             if (facility.code().startsWith(Facilities.SYNTHETIC_CODE_PREFIX)) {
                 throw new ConfigLoadException("Facility codes starting with " + Facilities.SYNTHETIC_CODE_PREFIX
                         + " are reserved for the synthetic seed's made-up facilities: " + facility.code() + " in "
-                        + FACILITIES_FILE + ".");
+                        + path + ".");
             }
             if (!codes.add(facility.code())) {
-                throw new ConfigLoadException(
-                        "Facility code listed twice: " + facility.code() + " in " + FACILITIES_FILE + ".");
+                throw new ConfigLoadException("Facility code listed twice: " + facility.code() + " in " + path + ".");
             }
             if (!names.add(facility.name().strip().toLowerCase(Locale.ROOT))) {
-                throw new ConfigLoadException(
-                        "Facility name listed twice: " + facility.code() + " in " + FACILITIES_FILE + ".");
+                throw new ConfigLoadException("Facility name listed twice: " + facility.code() + " in " + path + ".");
             }
             facilities.add(facility);
         }
         return facilities;
     }
 
-    private static FacilityFile facility(JsonNode entry) {
+    private static FacilityFile facility(JsonNode entry, String path) {
         if (!entry.isObject() || !FACILITY_KEYS.equals(Set.copyOf(entry.propertyNames()))) {
-            throw new ConfigLoadException("A facility needs exactly \"code\", \"name\", \"region\" and"
-                    + " \"active\": " + FACILITIES_FILE + ".");
+            throw new ConfigLoadException(
+                    "A facility needs exactly \"code\", \"name\", \"region\" and \"active\": " + path + ".");
         }
         JsonNode code = entry.path("code");
         if (!code.isString() || !FACILITY_CODE.matcher(code.asString()).matches()) {
             throw new ConfigLoadException(
-                    "A facility code must be 1 to 32 capital letters, digits, - or _: " + FACILITIES_FILE + ".");
+                    "A facility code must be 1 to 32 capital letters, digits, - or _: " + path + ".");
         }
-        String where = "facility " + code.asString() + " in " + FACILITIES_FILE;
+        String where = "facility " + code.asString() + " in " + path;
         JsonNode name = entry.path("name");
-        if (!name.isString() || name.asString().isBlank() || name.asString().length() > MAX_FACILITY_NAME_LENGTH) {
+        // Not blank by the reference text scan's normalised copy (draft Erratum 2 to 5e, E42), so a name of only
+        // no-break spaces or zero-width characters is no name; the message is unchanged.
+        if (!name.isString()
+                || ReferenceTextScan.normalise(name.asString()).isBlank()
+                || name.asString().length() > MAX_FACILITY_NAME_LENGTH) {
             throw new ConfigLoadException(
                     "A facility needs a name of at most " + MAX_FACILITY_NAME_LENGTH + " characters: " + where + ".");
         }
@@ -376,52 +404,65 @@ final class ConfigFileReader {
         if (!file.exists()) {
             throw new ConfigLoadException("The antibiotic list is missing (" + ANTIBIOTICS_FILE + ").");
         }
-        JsonNode root = readObject(file, ANTIBIOTICS_FILE);
+        return antibioticList(readObject(file, ANTIBIOTICS_FILE), ANTIBIOTICS_FILE);
+    }
+
+    /**
+     * The entry parsing of an antibiotic list, callable on any release file of the kind (main-application plan, stage 6,
+     * M6.2: a history copy is read exactly as the current file), {@code path} naming the file in every message. The
+     * rules are those of {@code antibiotics.json} (S3b.13), unchanged; the release header is read by
+     * {@link ReferenceReleaseReader}. The cross-file rules about today's forms are applied to the current file only,
+     * by the department files' reading.
+     */
+    static AntibioticListFile antibioticList(JsonNode root, String path) {
         if (!ANTIBIOTICS_KEYS.containsAll(root.propertyNames())
                 || !root.path("antibiotics").isArray()) {
             throw new ConfigLoadException("The antibiotic list must be an object with \"aware\" and an"
-                    + " \"antibiotics\" array only: " + ANTIBIOTICS_FILE + ".");
+                    + " \"antibiotics\" array only: " + path + ".");
         }
         JsonNode note = root.path("x-illustrative");
         if (!note.isMissingNode() && !note.isString()) {
-            throw new ConfigLoadException("\"x-illustrative\" must be text: " + ANTIBIOTICS_FILE + ".");
+            throw new ConfigLoadException("\"x-illustrative\" must be text: " + path + ".");
         }
         JsonNode edition = root.path("aware");
         if (!edition.isString() || edition.asString().isBlank()) {
             throw new ConfigLoadException(
-                    "The antibiotic list needs \"aware\", the WHO AWaRe edition as text: " + ANTIBIOTICS_FILE + ".");
+                    "The antibiotic list needs \"aware\", the WHO AWaRe edition as text: " + path + ".");
         }
         List<AntibioticFile> antibiotics = new ArrayList<>();
         Set<String> codes = new HashSet<>();
         Set<String> names = new HashSet<>();
         for (JsonNode entry : root.path("antibiotics")) {
-            AntibioticFile antibiotic = antibiotic(entry);
+            AntibioticFile antibiotic = antibiotic(entry, path);
             if (!codes.add(antibiotic.code())) {
                 throw new ConfigLoadException(
-                        "Antibiotic code listed twice: " + antibiotic.code() + " in " + ANTIBIOTICS_FILE + ".");
+                        "Antibiotic code listed twice: " + antibiotic.code() + " in " + path + ".");
             }
             if (!names.add(antibiotic.name().strip().toLowerCase(Locale.ROOT))) {
                 throw new ConfigLoadException(
-                        "Antibiotic name listed twice: " + antibiotic.code() + " in " + ANTIBIOTICS_FILE + ".");
+                        "Antibiotic name listed twice: " + antibiotic.code() + " in " + path + ".");
             }
             antibiotics.add(antibiotic);
         }
         return new AntibioticListFile(edition.asString(), antibiotics);
     }
 
-    private static AntibioticFile antibiotic(JsonNode entry) {
+    private static AntibioticFile antibiotic(JsonNode entry, String path) {
         if (!entry.isObject() || !ANTIBIOTIC_KEYS.equals(Set.copyOf(entry.propertyNames()))) {
-            throw new ConfigLoadException("An antibiotic needs exactly \"code\", \"name\", \"aware\" and"
-                    + " \"active\": " + ANTIBIOTICS_FILE + ".");
+            throw new ConfigLoadException(
+                    "An antibiotic needs exactly \"code\", \"name\", \"aware\" and \"active\": " + path + ".");
         }
         JsonNode code = entry.path("code");
         if (!code.isString() || !ANTIBIOTIC_CODE.matcher(code.asString()).matches()) {
             throw new ConfigLoadException("An antibiotic code must be a capital letter followed by at most 31 capital"
-                    + " letters, digits or _: " + ANTIBIOTICS_FILE + ".");
+                    + " letters, digits or _: " + path + ".");
         }
-        String where = "antibiotic " + code.asString() + " in " + ANTIBIOTICS_FILE;
+        String where = "antibiotic " + code.asString() + " in " + path;
         JsonNode name = entry.path("name");
-        if (!name.isString() || name.asString().isBlank() || name.asString().length() > MAX_ANTIBIOTIC_NAME_LENGTH) {
+        // Not blank by the reference text scan's normalised copy (draft Erratum 2 to 5e, E42); message unchanged.
+        if (!name.isString()
+                || ReferenceTextScan.normalise(name.asString()).isBlank()
+                || name.asString().length() > MAX_ANTIBIOTIC_NAME_LENGTH) {
             throw new ConfigLoadException("An antibiotic needs a name of at most " + MAX_ANTIBIOTIC_NAME_LENGTH
                     + " characters: " + where + ".");
         }
@@ -1710,7 +1751,12 @@ final class ConfigFileReader {
         }
     }
 
-    private static JsonNode readObject(Resource file, String path) {
+    /**
+     * A configuration file parsed strictly (duplicate keys refused, decimals kept as written) as a JSON object, every
+     * number within bounds; also {@link ReferenceReleaseReader}'s parse, so a release file is read exactly as every
+     * other configuration file (M6.1).
+     */
+    static JsonNode readObject(Resource file, String path) {
         JsonNode node;
         try (InputStream in = file.getInputStream()) {
             node = JSON.readTree(in);

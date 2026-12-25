@@ -51,6 +51,14 @@ class ConfigLoaderIT extends DepartmentIsolationIT {
     @Autowired
     private jakarta.persistence.EntityManager entityManager;
 
+    /** Loads inside one rolled-back transaction (stage 6, M6.0's support; the facility cases since M6.3). */
+    private ReferenceReleaseTx transactions;
+
+    @org.junit.jupiter.api.BeforeEach
+    void createTheSupport() {
+        transactions = new ReferenceReleaseTx(loader, transactionManager, entityManager);
+    }
+
     @Test
     void startupLoadedEveryConfiguredTestWithItsCurrentVersion() {
         List<String> rows = configRows();
@@ -273,13 +281,15 @@ class ConfigLoaderIT extends DepartmentIsolationIT {
     }
 
     /**
-     * A changed file updates a facility's name, region and active flag by code and adds new facilities; the code and
-     * id of a stored facility never change. Rolled back, so the shared database keeps the real list.
+     * A changed list updates a facility's name, region and active flag by code and adds new facilities; the code and
+     * id of a stored facility never change. Since M6.3 the change is a release 2 of the facility list (the shipped file
+     * is release 1, stored), loaded inside one rolled-back transaction: the changed and added rows carry release 2's
+     * id, the other eight keep release 1's (5e (a)). Rolled back, so the shared database keeps the real list.
      */
     @Test
     void facilitiesAreCreatedAndUpdatedByCode(@TempDir Path temp) {
         UUID narh = facilityId("NARH");
-        ConfigTree tree = ConfigTree.copyOfRealConfig(temp).edit(ConfigFileReader.FACILITIES_FILE, file -> {
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp).addRelease("facilities", file -> {
             tools.jackson.databind.node.ArrayNode list = (tools.jackson.databind.node.ArrayNode) file.get("facilities");
             ((tools.jackson.databind.node.ObjectNode) list.get(1))
                     .put("name", "New Amsterdam Hospital (illustrative)")
@@ -291,25 +301,22 @@ class ConfigLoaderIT extends DepartmentIsolationIT {
                     .put("region", 10)
                     .put("active", true);
         });
-        ConfigFiles changed = new ConfigFileReader(new PathMatchingResourcePatternResolver(), tree.location()).read();
-        TransactionTemplate outer = new TransactionTemplate(transactionManager);
 
-        AccessContextHolder.runInSystemScope(
-                "config-test",
-                () -> outer.executeWithoutResult(status -> {
-                    status.setRollbackOnly();
-                    ConfigLoader.LoadSummary summary = loader.write(changed);
-                    entityManager.flush();
-                    assertThat(summary.facilities()).isEqualTo(11);
-                    assertThat(summary.facilitiesWritten()).isEqualTo(3);
-                    assertThat(facilityRows())
-                            .hasSize(11)
-                            .contains(
-                                    "NARH|New Amsterdam Hospital (illustrative)|6|false",
-                                    "GPH|Georgetown Public Hospital|3|true",
-                                    "TEST-NEW|Illustrative test facility|10|true");
-                    assertThat(facilityId("NARH")).isEqualTo(narh);
-                }));
+        transactions.rollbackAfter(() -> {
+            ConfigLoader.LoadSummary summary = transactions.load(tree);
+            assertThat(summary.facilities()).isEqualTo(11);
+            assertThat(summary.facilitiesWritten()).isEqualTo(3);
+            assertThat(facilityRows())
+                    .hasSize(11)
+                    .contains(
+                            "NARH|New Amsterdam Hospital (illustrative)|6|false",
+                            "GPH|Georgetown Public Hospital|3|true",
+                            "TEST-NEW|Illustrative test facility|10|true");
+            assertThat(facilityId("NARH")).isEqualTo(narh);
+            assertThat(facilityReleases())
+                    .as("the written rows carry release 2's id, the other eight keep release 1's")
+                    .containsExactly("1|8", "2|3");
+        });
 
         assertThat(facilityRows()).contains("NARH|New Amsterdam Regional Hospital|6|true");
         assertThat(facilityRows()).noneMatch(row -> row.startsWith("TEST-NEW|"));
@@ -323,60 +330,84 @@ class ConfigLoaderIT extends DepartmentIsolationIT {
     @Test
     void aSyntheticFacilityNotInTheFilePassesAndAFileCodeEqualToOneFails(@TempDir Path temp) {
         ConfigFiles real = new ConfigFileReader(new PathMatchingResourcePatternResolver(), "classpath:config/").read();
+        // Since M6.3 the colliding list is a release 2 of the facility list; its refusal keeps today's message.
         ConfigTree tree = ConfigTree.copyOfRealConfig(temp)
-                .edit(
-                        ConfigFileReader.FACILITIES_FILE,
+                .addRelease(
+                        "facilities",
                         file -> ((tools.jackson.databind.node.ArrayNode) file.get("facilities"))
                                 .addObject()
                                 .put("code", "SYN-TEST")
                                 .put("name", "Illustrative listed facility (test only)")
                                 .put("region", 2)
                                 .put("active", true));
-        ConfigFiles colliding = new ConfigFileReader(new PathMatchingResourcePatternResolver(), tree.location()).read();
-        TransactionTemplate outer = new TransactionTemplate(transactionManager);
 
-        AccessContextHolder.runInSystemScope(
-                "config-test",
-                () -> outer.executeWithoutResult(status -> {
-                    status.setRollbackOnly();
-                    jdbc.sql("""
-                                    INSERT INTO facility (id, code, name, region, active, is_synthetic)
-                                    VALUES (:id, 'SYN-TEST', 'Made-up facility (test only)', 3, true, true)
-                                    """).param("id", UUID.randomUUID()).update();
+        transactions.rollbackAfter(() -> {
+            jdbc.sql("""
+                            INSERT INTO facility (id, code, name, region, active, is_synthetic)
+                            VALUES (:id, 'SYN-TEST', 'Made-up facility (test only)', 3, true, true)
+                            """).param("id", UUID.randomUUID()).update();
 
-                    ConfigLoader.LoadSummary summary = loader.write(real);
-                    entityManager.flush();
-                    assertThat(summary.facilitiesWritten()).isZero();
-                    assertThat(facilityRows()).contains("SYN-TEST|Made-up facility (test only)|3|true");
+            ConfigLoader.LoadSummary summary = transactions.load(real);
+            assertThat(summary.facilitiesWritten()).isZero();
+            assertThat(facilityRows()).contains("SYN-TEST|Made-up facility (test only)|3|true");
 
-                    assertThatThrownBy(() -> loader.write(colliding))
-                            .isInstanceOf(ConfigLoadException.class)
-                            .hasMessage("Facility SYN-TEST in facilities.json has the code of a made-up facility of the"
-                                    + " synthetic seed. Choose another code.");
-                }));
+            assertThatThrownBy(() -> transactions.load(tree))
+                    .isInstanceOf(ConfigLoadException.class)
+                    .hasMessage("Facility SYN-TEST in facilities.json has the code of a made-up facility of the"
+                            + " synthetic seed. Choose another code.");
+        });
 
         assertThat(facilityRows()).noneMatch(row -> row.startsWith("SYN-TEST|"));
     }
 
-    /** A stored facility missing from the file stops the load and writes nothing: facilities are never removed. */
+    /**
+     * A stored real facility missing from the shipped release stops the load and writes nothing: facilities are never
+     * removed. Since M6.3 the row is inserted by SQL (not a made-up one) inside a rolled-back transaction, before its
+     * first load, and the shipped files are loaded (S = N), so the refusal keeps today's message, naming that code.
+     */
     @Test
-    void aStoredFacilityMissingFromTheFileFailsTheLoad(@TempDir Path temp) {
+    void aStoredFacilityMissingFromTheFileFailsTheLoad() {
         List<String> before = facilityRows();
-        ConfigTree tree = ConfigTree.copyOfRealConfig(temp).edit(ConfigFileReader.FACILITIES_FILE, file -> {
+        ConfigFiles real = new ConfigFileReader(new PathMatchingResourcePatternResolver(), "classpath:config/").read();
+
+        transactions.rollbackAfter(() -> {
+            jdbc.sql("""
+                            INSERT INTO facility (id, code, name, region, active)
+                            VALUES (:id, 'TSF', 'Test facility (illustrative)', 4, true)
+                            """).param("id", UUID.randomUUID()).update();
+
+            assertThatThrownBy(() -> transactions.load(real))
+                    .isInstanceOf(ConfigLoadException.class)
+                    .hasMessage("Facility TSF is in the database but missing from facilities.json. Facilities are never"
+                            + " removed (samples keep them): set \"active\": false to stop offering one.");
+        });
+        assertThat(facilityRows()).isEqualTo(before);
+    }
+
+    /** Since M6.3: a release 2 that leaves out MDRH is refused with the fixed message; nothing is written. */
+    @Test
+    void aFacilityReleaseThatLeavesOutACodeIsRefused(@TempDir Path temp) {
+        List<String> before = facilityRows();
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp).addRelease("facilities", file -> {
             tools.jackson.databind.node.ArrayNode list = (tools.jackson.databind.node.ArrayNode) file.get("facilities");
             list.remove(7);
             ((tools.jackson.databind.node.ObjectNode) list.get(0)).put("name", "Renamed before the failure");
         });
-        ConfigFiles missing = new ConfigFileReader(new PathMatchingResourcePatternResolver(), tree.location()).read();
 
-        Throwable failure =
-                catchThrowable(() -> AccessContextHolder.runInSystemScope("config-test", () -> loader.write(missing)));
-
-        assertThat(failure)
+        transactions.rollbackAfter(() -> assertThatThrownBy(() -> transactions.load(tree))
                 .isInstanceOf(ConfigLoadException.class)
-                .hasMessage("Facility MDRH is in the database but missing from facilities.json. Facilities are never"
-                        + " removed (samples keep them): set \"active\": false to stop offering one.");
+                .hasMessage(ReferenceReleaseLoader.leavesOut(
+                        gy.gov.moh.nphrl.labplatform.config.ReferenceKind.FACILITIES, 2, "MDRH")));
         assertThat(facilityRows()).isEqualTo(before);
+    }
+
+    /** release|count of the real facility rows by the release that last changed them, lowest first. */
+    private List<String> facilityReleases() {
+        return jdbc.sql("""
+                        SELECT r.release || '|' || count(*) FROM facility f
+                          JOIN reference_release r ON r.id = f.release_id
+                         WHERE NOT f.is_synthetic GROUP BY r.release ORDER BY r.release
+                        """).query(String.class).list();
     }
 
     /**

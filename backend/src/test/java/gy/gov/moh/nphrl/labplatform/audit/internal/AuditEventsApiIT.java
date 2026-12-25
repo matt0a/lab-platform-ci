@@ -13,6 +13,9 @@ import gy.gov.moh.nphrl.labplatform.identity.DepartmentDirectory;
 import gy.gov.moh.nphrl.labplatform.identity.Permission;
 import gy.gov.moh.nphrl.labplatform.identity.UserLogins;
 import gy.gov.moh.nphrl.labplatform.shared.KeysetCursor;
+import gy.gov.moh.nphrl.labplatform.shared.RetentionPurged;
+import gy.gov.moh.nphrl.labplatform.shared.RetentionSource;
+import gy.gov.moh.nphrl.labplatform.shared.UuidV7;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -30,6 +33,7 @@ import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -37,6 +41,8 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -89,6 +95,12 @@ class AuditEventsApiIT extends DepartmentIsolationIT {
 
     @Autowired
     private AuditEventRepository events;
+
+    @Autowired
+    private ApplicationEventPublisher publisher;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @BeforeEach
     void restrictedDepartmentFixture() {
@@ -248,6 +260,46 @@ class AuditEventsApiIT extends DepartmentIsolationIT {
         assertThat(accessContextOf(ADMIN).canSeeDepartment(RESTRICTED))
                 .as("the Admin cannot see the restricted department's data, only its audit metadata (D55)")
                 .isFalse();
+    }
+
+    /**
+     * Main-application plan, stage 6, M6.1 (Erratum 1 to 5e, E9): a reference release's audit row, a system row of no
+     * department written by the configuration load, is read by the Admin and the Director (D55) and by no lab head.
+     * {@code ReferenceReleaseLoaderIT}'s first case pins that the loader writes exactly these columns. The action filter
+     * is parsed by name against {@code AuditAction}'s values, so without the value the request answers 400.
+     */
+    @Test
+    void theAdminAndTheDirectorSeeAReferenceReleaseRowWithNoActorAndNoDepartment() throws Exception {
+        LocalDate day = nextDay();
+        insert(
+                at(day, 9),
+                null,
+                "REFERENCE_RELEASE_LOADED",
+                "REFERENCE_RELEASE",
+                UUID.randomUUID(),
+                null,
+                """
+                {"kind": "MARKERS", "release": 1, "checksum": "%s", "added": 0, "changed": 0, "retired": 0,
+                 "approvedByRole": "BIOINFORMATICS_OFFICER", "approvedOn": "2026-12-21", "confirmed": false,
+                 "source": "config-load"}""".formatted("0".repeat(64)));
+        String query = AUDIT + "?action=REFERENCE_RELEASE_LOADED&from=" + day + "&to=" + day;
+
+        for (String reader : List.of(ADMIN, DIRECTOR)) {
+            JsonNode page = ok(reader, query);
+
+            assertThat(page.get("totalItems").asLong()).as(reader).isOne();
+            JsonNode row = items(page).getFirst();
+            assertThat(row.propertyNames()).as(reader).containsExactlyInAnyOrderElementsOf(ROW_FIELDS);
+            assertThat(row.get("action").asString()).isEqualTo("REFERENCE_RELEASE_LOADED");
+            assertThat(row.get("entityType").asString()).isEqualTo("REFERENCE_RELEASE");
+            assertThat(row.get("actor").isNull()).as("a system row: no actor").isTrue();
+            assertThat(row.get("department").isNull())
+                    .as("reference data: no department")
+                    .isTrue();
+        }
+        assertThat(getAs(HAEM_CHEM_HEAD, query).getResponse().getStatus())
+                .as("a lab head reads no audit row")
+                .isEqualTo(403);
     }
 
     @Test
@@ -1337,6 +1389,124 @@ class AuditEventsApiIT extends DepartmentIsolationIT {
 
     /** An accession number no sample has (synthetic form). */
     private static final String UNKNOWN_ACCESSION = "NPHRL-991231-9999";
+
+    /**
+     * The retention job's record (main-application plan M4.16a, merged from the design branch at {@code 7290d015}) on
+     * the audit page, against the withheld-actor condition of unit M3-U3, review 1, finding 1: a
+     * {@code RETENTION_PURGED} row, written by the real listener with no access scope open (as the job's purge
+     * publishes it), has no actor and no department. For every reader (the Admin and the Director) it is listed with
+     * the actor kind {@code SYSTEM} and counted, with and without the action filter, on a day where the condition is at
+     * work: the sealed-only lab head is in the reader's withheld set and that head's row of no department on the same
+     * day is hidden (both positive controls). The condition keeps the purge row by its {@code actor_id IS NULL} branch.
+     */
+    @Test
+    void aRetentionPurgedRowIsListedAsSystemForEveryReaderAndNeverLeftOutAsWithheld() throws Exception {
+        sealedFixture();
+        UUID sealedOnly = userId(SEALED_HEAD);
+        LocalDate day = nextDay();
+        Instant purgedAt = at(day, 2);
+        UUID eventId = UuidV7.next();
+        new TransactionTemplate(transactionManager)
+                .executeWithoutResult(status -> publisher.publishEvent(new RetentionPurged(
+                        eventId,
+                        purgedAt,
+                        "planted-target",
+                        purgedAt.minus(7, ChronoUnit.DAYS),
+                        3L,
+                        RetentionSource.RETENTION)));
+        insert(at(day, 3), SEALED_HEAD, "QC_RUN_REOPENED", "QC_RUN", null, "{}");
+
+        assertThat(jdbc.sql("""
+                        SELECT count(*) FROM audit_event
+                         WHERE event_id = :eventId AND action = 'RETENTION_PURGED'
+                           AND actor_id IS NULL AND department_id IS NULL
+                        """).param("eventId", eventId).query(Long.class).single())
+                .as("positive control: the listener wrote the purge row with no actor and no department")
+                .isOne();
+        assertThat(rowsWithoutDepartmentBy(SEALED_HEAD, day))
+                .as("positive control: the withheld actor's row of no department is in the table")
+                .isOne();
+        String range = "from=" + day + "&to=" + day;
+        for (String reader : List.of(ADMIN, DIRECTOR)) {
+            assertThat(withheldUsersFor(reader))
+                    .as("%s: positive control: the withheld-actor condition is at work", reader)
+                    .contains(sealedOnly);
+            JsonNode page = ok(reader, AUDIT + "?" + range);
+            assertThat(items(page))
+                    .as("%s: the purge row only (the withheld actor's row is hidden)", reader)
+                    .hasSize(1);
+            assertThat(total(page)).as("%s: counted", reader).isOne();
+            assertRow(items(page).getFirst(), purgedAt, null, "SYSTEM", "RETENTION_PURGED", "RETENTION", null, null);
+            JsonNode filtered = ok(reader, AUDIT + "?action=RETENTION_PURGED&" + range);
+            assertThat(items(filtered)).as("%s: under its action", reader).hasSize(1);
+            assertThat(total(filtered))
+                    .as("%s: counted under its action", reader)
+                    .isOne();
+            assertRow(
+                    items(filtered).getFirst(), purgedAt, null, "SYSTEM", "RETENTION_PURGED", "RETENTION", null, null);
+        }
+    }
+
+    /**
+     * A reference release's audit row (main-application plan, stage 6, M6.1; merged from the design branch at
+     * {@code 4fffd575}) against the withheld-actor condition of unit M3-U3, review 1, finding 1: the row the
+     * configuration load writes (no actor, no department; inserted here with exactly those columns, which
+     * {@code ReferenceReleaseLoaderIT}'s first case pins for the real loader) is listed with the actor kind
+     * {@code SYSTEM} and counted for the Admin and the Director, with and without the action filter, on a day where the
+     * condition is at work (the sealed-only lab head withheld, that head's row of no department hidden; both positive
+     * controls). The condition keeps it by its {@code actor_id IS NULL} branch, as it keeps the retention job's rows.
+     */
+    @Test
+    void aReferenceReleaseLoadedRowIsListedAsSystemForEveryReaderAndNeverLeftOutAsWithheld() throws Exception {
+        sealedFixture();
+        UUID sealedOnly = userId(SEALED_HEAD);
+        LocalDate day = nextDay();
+        Instant loadedAt = at(day, 6);
+        insert(loadedAt, null, "REFERENCE_RELEASE_LOADED", "REFERENCE_RELEASE", UUID.randomUUID(), null, """
+                {"kind": "MARKERS", "release": 1, "checksum": "%s", "added": 0, "changed": 0, "retired": 0,
+                 "approvedByRole": "BIOINFORMATICS_OFFICER", "approvedOn": "2026-12-21", "confirmed": false,
+                 "source": "config-load"}""".formatted(
+                        "0".repeat(64)));
+        insert(at(day, 7), SEALED_HEAD, "QC_RUN_REOPENED", "QC_RUN", null, "{}");
+        assertThat(rowsWithoutDepartmentBy(SEALED_HEAD, day))
+                .as("positive control: the withheld actor's row of no department is in the table")
+                .isOne();
+
+        String range = "from=" + day + "&to=" + day;
+        for (String reader : List.of(ADMIN, DIRECTOR)) {
+            assertThat(withheldUsersFor(reader))
+                    .as("%s: positive control: the withheld-actor condition is at work", reader)
+                    .contains(sealedOnly);
+            JsonNode page = ok(reader, AUDIT + "?" + range);
+            assertThat(items(page))
+                    .as("%s: the release row only (the withheld actor's row is hidden)", reader)
+                    .hasSize(1);
+            assertThat(total(page)).as("%s: counted", reader).isOne();
+            assertRow(
+                    items(page).getFirst(),
+                    loadedAt,
+                    null,
+                    "SYSTEM",
+                    "REFERENCE_RELEASE_LOADED",
+                    "REFERENCE_RELEASE",
+                    null,
+                    null);
+            JsonNode filtered = ok(reader, AUDIT + "?action=REFERENCE_RELEASE_LOADED&" + range);
+            assertThat(items(filtered)).as("%s: under its action", reader).hasSize(1);
+            assertThat(total(filtered))
+                    .as("%s: counted under its action", reader)
+                    .isOne();
+            assertRow(
+                    items(filtered).getFirst(),
+                    loadedAt,
+                    null,
+                    "SYSTEM",
+                    "REFERENCE_RELEASE_LOADED",
+                    "REFERENCE_RELEASE",
+                    null,
+                    null);
+        }
+    }
 
     /** {@code POST /api/v1/samples/lookup} as {@code username}. */
     private MvcResult lookup(String username, String accessionNo) throws Exception {

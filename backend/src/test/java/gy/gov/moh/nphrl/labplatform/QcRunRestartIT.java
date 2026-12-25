@@ -84,7 +84,7 @@ class QcRunRestartIT {
         }
         long runsBefore = count("qc_run");
         long readingsBefore = count("qc_measurement");
-        long auditBefore = count("audit_event");
+        long auditBefore = count(AUDIT_WITHOUT_RELEASES);
 
         try (ConfigurableApplicationContext context = start()) {
             String token = token(context);
@@ -113,10 +113,14 @@ class QcRunRestartIT {
         }
         assertThat(count("qc_run")).isEqualTo(runsBefore).isEqualTo(1);
         assertThat(count("qc_measurement")).isEqualTo(readingsBefore).isEqualTo(1);
-        assertThat(count("audit_event"))
+        assertThat(count(AUDIT_WITHOUT_RELEASES))
                 .as("the reading and the run's finding, once each")
                 .isEqualTo(auditBefore)
                 .isEqualTo(2);
+        // Stage 6 (M6.2): the reference releases' audit rows, checked apart (one per stored release).
+        assertThat(count("audit_event WHERE action = 'REFERENCE_RELEASE_LOADED'"))
+                .as("one audit row per stored reference release")
+                .isEqualTo(count("reference_release"));
         assertThat(count("idempotency_record")).isEqualTo(1);
     }
 
@@ -200,6 +204,12 @@ class QcRunRestartIT {
     private static Connection connection() throws Exception {
         return DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
     }
+
+    /**
+     * The audit rows other than the reference releases' (stage 6, M6.2: a fresh start writes one
+     * {@code REFERENCE_RELEASE_LOADED} row per shipped release, checked apart).
+     */
+    private static final String AUDIT_WITHOUT_RELEASES = "audit_event WHERE action <> 'REFERENCE_RELEASE_LOADED'";
 
     private static long count(String table) throws Exception {
         try (Connection connection = connection();

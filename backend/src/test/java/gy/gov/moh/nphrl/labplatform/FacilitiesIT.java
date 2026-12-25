@@ -56,6 +56,37 @@ class FacilitiesIT extends SamplesAndResultsApiSupport {
         }
     }
 
+    /**
+     * The narrowest signed-in login lists them too: a Viewer in Haem/Chem only (plan M3.4: {@code DASHBOARD_READ} and
+     * nothing else), who may read no record of any department. The list is reference data, not department-owned and not
+     * a record (section 5a, Errata 2, H1 does not apply: there is no record it may not read), so the endpoint's only gate
+     * is a sign-in: the Viewer gets the same 200 and the same body as the Admin, with and without inactive facilities.
+     */
+    @Test
+    void aViewerOnlyLoginListsTheSameFacilities() throws Exception {
+        String viewerOnly = testUser("probe.viewer.", Map.of(HAEM_CHEM, List.of("VIEWER")));
+        assertThat(jdbc.sql("""
+                        SELECT r.code FROM user_department_role g
+                          JOIN role r ON r.id = g.role_id JOIN app_user u ON u.id = g.user_id
+                         WHERE u.username = :username
+                        """)
+                        .param("username", viewerOnly)
+                        .query(String.class)
+                        .list())
+                .as("the login's only grant")
+                .containsExactly("VIEWER");
+
+        for (String path : List.of(FACILITIES, FACILITIES + "?include=inactive")) {
+            MvcResult viewer = getAs(viewerOnly, path);
+            MvcResult admin = getAs(ADMIN, path);
+            assertThat(viewer.getResponse().getStatus()).as(path).isEqualTo(200);
+            assertThat(viewer.getResponse().getContentAsString())
+                    .as(path)
+                    .isEqualTo(admin.getResponse().getContentAsString());
+        }
+        assertThat(codes(json(getAs(viewerOnly, FACILITIES)))).containsExactlyElementsOf(ACTIVE_BY_NAME);
+    }
+
     @Test
     void facilitiesNeedASignIn() throws Exception {
         assertThat(mockMvc.perform(get(FACILITIES)).andReturn().getResponse().getStatus())

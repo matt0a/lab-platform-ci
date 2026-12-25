@@ -341,6 +341,72 @@ class AppRoleBeforeFlywayIT {
     }
 
     /**
+     * Stage 6's class B revoke (migration R1, {@code amr_r1_create_reference_release}) checks the name again as the audit
+     * log's migration does: a database migrated to just before R1 with a valid {@code app_role}, then the rest with a
+     * name the Java check refuses (Flyway built by hand), is refused by R1 itself with the same fixed message; R1 rolls
+     * back (no {@code reference_release}) and nothing is granted to PUBLIC. Only R1 and later run in the second run, so
+     * the refusal is R1's.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"public", "none", "pg_monitor"})
+    void theReferenceReleaseMigrationRefusesPublicNoneAndPredefinedNames(String role) {
+        String database = newDatabase();
+        assertThat(referenceReleaseMigrationWith(database, role, container.getUsername(), container.getPassword()))
+                .hasStackTraceContaining("app_role is not a valid role name");
+        JdbcClient jdbc = superuser(database);
+        assertReferenceReleaseMigrationRolledBack(jdbc);
+        assertThat(grantsToPublic(jdbc)).as("tables PUBLIC holds a right on").isZero();
+    }
+
+    /** The same, for an {@code app_role} that names the account running R1 (its revoke would strip the owner). */
+    @Test
+    void theReferenceReleaseMigrationRefusesAnAppRoleThatNamesTheMigratingAccount() {
+        String database = newDatabase();
+        String migrating = container.getUsername();
+        assertThat(referenceReleaseMigrationWith(database, migrating, migrating, container.getPassword()))
+                .hasStackTraceContaining(MIGRATING_ACCOUNT_REFUSED);
+        assertReferenceReleaseMigrationRolledBack(superuser(database));
+    }
+
+    /**
+     * Migrates {@code database} to just before R1 with {@value #GROUP} as {@code app_role}, then the rest with
+     * {@code appRole} as {@code user}; returns what the second run threw.
+     */
+    private static Throwable referenceReleaseMigrationWith(String database, String appRole, String user, String pw) {
+        String r1 = MigrationVersions.of("amr_r1_create_reference_release");
+        Flyway.configure()
+                .dataSource(url(database), container.getUsername(), container.getPassword())
+                .locations("classpath:db/migration")
+                .placeholders(Map.of(DatabaseAccountsConfiguration.APP_ROLE_PLACEHOLDER, GROUP))
+                .target(String.valueOf(Integer.parseInt(r1) - 1))
+                .outputQueryResults(false)
+                .load()
+                .migrate();
+        return catchThrowable(() -> Flyway.configure()
+                .dataSource(url(database), user, pw)
+                .locations("classpath:db/migration")
+                .placeholders(Map.of(DatabaseAccountsConfiguration.APP_ROLE_PLACEHOLDER, appRole))
+                .outputQueryResults(false)
+                .load()
+                .migrate());
+    }
+
+    /** R1 left nothing: no {@code reference_release}, and the last applied migration is the one before it. */
+    private static void assertReferenceReleaseMigrationRolledBack(JdbcClient jdbc) {
+        assertThat(jdbc.sql("SELECT to_regclass('public.reference_release') IS NULL")
+                        .query(Boolean.class)
+                        .single())
+                .as("migration R1 rolled back")
+                .isTrue();
+        String r1 = MigrationVersions.of("amr_r1_create_reference_release");
+        assertThat(jdbc.sql("SELECT max(version::int) FROM flyway_schema_history WHERE success")
+                        .query(Integer.class)
+                        .single())
+                .as("the last applied migration")
+                .isEqualTo(Integer.parseInt(r1) - 1);
+    }
+
+    /**
      * Runs every migration before the audit log's as {@code tables_owner} (which then owns {@code audit_event}), then
      * the rest as {@code later_login}, a member of {@code tables_owner} with INHERIT and without SET, with
      * {@code appRole}; returns what the second run threw.

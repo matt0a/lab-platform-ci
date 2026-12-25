@@ -57,7 +57,10 @@ import org.springframework.transaction.annotation.Transactional;
  * their sign-ins) would tell every reader that a sealed department exists and when its staff work, so it is neither
  * listed nor counted, by a second predicate in the same eight queries,
  * {@code (department_id IS NOT NULL OR actor_id IS NULL OR actor_id NOT IN (:withheld))}, with {@code :withheld} read
- * once per request from {@link UserLogins#withheldUsers}. An actor whose login {@link UserLogins} leaves out, on a row
+ * once per request from {@link UserLogins#withheldUsers}. These rows stay in the table but have no reader in the
+ * application until decision row 15 names one (register item 138); meanwhile decision D318's ground that each timed
+ * look-up attempt writes an audit entry does not hold for staff granted only in a sealed department, since nobody can
+ * read those entries here. An actor whose login {@link UserLogins} leaves out, on a row
  * that is still listed (one with a visible department, for example written before the user's grants moved to a sealed
  * department), is shown as {@code WITHHELD} (M3.7a), with no login and never by id.
  */

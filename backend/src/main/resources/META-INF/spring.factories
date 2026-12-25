@@ -17,6 +17,7 @@ gy.gov.moh.nphrl.labplatform.identity.internal.InvalidJwtSecretFailureAnalyzer,\
 gy.gov.moh.nphrl.labplatform.identity.internal.InvalidSeedPasswordFailureAnalyzer,\
 gy.gov.moh.nphrl.labplatform.config.internal.ConfigLoadFailureAnalyzer,\
 gy.gov.moh.nphrl.labplatform.jobs.internal.PurgeSwitchRefusedFailureAnalyzer,\
+gy.gov.moh.nphrl.labplatform.retention.internal.RetentionStartRefusedFailureAnalyzer,\
 gy.gov.moh.nphrl.labplatform.shared.internal.FlywayValidationFailureAnalyzer,\
 gy.gov.moh.nphrl.labplatform.files.internal.FilesRootRefusedFailureAnalyzer
 

@@ -4,6 +4,8 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 import tools.jackson.databind.JsonNode;
@@ -145,6 +147,157 @@ final class ConfigTree {
                 }
             }
         });
+    }
+
+    // ---- Reference releases (main-application plan, stage 6, step M6.0; 5e (a), "How a test makes a later release")
+    // ----
+
+    /**
+     * The file stems of the eight reference kinds, in the plan's loading order (5e (a)). M6.1's {@code ReferenceKind}
+     * returns the same stems from {@code fileStem()}; M6.1's {@code ConfigTreeTest} case proves the two lists equal, so
+     * they cannot drift. Stems, not that enum, because this support is built before the enum exists.
+     */
+    static final List<String> RELEASE_STEMS = List.of(
+            "facilities",
+            "antibiotics",
+            "organisms",
+            "markers",
+            "screening-tests",
+            "expert-vocabulary",
+            "cards",
+            "code-maps");
+
+    /** The release header key of every current and history file (5e (a)). */
+    static final String RELEASE_HEADER = "x-release";
+
+    /** The two kinds whose current file stays at the top of {@code config/} (5e (a)). */
+    private static final Set<String> TOP_LEVEL_STEMS = Set.of("facilities", "antibiotics");
+
+    /** The {@code x-illustrative} note of a kind's first fixture release (5e (a): the note contains "Decision D12"). */
+    static final String FIXTURE_ILLUSTRATIVE_NOTE = "Illustrative values (Decision D12): a test-only fixture release.";
+
+    /**
+     * The current file of a kind, relative to the tree's root: {@code <stem>.json} for facilities and antibiotics,
+     * {@code reference/<stem>.json} for the six other kinds (5e (a)).
+     *
+     * @throws IllegalArgumentException for a stem that is not one of {@link #RELEASE_STEMS}
+     */
+    static String currentReleaseFile(String kind) {
+        requireStem(kind);
+        return TOP_LEVEL_STEMS.contains(kind) ? kind + ".json" : "reference/" + kind + ".json";
+    }
+
+    /**
+     * The history copy of release {@code number} of a kind, relative to the tree's root:
+     * {@code reference/history/<stem>.r<N>.json}, for every kind (5e (a)).
+     *
+     * @throws IllegalArgumentException for a stem that is not one of {@link #RELEASE_STEMS}, or a number below 1
+     */
+    static String historyReleaseFile(String kind, int number) {
+        requireStem(kind);
+        if (number < 1) {
+            throw new IllegalArgumentException("A release number starts at 1.");
+        }
+        return "reference/history/" + kind + ".r" + number + ".json";
+    }
+
+    /**
+     * Makes the next release of a kind in this tree, as a test makes a later release (5e (a); plan M6.0). A file
+     * operation only: whether a reader accepts {@code x-release} is decided per kind by the step that enables the kind.
+     *
+     * <ul>
+     *   <li>With a current file: its {@code x-release.number} N is read from the file (never written in the test), the
+     *       file is copied byte for byte to {@code reference/history/<kind>.r<N>.json} ({@link #historyReleaseFile}),
+     *       and the current file
+     *       is written with {@code x-release.number} N+1 and then {@code edit} applied. So a fixture release always
+     *       follows the tree's highest number and repeats every entry of the release before it.
+     *   <li>Without a current file (and without history copies): release 1 is written, starting from
+     *       {@link #FIXTURE_ILLUSTRATIVE_NOTE} and a test-only {@code x-release} header, then {@code edit}; no history
+     *       copy is made.
+     * </ul>
+     *
+     * The edit runs after the number is set, so a test may still change the header (for a refused-numbering case).
+     *
+     * @param kind the kind's file stem, one of {@link #RELEASE_STEMS}
+     * @throws IllegalStateException if the current file has no {@code x-release} object with an integer
+     *     {@code number} of at least 1 (naming the file), so this cannot be used on antibiotics before M6.2 or on
+     *     facilities before M6.3; if the history copy it would write already exists (a history copy is written once);
+     *     or if a kind without a current file already has history copies
+     */
+    ConfigTree addRelease(String kind, Consumer<ObjectNode> edit) {
+        String current = currentReleaseFile(kind);
+        if (!Files.exists(path(current))) {
+            return addFirstRelease(kind, current, edit);
+        }
+        ObjectNode content = read(current);
+        int number = releaseNumber(current, content);
+        String history = historyReleaseFile(kind, number);
+        if (Files.exists(path(history))) {
+            throw new IllegalStateException(
+                    history + " already exists: a history copy is written once, when the next release is made.");
+        }
+        try {
+            Files.createDirectories(path(history).getParent());
+            Files.copy(path(current), path(history));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        ((ObjectNode) content.get(RELEASE_HEADER)).put("number", number + 1);
+        edit.accept(content);
+        write(current, content);
+        return this;
+    }
+
+    private ConfigTree addFirstRelease(String kind, String current, Consumer<ObjectNode> edit) {
+        Path historyFolder = path(historyReleaseFile(kind, 1)).getParent();
+        if (Files.isDirectory(historyFolder)) {
+            try (Stream<Path> files = Files.list(historyFolder)) {
+                if (files.anyMatch(file -> file.getFileName().toString().startsWith(kind + ".r"))) {
+                    throw new IllegalStateException(
+                            current + " is missing but history copies of " + kind + " exist: not a first release.");
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+        ObjectNode content = JSON.createObjectNode();
+        content.put("x-illustrative", FIXTURE_ILLUSTRATIVE_NOTE);
+        content.putObject(RELEASE_HEADER)
+                .put("number", 1)
+                .put("approvedByRole", "BIOINFORMATICS_OFFICER")
+                .put("approvedOn", "2026-12-21")
+                .put("confirmed", false)
+                .put("note", "A test-only fixture release.");
+        edit.accept(content);
+        try {
+            Files.createDirectories(path(current).getParent());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        write(current, content);
+        return this;
+    }
+
+    /** The {@code x-release.number} of a current file; refuses a file without a usable header, naming the file. */
+    private static int releaseNumber(String file, ObjectNode content) {
+        JsonNode header = content.get(RELEASE_HEADER);
+        JsonNode number = header == null ? null : header.get("number");
+        if (header == null
+                || !header.isObject()
+                || number == null
+                || !number.isIntegralNumber()
+                || !number.canConvertToInt()
+                || number.intValue() < 1) {
+            throw new IllegalStateException(file + " has no \"x-release\" header with a release number of at least 1,"
+                    + " so a later release cannot be made from it.");
+        }
+        return number.intValue();
+    }
+
+    private static void requireStem(String kind) {
+        if (!RELEASE_STEMS.contains(kind)) {
+            throw new IllegalArgumentException("Not a reference kind's file stem: " + kind);
+        }
     }
 
     /** The {@code value} property of a numeric form schema (for edits). */

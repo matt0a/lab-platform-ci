@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 import gy.gov.moh.nphrl.labplatform.SqlFixtures;
 import gy.gov.moh.nphrl.labplatform.config.SeededDepartments;
+import gy.gov.moh.nphrl.labplatform.config.internal.TestReferenceReleases;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -108,6 +109,106 @@ class SharedDatabaseHygieneIT extends MetricsApiSupport {
             jdbc.sql("DELETE FROM department WHERE id = :id").param("id", spare).update();
             assertGuardFails(withSpare, SharedReferenceRows.fingerprints(jdbc, withSpare), "department", "guard-spare");
         });
+    }
+
+    /**
+     * Stage 6, M6.2: an antibiotic whose {@code release_id} or {@code display_order} moved fails the class, though its
+     * name, group and flag are unchanged (the two columns migration R2 adds).
+     */
+    @Test
+    void anAntibioticWhoseReleaseIdOrOrderMovedFailsTheClass() {
+        SharedReferenceRows.Snapshot before = SharedReferenceRows.take(jdbc);
+        String antibiotic =
+                jdbc.sql("SELECT min(code) FROM antibiotic").query(String.class).single();
+
+        assertGuardFails(
+                before,
+                afterRolledBack(
+                        before,
+                        () -> jdbc.sql("UPDATE antibiotic SET release_id = NULL WHERE code = :code")
+                                .param("code", antibiotic)
+                                .update()),
+                "antibiotic",
+                antibiotic);
+        assertGuardFails(
+                before,
+                afterRolledBack(
+                        before,
+                        () -> jdbc.sql("UPDATE antibiotic SET display_order = display_order + 100 WHERE code = :code")
+                                .param("code", antibiotic)
+                                .update()),
+                "antibiotic",
+                antibiotic);
+    }
+
+    /**
+     * Stage 6, M6.3: a facility whose {@code release_id} or {@code kind} moved fails the class, though its name, region
+     * and flag are unchanged (the two columns migration R3 adds).
+     */
+    @Test
+    void aFacilityWhoseReleaseIdOrKindMovedFailsTheClass() {
+        SharedReferenceRows.Snapshot before = SharedReferenceRows.take(jdbc);
+
+        assertGuardFails(
+                before,
+                afterRolledBack(
+                        before,
+                        () -> jdbc.sql("UPDATE facility SET release_id = NULL WHERE code = 'GPH'")
+                                .update()),
+                "facility",
+                "GPH");
+        assertGuardFails(
+                before,
+                afterRolledBack(
+                        before,
+                        () -> jdbc.sql("UPDATE facility SET kind = 'HOSPITAL' WHERE code = 'GPH'")
+                                .update()),
+                "facility",
+                "GPH");
+    }
+
+    /**
+     * Main-application plan, stage 6, M6.1: the guard's database holds exactly one stored release per (kind, number) of
+     * the shipped tree, as the loader's own reader lists them from {@code classpath:config/}. Relative to the tree, so
+     * no later step that ships a release changes this case. In M6.1 both sides are empty (no shipped file is of a kind
+     * read as releases yet); from M6.2 they are not.
+     */
+    @Test
+    void theStoredReleasesAreExactlyTheShippedTreesReleases() {
+        assertThat(jdbc.sql("SELECT kind || '/' || release FROM reference_release")
+                        .query(String.class)
+                        .list())
+                .doesNotHaveDuplicates()
+                .containsExactlyInAnyOrderElementsOf(TestReferenceReleases.shipped());
+    }
+
+    /**
+     * M6.1: a stored release that is gone after the class fails it, naming the table only. The release is written in a
+     * transaction that is rolled back, so it is "removed" without a DELETE: the runtime account has none on this class B
+     * table once stage 4's M4.3 puts the shared database on two accounts.
+     */
+    @Test
+    void aStoredReleaseGoneAfterTheClassFailsIt() {
+        AtomicReference<SharedReferenceRows.Snapshot> withRelease = new AtomicReference<>();
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            status.setRollbackOnly();
+            jdbc.sql("""
+                            INSERT INTO reference_release (id, kind, release, checksum, content, approved_by_role,
+                                                           approved_on, confirmed, loaded_at)
+                            VALUES (:id, 'CODE_MAPS', 2000001, :checksum, '{}'::jsonb, 'BIOINFORMATICS_OFFICER',
+                                    DATE '2026-12-21', false, now())
+                            """)
+                    .param("id", UUID.randomUUID())
+                    .param("checksum", "0".repeat(64))
+                    .update();
+            withRelease.set(SharedReferenceRows.take(jdbc));
+        });
+
+        assertGuardFails(
+                withRelease.get(),
+                SharedReferenceRows.fingerprints(jdbc, withRelease.get()),
+                "reference_release",
+                "CODE_MAPS");
     }
 
     /** The guard fails, its message names the class and the table and holds none of {@code rowContents}. */

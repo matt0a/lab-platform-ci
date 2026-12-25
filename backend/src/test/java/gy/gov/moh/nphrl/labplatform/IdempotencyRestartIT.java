@@ -105,6 +105,11 @@ class IdempotencyRestartIT {
         assertThat(auditRows("SAMPLE_REGISTERED")).isEqualTo(registeredBefore).isEqualTo(1);
         assertThat(auditRows("SAMPLE_VIEWED")).isEqualTo(1);
         assertThat(auditRows("SAMPLE_LOOKED_UP")).isEqualTo(1);
+        // Stage 6 (M6.2): every start that stores a reference release writes its own audit row, and only then; the
+        // restart stored no new release, so it wrote no second row for any.
+        assertThat(auditRows("REFERENCE_RELEASE_LOADED"))
+                .as("one audit row per stored reference release")
+                .isEqualTo(count("reference_release"));
         assertThat(count("idempotency_record")).isEqualTo(1);
     }
 

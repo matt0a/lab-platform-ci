@@ -2,6 +2,9 @@ package gy.gov.moh.nphrl.labplatform.jobs.internal;
 
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
 import gy.gov.moh.nphrl.labplatform.jobs.JobsClock;
+import gy.gov.moh.nphrl.labplatform.shared.RetentionPurged;
+import gy.gov.moh.nphrl.labplatform.shared.RetentionSource;
+import gy.gov.moh.nphrl.labplatform.shared.UuidV7;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -10,6 +13,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.Objects;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -29,7 +33,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  *       finished more than {@code labplatform.jobs.purge-done-after} ago (default 7 days) and the {@code FAILED} rows
  *       that finished more than {@code labplatform.jobs.purge-failed-after} ago (default 30 days), in every department.
  *       {@code QUEUED} and {@code RUNNING} rows are never deleted, whatever their age: they are work still to do.
- *       {@code finished_at} is set exactly on {@code DONE} and {@code FAILED} rows (V36's CHECK).
+ *       {@code finished_at} is set exactly on {@code DONE} and {@code FAILED} rows (V36's CHECK). From step M4.16a of
+ *       the main-application plan the purge also publishes two {@link RetentionPurged} events in its transaction, the
+ *       targets {@value #DONE_TARGET} and {@value #FAILED_TARGET}, each with its own cutoff and count, so the audit log
+ *       writes two {@code RETENTION_PURGED} rows (source {@code jobs}) that commit or roll back with the deletion.
  *   <li><b>Recent failures</b> ({@link #recentFailures()}), for the health contributor {@code jobs}
  *       ({@link JobsHealthIndicator}): how many {@code FAILED} rows finished within the last {@link #HEALTH_WINDOW}, in
  *       every department. A count only.
@@ -66,22 +73,32 @@ class JobMaintenance {
      */
     static final String PURGE_SCHEDULE = "${labplatform.jobs.purge-cron:" + JobsProperties.DEFAULT_PURGE_CRON + "}";
 
+    /** The audit target of the purge of {@code DONE} rows (main-application plan M4.16a). */
+    static final String DONE_TARGET = "jobs-done";
+
+    /** The audit target of the purge of {@code FAILED} rows (main-application plan M4.16a). */
+    static final String FAILED_TARGET = "jobs-failed";
+
     private final JdbcClient jdbc;
     private final JobsClock clock;
     private final JobsProperties properties;
     private final TransactionTemplate ownTransaction;
+    private final ApplicationEventPublisher events;
 
     /**
      * @param purgeSwitch the guard of {@code labplatform.jobs.purge-cron=-} (Amendment 18): a real dependency, so the
      *     check has run, and refused the start if it must, before this bean exists
+     * @param events where the purge publishes its two {@link RetentionPurged} events (M4.16a)
      */
     JobMaintenance(
             JdbcClient jdbc,
             JobsClock clock,
             JobsProperties properties,
             PlatformTransactionManager transactionManager,
-            PurgeSwitchGuard purgeSwitch) {
+            PurgeSwitchGuard purgeSwitch,
+            ApplicationEventPublisher events) {
         Objects.requireNonNull(purgeSwitch, "The purge's switch guard must exist before the purge.");
+        this.events = Objects.requireNonNull(events, "events");
         this.jdbc = jdbc;
         this.clock = clock;
         this.properties = properties;
@@ -112,7 +129,8 @@ class JobMaintenance {
 
     /**
      * Deletes the {@code DONE} rows older than {@code purge-done-after} and the {@code FAILED} rows older than
-     * {@code purge-failed-after}, across departments, in one transaction of its own.
+     * {@code purge-failed-after}, across departments, in one transaction of its own, and records each of the two
+     * deletions with a {@link RetentionPurged} event in that transaction (M4.16a), also when it deleted nothing.
      *
      * @return the counts removed
      * @throws IllegalStateException if called while an access scope or a transaction is open on this thread
@@ -125,12 +143,20 @@ class JobMaintenance {
         }
         Purged purged = ownTransaction.execute(status -> {
             OffsetDateTime now = now();
+            OffsetDateTime doneBefore = now.minus(properties.purgeDoneAfter());
+            OffsetDateTime failedBefore = now.minus(properties.purgeFailedAfter());
             int done = jdbc.sql("DELETE FROM job WHERE status = 'DONE' AND finished_at < :before")
-                    .param("before", now.minus(properties.purgeDoneAfter()))
+                    .param("before", doneBefore)
                     .update();
             int failed = jdbc.sql("DELETE FROM job WHERE status = 'FAILED' AND finished_at < :before")
-                    .param("before", now.minus(properties.purgeFailedAfter()))
+                    .param("before", failedBefore)
                     .update();
+            // In this transaction: the audit rows commit or roll back with the deletions (plan M4.16a, part (g)).
+            Instant at = now.toInstant();
+            events.publishEvent(new RetentionPurged(
+                    UuidV7.next(), at, DONE_TARGET, doneBefore.toInstant(), done, RetentionSource.JOBS));
+            events.publishEvent(new RetentionPurged(
+                    UuidV7.next(), at, FAILED_TARGET, failedBefore.toInstant(), failed, RetentionSource.JOBS));
             return new Purged(done, failed);
         });
         log.info("Purge of finished jobs: {} done and {} failed removed", purged.done(), purged.failed());

@@ -13,6 +13,7 @@ import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaCodeUnitAccess;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.domain.JavaMethodCall;
+import com.tngtech.archunit.core.domain.properties.HasAnnotations;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.lang.ArchCondition;
@@ -24,6 +25,7 @@ import gy.gov.moh.nphrl.labplatform.identity.Permission;
 import gy.gov.moh.nphrl.labplatform.jobs.JobHandler;
 import gy.gov.moh.nphrl.labplatform.jobs.JobOutcome;
 import gy.gov.moh.nphrl.labplatform.results.ArchitectureViolationFixtures;
+import jakarta.annotation.security.RolesAllowed;
 import jakarta.persistence.NamedNativeQueries;
 import jakarta.persistence.NamedNativeQuery;
 import java.io.IOException;
@@ -42,11 +44,13 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.ResolvableType;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.NativeQuery;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.security.access.annotation.Secured;
 import org.springframework.security.access.prepost.PostAuthorize;
 import org.springframework.security.access.prepost.PreAuthorize;
 import tools.jackson.databind.JsonNode;
@@ -85,6 +89,16 @@ class DataAccessArchitectureTest {
     private static final String ROLLUP_BUILDS = "gy.gov.moh.nphrl.labplatform.analytics.internal.RollupBuilds";
     private static final String EVENT_REGISTRY_MAINTENANCE =
             "gy.gov.moh.nphrl.labplatform.analytics.internal.EventRegistryMaintenance";
+
+    /**
+     * The daily retention job (main-application plan, section 5d, part (g); step M4.16a), on both lists. As a system
+     * scope entry point: below. As native SQL: one {@code SELECT pg_try_advisory_xact_lock(hashtextextended(:lockName,
+     * 0))} per target and run, inside the target's own transaction, in the job's system scope; it reads no table and no
+     * department data and returns a yes or no; the targets' deletions are their own entries. Proven by
+     * {@code RetentionJobIT} (two runs at once: the second skips the locked target).
+     */
+    private static final String RETENTION_JOB = "gy.gov.moh.nphrl.labplatform.retention.internal.RetentionJob";
+
     private static final String ROLLUP_UPDATE_LISTENER =
             "gy.gov.moh.nphrl.labplatform.analytics.internal.RollupUpdateListener";
     private static final String QC_BACKFILL = "gy.gov.moh.nphrl.labplatform.qc.internal.QcBackfill";
@@ -110,11 +124,19 @@ class DataAccessArchitectureTest {
      * reason {@code qc-backfill}; it evaluates every department's stored QC readings at startup and after a seed, one
      * test per transaction, through the JPA entities) and the event registry recovery (S2.4b:
      * {@code EventRegistryMaintenance}, reason {@code registry-resubmit}; it reads and updates only the publication
-     * registry, and redelivered events run in their listeners' own department task scopes). Every addition is a
-     * reviewed change to this list.
+     * registry, and redelivered events run in their listeners' own department task scopes) and the daily retention job
+     * (main-application plan M4.16a: {@code RetentionJob}, reason {@code retention}; it runs every registered retention
+     * target, each in a transaction of its own, and every target deletes only its own old rows across departments by
+     * design). Every addition is a reviewed change to this list.
      */
     static final Set<String> SYSTEM_SCOPE_ALLOW_LIST = Set.of(
-            DEV_USER_SEEDER, CONFIG_LOADER, SYNTHETIC_SEEDER, ROLLUP_BUILDS, QC_BACKFILL, EVENT_REGISTRY_MAINTENANCE);
+            DEV_USER_SEEDER,
+            CONFIG_LOADER,
+            SYNTHETIC_SEEDER,
+            ROLLUP_BUILDS,
+            QC_BACKFILL,
+            EVENT_REGISTRY_MAINTENANCE,
+            RETENTION_JOB);
 
     /**
      * Sample registration (S1.8): inserts a shared, non-department patient with {@code ON CONFLICT DO NOTHING}
@@ -315,6 +337,16 @@ class DataAccessArchitectureTest {
     private static final String JOB_MAINTENANCE = "gy.gov.moh.nphrl.labplatform.jobs.internal.JobMaintenance";
 
     /**
+     * The retention target {@code projection-acks} (main-application plan M4.16a): one
+     * {@code DELETE FROM projection_ack WHERE completed_at < :cutoff AND department_id = ANY(:allowed)}, in the retention
+     * job's transaction, refused outside a transaction or a system scope; {@code allowed} is every department (read from
+     * {@code department}, reference data), as a system scope covers them all. A pending acknowledgement is never deleted.
+     * It returns a count only. Proven by {@code RetentionJobIT}.
+     */
+    private static final String PROJECTION_ACK_RETENTION =
+            "gy.gov.moh.nphrl.labplatform.analytics.internal.ProjectionAckRetention";
+
+    /**
      * A load's row (main-application plan 5c (d), S5.3): inserts a load, reads it, and moves its status by the one
      * compare-and-set {@code UPDATE}. Every statement carries {@code department_id = :department AND department_id =
      * ANY(:allowed)} after {@code ImportScope.requireDepartment} (a transaction; a user scope that sees the department,
@@ -367,6 +399,8 @@ class DataAccessArchitectureTest {
             ALERT_RECIPIENT_LOOKUP,
             JDBC_JOB_QUEUE,
             JOB_MAINTENANCE,
+            RETENTION_JOB,
+            PROJECTION_ACK_RETENTION,
             IMPORT_BATCH_JDBC,
             IMPORT_ROW_JDBC,
             SYNTHETIC_LOADS_JDBC);
@@ -736,6 +770,13 @@ class DataAccessArchitectureTest {
      * {@code hasPermission(dept, IDENTIFIED_VIEW)} or {@code permissionsIn(dept).contains(IDENTIFIED_VIEW)} (a system
      * scope holds it in every department; a user's authorities are the union of the user's departments). An enum
      * {@code switch} naming it compiles to a synthetic class of the caller's package that reads it, so it is caught too.
+     * {@link #PERMISSION_BY_NAME_ONLY_IN_IDENTITY} closes the way by name, {@code Permission.valueOf}.
+     *
+     * <p><b>Out of reach, left to review</b> (code confirm round 2, suggestion 4): a loop over
+     * {@code Permission.values()} or {@code EnumSet.allOf(Permission.class)} that picks the view by name or position,
+     * {@code Enum.valueOf(Permission.class, ...)} and reflection; and every class inside the identity module itself,
+     * which may read the constant: a later controller or service placed in that module could read it around the gate,
+     * and only review keeps such a class out.
      */
     static final ArchRule IDENTIFIED_VIEW_CONSTANT_ONLY_IN_IDENTITY = noClasses()
             .that()
@@ -745,13 +786,29 @@ class DataAccessArchitectureTest {
             .because("the identified view is asked only through IdentifiedViewGate (D139, main-application plan M3.8)");
 
     /**
-     * No {@code @PreAuthorize} or {@code @PostAuthorize} expression in production code names {@code IDENTIFIED_VIEW}
-     * (unit M3-U3, review 1, finding 3): {@code hasAuthority('IDENTIFIED_VIEW')} would pass in every department for a
-     * user who holds the view in one, since a user's authorities are the union over the user's departments.
+     * No {@code @PreAuthorize} or {@code @PostAuthorize} expression and no {@code @Secured} or {@code @RolesAllowed}
+     * value in production code names {@code IDENTIFIED_VIEW} (unit M3-U3, review 1, finding 3; the last two added by the
+     * code confirm round 2, suggestion 4): {@code hasAuthority('IDENTIFIED_VIEW')} would pass in every department for a
+     * user who holds the view in one, since a user's authorities are the union over the user's departments. Out of
+     * reach, left to review: an expression that builds the name from pieces, a custom security annotation, and the
+     * identity module's own classes (see {@link #IDENTIFIED_VIEW_CONSTANT_ONLY_IN_IDENTITY}).
      */
     static final ArchRule NO_AUTHORIZATION_EXPRESSION_NAMES_THE_IDENTIFIED_VIEW = classes()
             .should(notNameInAnAuthorizationExpression(Permission.IDENTIFIED_VIEW.name()))
             .because("an authority check is user-wide; the identified view is per department, through the gate");
+
+    /**
+     * Outside the identity module no production class calls or references {@code Permission.valueOf(String)} (code
+     * confirm round 2, suggestion 4): it reaches {@code IDENTIFIED_VIEW} by name without reading the field, around
+     * {@link #IDENTIFIED_VIEW_CONSTANT_ONLY_IN_IDENTITY}. Calls and method references ({@code Permission::valueOf}) are
+     * both read. Out of reach, left to review: {@code Enum.valueOf(Permission.class, ...)}, a loop over
+     * {@code Permission.values()}, reflection, and the identity module's own classes.
+     */
+    static final ArchRule PERMISSION_BY_NAME_ONLY_IN_IDENTITY = classes()
+            .that()
+            .resideOutsideOfPackage("gy.gov.moh.nphrl.labplatform.identity..")
+            .should(notReachPermissionByName())
+            .because("a permission named by text could be the identified view, asked around its gate (D139)");
 
     @Test
     void theIdentifiedViewConstantIsReadOnlyInTheIdentityModule() {
@@ -773,9 +830,24 @@ class DataAccessArchitectureTest {
         assertFailsOnce(
                 NO_AUTHORIZATION_EXPRESSION_NAMES_THE_IDENTIFIED_VIEW,
                 ArchitectureViolationFixtures.IdentifiedViewAuthorityCheck.class);
+        assertFailsOnce(
+                NO_AUTHORIZATION_EXPRESSION_NAMES_THE_IDENTIFIED_VIEW,
+                ArchitectureViolationFixtures.IdentifiedViewSecuredCheck.class);
+        assertFailsOnce(
+                NO_AUTHORIZATION_EXPRESSION_NAMES_THE_IDENTIFIED_VIEW,
+                ArchitectureViolationFixtures.IdentifiedViewRolesAllowedCheck.class);
         assertPasses(
                 NO_AUTHORIZATION_EXPRESSION_NAMES_THE_IDENTIFIED_VIEW,
                 ArchitectureViolationFixtures.IdentifiedViewPermissionReader.class);
+        assertPasses(
+                NO_AUTHORIZATION_EXPRESSION_NAMES_THE_IDENTIFIED_VIEW,
+                ArchitectureViolationFixtures.PermissionByName.class);
+        for (Class<?> annotated : List.of(
+                ArchitectureViolationFixtures.IdentifiedViewSecuredCheck.class,
+                ArchitectureViolationFixtures.IdentifiedViewRolesAllowedCheck.class)) {
+            assertPasses(IDENTIFIED_VIEW_CONSTANT_ONLY_IN_IDENTITY, annotated);
+            assertPasses(PERMISSION_BY_NAME_ONLY_IN_IDENTITY, annotated);
+        }
         assertThat(PRODUCTION.stream()
                         .flatMap(javaClass -> javaClass.getMethods().stream())
                         .anyMatch(method -> method.isAnnotatedWith(PreAuthorize.class)))
@@ -783,36 +855,54 @@ class DataAccessArchitectureTest {
                 .isTrue();
     }
 
+    @Test
+    void permissionByNameIsUsedOnlyInTheIdentityModule() {
+        PERMISSION_BY_NAME_ONLY_IN_IDENTITY.check(PRODUCTION);
+        assertFailsOnce(PERMISSION_BY_NAME_ONLY_IN_IDENTITY, ArchitectureViolationFixtures.PermissionByName.class);
+        assertFailsOnce(
+                PERMISSION_BY_NAME_ONLY_IN_IDENTITY, ArchitectureViolationFixtures.PermissionByNameReference.class);
+        assertPasses(
+                PERMISSION_BY_NAME_ONLY_IN_IDENTITY,
+                ArchitectureViolationFixtures.IdentifiedViewPermissionReader.class);
+        assertPasses(IDENTIFIED_VIEW_CONSTANT_ONLY_IN_IDENTITY, ArchitectureViolationFixtures.PermissionByName.class);
+        assertPasses(
+                IDENTIFIED_VIEW_CONSTANT_ONLY_IN_IDENTITY,
+                ArchitectureViolationFixtures.PermissionByNameReference.class);
+    }
+
+    /**
+     * Violated by every call or method reference from a class to {@code Permission.valueOf}: one violation each.
+     */
+    private static ArchCondition<JavaClass> notReachPermissionByName() {
+        return new ArchCondition<>("not call or reference Permission.valueOf") {
+            @Override
+            public void check(JavaClass javaClass, ConditionEvents events) {
+                Stream.<JavaAccess<?>>concat(
+                                javaClass.getMethodCallsFromSelf().stream(),
+                                javaClass.getMethodReferencesFromSelf().stream())
+                        .filter(access -> access.getTargetOwner().isEquivalentTo(Permission.class)
+                                && access.getName().equals("valueOf"))
+                        .forEach(access -> events.add(SimpleConditionEvent.violated(access, access.getDescription())));
+            }
+        };
+    }
+
     /**
      * Violated by a class, or a method of it, annotated with an authorization expression ({@code @PreAuthorize},
-     * {@code @PostAuthorize}) whose text contains {@code text}: one violation per annotated element.
+     * {@code @PostAuthorize}) whose text contains {@code text}, or with {@code @Secured} or {@code @RolesAllowed} one of
+     * whose values contains it: one violation per annotated element.
      */
     private static ArchCondition<JavaClass> notNameInAnAuthorizationExpression(String text) {
-        return new ArchCondition<>("not name " + text + " in a @PreAuthorize or @PostAuthorize expression") {
+        return new ArchCondition<>(
+                "not name " + text + " in a @PreAuthorize, @PostAuthorize, @Secured or @RolesAllowed annotation") {
             @Override
             public void check(JavaClass javaClass, ConditionEvents events) {
                 List<String> elements = new ArrayList<>();
-                if (expressionNames(
-                                javaClass
-                                        .tryGetAnnotationOfType(PreAuthorize.class)
-                                        .map(PreAuthorize::value),
-                                text)
-                        || expressionNames(
-                                javaClass
-                                        .tryGetAnnotationOfType(PostAuthorize.class)
-                                        .map(PostAuthorize::value),
-                                text)) {
+                if (annotationNames(javaClass, text)) {
                     elements.add(javaClass.getName());
                 }
                 for (JavaMethod method : javaClass.getMethods()) {
-                    if (expressionNames(
-                                    method.tryGetAnnotationOfType(PreAuthorize.class)
-                                            .map(PreAuthorize::value),
-                                    text)
-                            || expressionNames(
-                                    method.tryGetAnnotationOfType(PostAuthorize.class)
-                                            .map(PostAuthorize::value),
-                                    text)) {
+                    if (annotationNames(method, text)) {
                         elements.add(method.getFullName());
                     }
                 }
@@ -822,6 +912,21 @@ class DataAccessArchitectureTest {
                 }
             }
         };
+    }
+
+    /** Whether one of the four authorization annotations on {@code element} names {@code text}. */
+    private static boolean annotationNames(HasAnnotations<?> element, String text) {
+        return expressionNames(
+                        element.tryGetAnnotationOfType(PreAuthorize.class).map(PreAuthorize::value), text)
+                || expressionNames(
+                        element.tryGetAnnotationOfType(PostAuthorize.class).map(PostAuthorize::value), text)
+                || expressionNames(
+                        element.tryGetAnnotationOfType(Secured.class).map(secured -> String.join(",", secured.value())),
+                        text)
+                || expressionNames(
+                        element.tryGetAnnotationOfType(RolesAllowed.class)
+                                .map(roles -> String.join(",", roles.value())),
+                        text);
     }
 
     private static boolean expressionNames(java.util.Optional<String> expression, String text) {

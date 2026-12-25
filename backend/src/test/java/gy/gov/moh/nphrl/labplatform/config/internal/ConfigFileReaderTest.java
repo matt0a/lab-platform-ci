@@ -927,6 +927,40 @@ class ConfigFileReaderTest {
                 .hasMessage("The antibiotic list is missing (antibiotics.json).");
     }
 
+    /**
+     * Since stage 6's M6.2 the antibiotic list is release 1 of the kind antibiotics: the file needs its release header
+     * (plan 5e (a)), read by {@code ReferenceReleaseReader} before the list's entries.
+     */
+    @Test
+    void anAntibioticListWithoutItsReleaseHeaderFails() {
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp)
+                .edit(ConfigFileReader.ANTIBIOTICS_FILE, file -> file.remove("x-release"));
+
+        assertThatThrownBy(() -> read(tree))
+                .isInstanceOf(ConfigLoadException.class)
+                .hasMessage(ReferenceReleaseReader.headerMissing(ConfigFileReader.ANTIBIOTICS_FILE));
+    }
+
+    static Stream<Arguments> malformedAntibioticHeaders() {
+        return Stream.of(
+                Arguments.of("not an object", (java.util.function.Consumer<ObjectNode>)
+                        file -> file.put("x-release", "release 1")),
+                Arguments.of("a number that is text", (java.util.function.Consumer<ObjectNode>)
+                        file -> ((ObjectNode) file.get("x-release")).put("number", "1")),
+                Arguments.of("a missing note", (java.util.function.Consumer<ObjectNode>)
+                        file -> ((ObjectNode) file.get("x-release")).remove("note")));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("malformedAntibioticHeaders")
+    void anAntibioticListWithAMalformedReleaseHeaderFails(String name, java.util.function.Consumer<ObjectNode> change) {
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp).edit(ConfigFileReader.ANTIBIOTICS_FILE, change);
+
+        assertThatThrownBy(() -> read(tree))
+                .isInstanceOf(ConfigLoadException.class)
+                .hasMessage(ReferenceReleaseReader.headerShape(ConfigFileReader.ANTIBIOTICS_FILE));
+    }
+
     static Stream<Arguments> misshapenAntibioticLists() {
         return Stream.of(
                 Arguments.of(
@@ -1068,6 +1102,23 @@ class ConfigFileReaderTest {
                     .hasMessage("An antibiotic needs a name of at most 200 characters: antibiotic AMP in"
                             + " antibiotics.json.");
         }
+    }
+
+    /**
+     * Not blank by the reference text scan's normalised copy (draft Erratum 2 to 5e, E42, a named change of this
+     * reader test): a name that is empty, only spaces, only no-break spaces or only a zero-width space is refused with
+     * the name message, unchanged. The last two pass {@code String.isBlank()}, the check before unit M6-U1b's second
+     * batch.
+     */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"", "   ", "\u00A0\u00A0", "\u200B"})
+    void anAntibioticNameBlankInItsNormalisedCopyFails(String blank) {
+        ConfigTree tree = editAntibiotics(list -> ((ObjectNode) list.get(0)).put("name", blank));
+
+        assertThatThrownBy(() -> read(tree))
+                .isInstanceOf(ConfigLoadException.class)
+                .hasMessage("An antibiotic needs a name of at most 200 characters: antibiotic AMP in"
+                        + " antibiotics.json.");
     }
 
     @Test

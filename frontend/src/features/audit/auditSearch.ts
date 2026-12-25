@@ -16,7 +16,12 @@ import { isCalendarDate } from '@/lib/format'
  * before `from` drops both days.
  */
 
-/** Every audited action, in the order the filter lists them (the API's `AuditAction`). */
+/**
+ * Every audited action (the API's `AuditAction`), in the order the filter lists them: the changes,
+ * the export, the reference lists loaded at start-up (M6.1c), the patient-level reads (M4.5), then the
+ * two purges last: old audit records (M4.2), then old working records (M4.16a). Not the API's enum
+ * order: the purges stay last and the reads just before them, as the tests of M4.2, M4.5 and M4.16a pin.
+ */
 export const AUDIT_ACTIONS = [
   'SAMPLE_REGISTERED',
   'RESULT_RECORDED',
@@ -27,11 +32,13 @@ export const AUDIT_ACTIONS = [
   'QC_CORRECTIVE_ACTION_RECORDED',
   'NOTIFICATION_ACKNOWLEDGED',
   'EXPORT_CREATED',
+  'REFERENCE_RELEASE_LOADED',
   'SAMPLE_VIEWED',
   'SAMPLE_LOOKED_UP',
   'RESULTS_LISTED',
   'RESULT_VIEWED',
   'AUDIT_PURGED',
+  'RETENTION_PURGED',
 ] as const satisfies readonly AuditAction[]
 
 /** Rows per page (fixed by the API). */

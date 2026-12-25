@@ -325,6 +325,32 @@ public final class ArchitectureViolationFixtures {
         void run() {}
     }
 
+    /** Wrong too (code confirm round 2, suggestion 4): the same user-wide check through {@code @Secured}. */
+    public static class IdentifiedViewSecuredCheck {
+        @org.springframework.security.access.annotation.Secured("IDENTIFIED_VIEW")
+        void run() {}
+    }
+
+    /** Wrong too: the same user-wide check through {@code @RolesAllowed}. */
+    public static class IdentifiedViewRolesAllowedCheck {
+        @jakarta.annotation.security.RolesAllowed("IDENTIFIED_VIEW")
+        void run() {}
+    }
+
+    /** Wrong too: names a permission by text, which reaches the identified view without reading the field. */
+    public static class PermissionByName {
+        Permission run(String name) {
+            return Permission.valueOf(name);
+        }
+    }
+
+    /** Wrong too: the same by a method reference. */
+    public static class PermissionByNameReference {
+        java.util.function.Function<String, Permission> run() {
+            return Permission::valueOf;
+        }
+    }
+
     /** Wrong too: merely holding the lookup (a field or constructor parameter) is a dependency. */
     public static class LoginHolder {
         private final UserLogins logins;

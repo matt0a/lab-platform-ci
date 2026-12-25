@@ -31,8 +31,11 @@ enum AuditCategory {
             AuditAction.RESULT_VIEWED),
     /** A file that left the platform. */
     EXPORT(AuditAction.EXPORT_CREATED),
-    /** Done by the system, not by a person: purges (later also loads and sweeps of other stages). */
-    SYSTEM(AuditAction.AUDIT_PURGED),
+    /**
+     * Done by the system, not by a person: the audit log's purges, the retention purges (M4.16a), and the reference
+     * releases loaded at start-up (stage 6, M6.1); later also the sweeps of other stages.
+     */
+    SYSTEM(AuditAction.AUDIT_PURGED, AuditAction.RETENTION_PURGED, AuditAction.REFERENCE_RELEASE_LOADED),
     /** Signing in and out, sessions (stage M3's actions; empty until they arrive). */
     ACCESS,
     /** Administration of users and roles (stage M3's actions; empty until they arrive). */
