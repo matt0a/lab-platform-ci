@@ -34,10 +34,11 @@ import java.util.regex.Pattern;
  *       part of its work; ordinary tables, on neither list, each with its reason.
  * </ul>
  *
- * Empty class B list until stage M3 (M3.17a's {@code qc_corrective_action_sign_off}), stage 5 ({@code import_write})
- * and stage 7 (its susceptibility tables) add theirs. Main code registers no {@link ClassBList} bean: the seed's reset
- * and the start check each take an {@code ObjectProvider<ClassBList>} and use {@link #classB()} when none is given, so
- * only a test that registers its own list changes what they read.
+ * The class B list holds stage 6's {@code reference_release} (M6.1) and stage 5's {@code import_write} (S5.9a);
+ * stage M3 (M3.17a's {@code qc_corrective_action_sign_off}) and stage 7 (its susceptibility tables) add theirs. Main
+ * code registers no {@link ClassBList} bean: the seed's reset and the start check each take an
+ * {@code ObjectProvider<ClassBList>} and use {@link #classB()} when none is given, so only a test that registers its
+ * own list changes what they read.
  */
 public final class AppendOnlyTables {
 
@@ -56,9 +57,16 @@ public final class AppendOnlyTables {
 
     /**
      * The class B tables, in deletion order. {@code reference_release} (stage 6, M6.1): the stored reference releases,
-     * loaded from configuration at every start, not seeded; it refers to no table.
+     * loaded from configuration at every start, not seeded; it refers to no table. {@code import_write} (stage 5,
+     * S5.9a): the write manifest of loads, seeded (its rows carry the flag of the load that wrote them); it refers to
+     * {@code import_batch} and {@code app_user}, neither of them class B. Neither entry refers to the other, so their
+     * order is free; stage 5's entry follows stage 6's, which was merged first.
      */
-    public static final List<ClassB> CLASS_B = List.of(new ClassB("reference_release", false));
+    public static final List<ClassB> CLASS_B = List.of(
+            // stage 6, M6.1
+            new ClassB("reference_release", false),
+            // stage 5, S5.9a
+            new ClassB("import_write", true));
 
     /**
      * Derived and working tables, on neither list, each with its reason. A table that does not exist yet on a branch is

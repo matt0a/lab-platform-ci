@@ -11,6 +11,7 @@ import gy.gov.moh.nphrl.labplatform.imports.corpus.HostileFiles;
 import gy.gov.moh.nphrl.labplatform.imports.corpus.SyntheticFiles;
 import gy.gov.moh.nphrl.labplatform.imports.internal.CsvRowSource.Limits;
 import gy.gov.moh.nphrl.labplatform.imports.internal.CsvRowSource.Result;
+import gy.gov.moh.nphrl.labplatform.shared.JsonRequestReader;
 import java.math.BigDecimal;
 import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
@@ -817,6 +818,41 @@ class CsvRowSourceTest {
         }
     }
 
+    /**
+     * Deferred item 51's number bounds, held by the reader on both sides of each (S5.7): the cell's length (a sign and
+     * leading zeros count), the scale and the digits before the point. The precision bound cannot be reached by a plain
+     * decimal within the other two, which the test also shows.
+     */
+    @Test
+    void theNumberBoundsOfItem51HoldOnBothSidesOfEachBound() {
+        int length = JsonRequestReader.MAX_NUMBER_LENGTH;
+        String longest = "0".repeat(length - 3) + "1.5";
+        assertThat(longest).hasSize(length);
+        assertThat(CellGrammar.number(longest).value()).isEqualTo(new BigDecimal("1.5"));
+        assertThat(CellGrammar.number("0" + longest).problem()).isEqualTo(ReadCode.NUMBER_OUT_OF_BOUNDS);
+        String signed = "-" + "0".repeat(length - 4) + "1.5";
+        assertThat(signed).hasSize(length);
+        assertThat(CellGrammar.number(signed).ok()).isTrue();
+        assertThat(CellGrammar.number("-0" + signed.substring(1)).problem()).isEqualTo(ReadCode.NUMBER_OUT_OF_BOUNDS);
+
+        int scale = JsonRequestReader.MAX_NUMBER_SCALE;
+        assertThat(CellGrammar.number("0." + "0".repeat(scale - 1) + "1").ok()).isTrue();
+        assertThat(CellGrammar.number("0." + "0".repeat(scale) + "1").problem())
+                .isEqualTo(ReadCode.NUMBER_OUT_OF_BOUNDS);
+
+        int digits = JsonRequestReader.MAX_INTEGER_DIGITS;
+        assertThat(CellGrammar.number("1" + "0".repeat(digits - 1)).ok()).isTrue();
+        assertThat(CellGrammar.number("1" + "0".repeat(digits)).problem()).isEqualTo(ReadCode.NUMBER_OUT_OF_BOUNDS);
+
+        assertThat(digits + scale)
+                .as("the precision bound lies beyond the other two")
+                .isLessThan(JsonRequestReader.MAX_NUMBER_PRECISION);
+        String widest = "9".repeat(digits) + "." + "9".repeat(scale);
+        assertThat(CellGrammar.number(widest).ok())
+                .as("the widest number within the bounds")
+                .isTrue();
+    }
+
     // ==== the log ====
 
     /** The reader logs nothing: no cell, no header text, whatever the file. */
@@ -952,6 +988,9 @@ class CsvRowSourceTest {
     /** The row codes the reader decides, as the reader writes them (E53, "compared"). */
     private static final Map<String, String> READER_CODES = Map.of(
             "NOT_A_NUMBER", "NOT_A_NUMBER",
+            // Deferred item 51's number bounds are the reader's (CellGrammar.number, S5.7), not the validation's as
+            // E53 lists them: the length bound needs the cell's text, which only the reader has (erratum, S5-U3).
+            "NUMBER_BOUND", "NUMBER_OUT_OF_BOUNDS",
             "NOT_ISO_DATE_TIME", "DATE_NOT_YEAR_MONTH_DAY",
             "NOT_ISO_DATE", "DATE_NOT_YEAR_MONTH_DAY",
             "NOT_TRUE_OR_FALSE", "NOT_TRUE_OR_FALSE",
@@ -966,7 +1005,6 @@ class CsvRowSourceTest {
     /** The validation's codes (S5.7, E53) the oracle gives on a field: {@code row <n> <test>.<field>: <CODE>}. */
     private static final Set<String> VALIDATION_CODES = Set.of(
             "REQUIRED",
-            "NUMBER_BOUND",
             "BELOW_MINIMUM",
             "ABOVE_MAXIMUM",
             "NOT_AN_ALLOWED_VALUE",

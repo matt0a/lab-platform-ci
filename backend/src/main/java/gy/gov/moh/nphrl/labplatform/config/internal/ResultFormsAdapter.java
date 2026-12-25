@@ -166,7 +166,7 @@ class ResultFormsAdapter implements ResultForms {
     }
 
     /** Field path as in {@code config-fixtures/README.md}: required/additionalProperties name the property. */
-    private static AttributeError normalised(Error error) {
+    static AttributeError normalised(Error error) {
         String location = error.getInstanceLocation().toString();
         boolean namesProperty =
                 error.getKeyword().equals("required") || error.getKeyword().equals("additionalProperties");

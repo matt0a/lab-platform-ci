@@ -123,6 +123,13 @@ class SeedJdbc {
          */
         IMPORT_BATCH("import_batch"),
         /**
+         * The write manifest of loads (main-application plan 5c (f), S5.9a; class B, section 5d (d)): the seed writes
+         * none. Registered for the refusal check, the schema comparison and the {@code ANALYZE}; the reset deletes its
+         * synthetic rows in the class B phase ({@link #deleteSyntheticClassB}), as the owner, never through
+         * {@link #deleteSynthetic}, which no component calls for it.
+         */
+        IMPORT_WRITE("import_write"),
+        /**
          * The seed's made-up facilities (V30, D66): written and reset by {@link MadeUpFacilitiesSeed}, after every
          * synthetic sample is gone. Left out of the refusal check, because the real facilities are rightly
          * non-synthetic.

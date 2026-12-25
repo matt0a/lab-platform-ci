@@ -142,7 +142,9 @@ abstract class EarlyCaseSeedIT extends DepartmentIsolationIT {
             "import_batch.operation_started_at",
             "import_batch.finished_at",
             "import_batch.accepted_at",
-            "import_batch.reversed_at");
+            "import_batch.reversed_at",
+            // The write manifest (S5.9a): written only by an accept or a reverse, never by the seed.
+            "import_write.written_at");
 
     /** The logger of {@code QcBackfill} (package-private in another module). */
     static final String QC_BACKFILL_LOGGER = "gy.gov.moh.nphrl.labplatform.qc.internal.QcBackfill";
@@ -303,7 +305,7 @@ abstract class EarlyCaseSeedIT extends DepartmentIsolationIT {
         List<String> listed = Stream.of(EVENT_TIME, PROCESSING_TIME, START_UP_BOOKKEEPING, LIVE_ENTRY_ONLY)
                 .flatMap(List::stream)
                 .toList();
-        assertThat(listed).as("no column on two lists").doesNotHaveDuplicates().hasSize(44);
+        assertThat(listed).as("no column on two lists").doesNotHaveDuplicates().hasSize(45);
 
         List<String> columns = jdbc.sql("""
                         SELECT table_name || '.' || column_name FROM information_schema.columns
@@ -407,6 +409,7 @@ abstract class EarlyCaseSeedIT extends DepartmentIsolationIT {
                         "alert_event",
                         "idempotency_record",
                         "import_batch",
+                        "import_write",
                         "job",
                         "notification",
                         "operation",

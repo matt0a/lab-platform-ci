@@ -1,18 +1,24 @@
 package gy.gov.moh.nphrl.labplatform.accessioning.internal;
 
+import gy.gov.moh.nphrl.labplatform.accessioning.SampleLookup.SampleRef;
 import gy.gov.moh.nphrl.labplatform.shared.UuidV7;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
+import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * The three native statements of sample registration (allow-listed in {@code DataAccessArchitectureTest}). Each runs
- * in the registering transaction, after the service has checked {@code SAMPLE_REGISTER} in the department. None
- * returns department data:
+ * The native statements of the accessioning module (allow-listed in {@code DataAccessArchitectureTest}): the bulk
+ * sample lookup of a file's rows ({@link #samplesInDepartment}, main-application plan S5.7, which returns department
+ * data and so writes both department predicates out), and the statements of sample registration below. Each of
+ * those runs in the registering transaction, after the service has checked {@code SAMPLE_REGISTER} in the
+ * department, and none returns department data:
  *
  * <ul>
  *   <li>{@link #insertPatientIfAbsent}: {@code patient} is shared and not department-owned. {@code ON CONFLICT DO
@@ -75,6 +81,35 @@ class AccessioningSql {
                         ON CONFLICT (day) DO UPDATE SET last_number = accession_counter.last_number
                         RETURNING last_number
                         """).param("day", day).query(Integer.class).single();
+    }
+
+    /**
+     * The samples of {@code department} among {@code numbers}, each with its patient's sex, in <b>one</b> statement
+     * (main-application plan S5.7: the bulk lookup of a file's samples for {@code SampleLookup.findAllInDepartment}).
+     * Native SQL bypasses the Hibernate department filter, so both department predicates are written out: the
+     * department asked for, and the caller's allowed departments. A number of another department, or of a department
+     * outside {@code allowed}, finds nothing. Joins the caller's transaction (read-only work).
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<SampleRef> samplesInDepartment(UUID department, UUID[] allowed, String[] numbers) {
+        return jdbc.sql("""
+                        SELECT s.id, s.department_id, s.accession_no, s.received_at, p.sex
+                          FROM sample s
+                          JOIN patient p ON p.id = s.patient_id
+                         WHERE s.accession_no = ANY(CAST(:numbers AS text[]))
+                           AND s.department_id = :department
+                           AND s.department_id = ANY(:allowed)
+                        """)
+                .param("numbers", numbers)
+                .param("department", department)
+                .param("allowed", allowed)
+                .query((rs, rowNum) -> new SampleRef(
+                        rs.getObject("id", UUID.class),
+                        rs.getObject("department_id", UUID.class),
+                        rs.getString("accession_no"),
+                        rs.getObject("received_at", OffsetDateTime.class).toInstant(),
+                        rs.getString("sex")))
+                .list();
     }
 
     /** True if any department has a sample with this accession number (committed, or written by this transaction). */

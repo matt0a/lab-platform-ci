@@ -284,28 +284,38 @@ class AntibioticSkippedReleasesIT extends DepartmentIsolationIT {
 
     /**
      * (j) A stable row deleted by hand is created again as a restore (draft Erratum 2 to 5e, E38): with release 1
-     * stored and the tree at release 1, FOS (which no result names: checked first) is deleted by SQL before the
-     * transaction's first load. The load creates it again with release 1's content and release 1's id as its
-     * {@code release_id}; it counts as a restore in {@code antibioticsWritten} (1) and in the one restore log line
-     * ("Reference rows restored: antibiotics 1", counts only, at WARN since point f of the batch: a tampering signal);
-     * no release row and no audit row is written.
+     * stored and the tree at release 1, an antibiotic that no result names is deleted by SQL before the transaction's
+     * first load. The load creates it again with release 1's content and release 1's id as its {@code release_id}; it
+     * counts as a restore in {@code antibioticsWritten} (1) and in the one restore log line ("Reference rows restored:
+     * antibiotics 1", counts only, at WARN since point f of the batch: a tampering signal); no release row and no audit
+     * row is written.
+     *
+     * <p>The antibiotic is chosen inside the case's own rolled-back transaction ({@link #anAntibioticNoResultNames()}),
+     * not fixed: this database is shared, and the classes before this one commit results through the API, as every class
+     * on it may ({@code CultureEntryIT} commits two letters for FOS, the code this case first fixed: the case then failed
+     * whenever it ran after that class). A row a result names cannot be deleted at all ({@code ON DELETE RESTRICT}), so
+     * the restore is proved on a row no result names, whichever that is.
      */
     @Test
     @ExtendWith(OutputCaptureExtension.class)
     void aRowDeletedByHandIsCreatedAgainAsARestore(@TempDir Path temp, CapturedOutput output) {
         ConfigTree same = ConfigTree.copyOfRealConfig(temp);
-        assertThat(jdbc.sql("SELECT count(*) FROM result_isolate_susceptibility WHERE antibiotic_code = 'FOS'")
-                        .query(Long.class)
-                        .single())
-                .as("no result names FOS, so its row can be deleted")
-                .isZero();
-        assertThat(release1Rows).contains("FOS|Fosfomycin (oral)|WATCH|true|12|r1");
 
         transactions.rollbackAfter(() -> {
+            String code = anAntibioticNoResultNames();
+            assertThat(release1Rows)
+                    .as("%s is a row of release 1", code)
+                    .filteredOn(row -> row.startsWith(code + "|"))
+                    .singleElement()
+                    .asString()
+                    .endsWith("|r1");
             long releases = releaseCount();
             long audit = releaseAuditCount();
-            jdbc.sql("DELETE FROM antibiotic WHERE code = 'FOS'").update();
-            assertThat(rowsInOrder()).hasSize(16);
+            assertThat(jdbc.sql("DELETE FROM antibiotic WHERE code = :code")
+                            .param("code", code)
+                            .update())
+                    .isOne();
+            assertThat(rowsInOrder()).hasSize(16).noneMatch(row -> row.startsWith(code + "|"));
             int logBefore = output.getAll().length();
 
             assertThat(transactions.load(same).antibioticsWritten()).isEqualTo(1);
@@ -323,6 +333,24 @@ class AntibioticSkippedReleasesIT extends DepartmentIsolationIT {
     }
 
     // ---- helpers ----
+
+    /**
+     * An antibiotic no susceptibility result names, read in the caller's transaction: FOS when it is free (the code the
+     * case first fixed), otherwise the free code last in display order. Fails, naming why, if every code is named.
+     */
+    private String anAntibioticNoResultNames() {
+        return jdbc.sql("""
+                        SELECT a.code FROM antibiotic a
+                         WHERE NOT EXISTS (SELECT 1 FROM result_isolate_susceptibility s
+                                            WHERE s.antibiotic_code = a.code)
+                         ORDER BY (a.code = 'FOS') DESC, a.display_order DESC, a.code
+                         LIMIT 1
+                        """)
+                .query(String.class)
+                .optional()
+                .orElseThrow(() -> new AssertionError("Every antibiotic is named by a result on the shared database, so"
+                        + " none can be deleted to prove the restore."));
+    }
 
     /** The lines of {@code log} that report restored reference rows. */
     private static List<String> restoreLines(String log) {

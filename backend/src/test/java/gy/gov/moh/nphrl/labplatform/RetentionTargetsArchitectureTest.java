@@ -74,12 +74,14 @@ import org.springframework.asm.SpringAsmInfo;
  * the migrations: patients, samples, results and their parts, the accession counter, QC records and corrective
  * actions, alerts and notifications, the reference tables (departments, tests, forms, facilities, antibiotics), the
  * accounts and roles, the record of each file import ({@code import_batch}: section 5d, "Retention of staged
- * content", keeps the load's own record without an end date), and the stored reference releases
+ * content", keeps the load's own record without an end date), the stored reference releases
  * ({@code reference_release}: section 5e (a), every release of every reference list is stored once and never changed,
- * so what a list said on any day can be read back; append-only, class B), and the reference tables those releases are
- * projected onto from step M6.4: {@code organism_group}, {@code organism} and {@code resistance_marker} (stable rows,
- * one per code, never deleted; retired instead) and {@code resistance_marker_group} (one complete set per markers
- * release, never updated or deleted). A test checks that each is a table the
+ * so what a list said on any day can be read back; append-only, class B), the write manifest of loads
+ * ({@code import_write}: section 5c (l), which results each load inserted and each reverse deleted, kept without an end
+ * date; append-only, class B), and the reference tables the stored releases are projected onto from step M6.4:
+ * {@code organism_group}, {@code organism} and {@code resistance_marker} (stable rows, one per code, never deleted;
+ * retired instead) and {@code resistance_marker_group} (one complete set per markers release, never updated or
+ * deleted). A test checks that each is a table the
  * migrations create, so a renamed table cannot leave a stale name behind. The staged rows of a load ({@code import_row})
  * are not refused: they are copies of what a file held, and stage 5's {@code import-staging} target
  * ({@code ImportStagingRetention}, not built yet) removes them after their keeping time.
@@ -175,6 +177,7 @@ class RetentionTargetsArchitectureTest {
             "user_department_role",
             "import_batch",
             "reference_release",
+            "import_write",
             "organism_group",
             "organism",
             "resistance_marker",
@@ -255,6 +258,8 @@ class RetentionTargetsArchitectureTest {
         assertThat(REFUSED_TABLES).contains("import_batch").doesNotContain("import_row");
         // Stage 6 (unit M6-U1b, merged with main-app/design at 591107c4): every stored reference release is kept.
         assertThat(REFUSED_TABLES).contains("reference_release", "antibiotic", "facility");
+        // Stage 5 (unit S5-U3, merged with main-app/design at 4fffd575): the write manifest of loads is kept.
+        assertThat(REFUSED_TABLES).contains("import_write");
         // Stage 6 (unit M6-U2a, merged with main-app/design at 20f833c7; Erratum 4 to section 5d's interim rule): the
         // organism and marker reference tables are kept.
         assertThat(REFUSED_TABLES)

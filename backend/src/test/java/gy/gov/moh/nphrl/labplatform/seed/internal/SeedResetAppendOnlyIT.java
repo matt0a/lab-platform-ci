@@ -222,10 +222,16 @@ class SeedResetAppendOnlyIT {
         assertThat(report.components())
                 .extracting(SyntheticSeeder.ComponentReport::name)
                 .containsSubsequence("qc", SyntheticSeeder.HISTORY);
-        assertThat(report.summary())
-                .endsWith("; history: deleted " + before.get(HISTORY_TABLE) + " " + HISTORY_TABLE + " rows, "
-                        + before.get(ORPHAN_TABLE) + " " + ORPHAN_TABLE + " rows, " + before.get(LINKED_TABLE) + " "
-                        + LINKED_TABLE + " rows");
+        // Every seeded entry in the list's order: the real class B tables first (stage 5's import_write since S5.9a,
+        // which holds no synthetic row here), then the fixtures.
+        List<String> history = new ArrayList<>();
+        before.forEach((table, rows) -> history.add(rows + " " + table + " rows"));
+        assertThat(history)
+                .endsWith(
+                        before.get(HISTORY_TABLE) + " " + HISTORY_TABLE + " rows",
+                        before.get(ORPHAN_TABLE) + " " + ORPHAN_TABLE + " rows",
+                        before.get(LINKED_TABLE) + " " + LINKED_TABLE + " rows");
+        assertThat(report.summary()).endsWith("; history: deleted " + String.join(", ", history));
         // After the completed reset: the two fixtures nothing reseeds hold no synthetic row and keep their other row;
         // the reseeded one holds the new seed's rows.
         assertThat(syntheticCount(HISTORY_TABLE)).isZero();
@@ -238,9 +244,17 @@ class SeedResetAppendOnlyIT {
         // In every seeded entry, no row from before the reset is left (keys read from the catalogue, not assumed to be
         // id).
         for (ClassB entry : seeded) {
+            Set<String> previous = keysBefore.get(entry.table());
+            if (previous.isEmpty()) {
+                // A real entry the seed never writes (stage 5's import_write, S5.9a): empty before, empty after.
+                assertThat(allKeys(entry.table()))
+                        .as(entry.table() + ", empty before the reset")
+                        .isEmpty();
+                continue;
+            }
             assertThat(allKeys(entry.table()))
                     .as("rows of " + entry.table() + " from before the reset")
-                    .doesNotContainAnyElementsOf(keysBefore.get(entry.table()));
+                    .doesNotContainAnyElementsOf(previous);
         }
         // Plan 5d (d) part 5, the real entries: every row present is synthetic (the non-synthetic counts are those of
         // before) and refers to a parent the new seed wrote. Not vacuous here: the reseeded fixture's key was checked.
@@ -747,10 +761,15 @@ class SeedResetAppendOnlyIT {
                 List<String> parents = owner.sql("SELECT " + key.parentKeyText() + join)
                         .query(String.class)
                         .list();
-                assertThat(parents)
-                        .as("rows of " + entry.table() + " pointing at a parent from before the reset (" + key.name()
-                                + ")")
-                        .doesNotContainAnyElementsOf(before.parentKeys().get(key.name()));
+                var earlier = before.parentKeys().get(key.name());
+                if (!earlier.isEmpty()) {
+                    // With no parent row before the reset (stage 5's import_write, S5.9a: the seed writes no load),
+                    // there is nothing an old row could point at; the non-synthetic check above still ran.
+                    assertThat(parents)
+                            .as("rows of " + entry.table() + " pointing at a parent from before the reset ("
+                                    + key.name() + ")")
+                            .doesNotContainAnyElementsOf(earlier);
+                }
                 checked.put(key.name(), (long) parents.size());
             }
         }

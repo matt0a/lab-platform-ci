@@ -19,12 +19,26 @@ record ClinicalSeedData(List<Patient> patients, List<Sample> samples, List<Resul
         results = List.copyOf(results);
     }
 
+    /** The lists' sizes only: the rows hold patient codes and accession numbers (register item 143). */
+    @Override
+    public String toString() {
+        return "ClinicalSeedData[patients=" + patients.size() + ", samples=" + samples.size() + ", results="
+                + results.size() + "]";
+    }
+
     /**
      * A coded {@code patient} row: no identifiers, only sex, age band and region.
      *
      * @param createdAt when the patient's first sample was received
      */
-    record Patient(UUID id, String patientCode, String sex, String ageBand, int region, Instant createdAt) {}
+    record Patient(UUID id, String patientCode, String sex, String ageBand, int region, Instant createdAt) {
+
+        /** The row's id only, never the patient code (register item 143). */
+        @Override
+        public String toString() {
+            return "Patient[id=" + id + "]";
+        }
+    }
 
     /**
      * A {@code sample} row; {@code created_at} is {@code receivedAt} (registered on receipt).
@@ -40,7 +54,14 @@ record ClinicalSeedData(List<Patient> patients, List<Sample> samples, List<Resul
             Instant collectedAt,
             Instant receivedAt,
             String priority,
-            int day) {}
+            int day) {
+
+        /** The row's id only, never the accession number (register item 143). */
+        @Override
+        public String toString() {
+            return "Sample[id=" + id + "]";
+        }
+    }
 
     /**
      * A {@code result} row, entered by the department's data-entry login with status {@code ENTERED}.

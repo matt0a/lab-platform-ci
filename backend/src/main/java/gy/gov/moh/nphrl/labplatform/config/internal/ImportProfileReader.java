@@ -223,7 +223,8 @@ final class ImportProfileReader {
                     field.required(),
                     field.enumCodes(),
                     field.enumLabels(),
-                    field.pattern()));
+                    field.pattern(),
+                    field.integer()));
         }
         columns.add(Column.of(test + "." + RELEASED_AT_FIELD, RELEASED_AT_FIELD, ColumnType.DATE_TIME, true));
         return columns;

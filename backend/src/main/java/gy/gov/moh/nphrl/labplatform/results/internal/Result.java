@@ -87,7 +87,10 @@ public class Result {
     @Column(name = "released_at")
     private Instant releasedAt;
 
-    /** Every MVP row is synthetic (plan §2.3); the main app will set this from the data source. */
+    /**
+     * True by default (every typed MVP row is synthetic, plan §2.3); a loaded result takes its load's flag through the
+     * constructor that names it (S5.9b), never this default.
+     */
     @Column(name = "is_synthetic", nullable = false, updatable = false)
     private boolean synthetic = true;
 
@@ -121,6 +124,35 @@ public class Result {
             JsonNode attributes,
             UUID enteredBy,
             Instant enteredAt) {
+        this(
+                sampleId,
+                departmentId,
+                sampleReceivedAt,
+                testDefinitionId,
+                formSchemaId,
+                value,
+                attributes,
+                enteredBy,
+                enteredAt,
+                true);
+    }
+
+    /**
+     * As {@link #Result(UUID, UUID, Instant, UUID, UUID, ResultValue, JsonNode, UUID, Instant)}, with the row's
+     * {@code is_synthetic} given rather than left to the default (plan S5.9b: a loaded result takes its load's flag).
+     */
+    public Result(
+            UUID sampleId,
+            UUID departmentId,
+            Instant sampleReceivedAt,
+            UUID testDefinitionId,
+            UUID formSchemaId,
+            ResultValue value,
+            JsonNode attributes,
+            UUID enteredBy,
+            Instant enteredAt,
+            boolean synthetic) {
+        this.synthetic = synthetic;
         this.sampleId = Objects.requireNonNull(sampleId, "sampleId");
         this.departmentId = Objects.requireNonNull(departmentId, "departmentId");
         this.receivedAt = Objects.requireNonNull(sampleReceivedAt, "sampleReceivedAt");

@@ -84,6 +84,8 @@ public record ImportProjection(List<Field> fields, Optional<NotImportable> refus
      *     else empty
      * @param enumLabels for {@link Kind#ENUM}: code to its configured label; else empty
      * @param pattern for {@link Kind#CODE}: its reviewed pattern; else null
+     * @param integer true for a field of JSON type {@code integer}, an enum of integer codes (the RPR titre)
+     *     included: a row's value for it is written as an integral JSON number (main-application plan S5.7)
      */
     public record Field(
             String name,
@@ -91,7 +93,8 @@ public record ImportProjection(List<Field> fields, Optional<NotImportable> refus
             boolean required,
             List<String> enumCodes,
             Map<String, String> enumLabels,
-            String pattern) {
+            String pattern,
+            boolean integer) {
 
         public Field {
             Objects.requireNonNull(name, "name");
