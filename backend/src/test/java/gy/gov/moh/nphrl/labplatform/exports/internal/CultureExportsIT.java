@@ -117,8 +117,13 @@ class CultureExportsIT extends SamplesAndResultsApiSupport {
     private static final Pattern ACCESSION = Pattern.compile("NPHRL-[0-9]{6}-[0-9]{4}");
     private static final String WORD_JOINER = String.valueOf((char) 0x2060);
 
-    /** The organism code no form version lists (A3). */
-    private static final String UNLISTED_ORGANISM = "ZZ_UNLISTED_ORGANISM";
+    /**
+     * An organism code in the organism list that the isolate's form version does not list (A3). Since migration R5 ("the
+     * organism key on isolates", step M6.5) every isolate's code is in the organism list, so the case is a listed code
+     * that a test-only form version of this class leaves out ({@link #cultureVersionWithout}); no other culture of this
+     * class names it.
+     */
+    private static final String UNLISTED_ORGANISM = "MORGANELLA_MORGANII";
 
     /** Klebsiella pneumoniae's label in the later form version this class stores (A3). */
     private static final String LATER_LABEL = "Klebsiella pneumoniae, later form label";
@@ -293,14 +298,15 @@ class CultureExportsIT extends SamplesAndResultsApiSupport {
     /**
      * Eight cultures in a week, two outside it (one minute before its first day, at the start of the day after): three
      * isolates in position order, one isolate, no-growth, contaminated and rejected rows, an incomplete screen, an
-     * organism named by a later form version, an organism no version lists, an "other" specimen with a site, and the
-     * Guyana day edges.
+     * organism named by a later form version, an organism its form version does not list, an "other" specimen with a
+     * site, and the Guyana day edges.
      */
     @Test
     void bothFormatsHoldEveryCultureWithItsIsolatesAndNothingElse(CapturedOutput output) throws Exception {
         LocalDate d0 = nextWindow();
         LocalDate last = d0.plusDays(6);
         UUID later = laterCultureVersion();
+        UUID withoutUnlisted = cultureVersionWithout(UNLISTED_ORGANISM);
         List<Stored> stored = new ArrayList<>();
         stored.add(culture(
                 d0.atStartOfDay(GUYANA).toInstant().minusSeconds(60), patient("F"), "GPH", "BLOOD", null, "NO_GROWTH"));
@@ -320,7 +326,8 @@ class CultureExportsIT extends SamplesAndResultsApiSupport {
         stored.add(culture(at(d0, 12), patient("U"), "NARH", "OTHER", "WOUND", "REJECTED"));
         stored.add(cultureOn(
                 later, at(d0.plusDays(1), 9), patient("F"), "GPH", "BLOOD", null, "ORGANISM_ISOLATED", kp(true)));
-        stored.add(culture(
+        stored.add(cultureOn(
+                withoutUnlisted,
                 at(d0.plusDays(1), 10),
                 patient("F"),
                 "NARH",
@@ -1573,6 +1580,59 @@ class CultureExportsIT extends SamplesAndResultsApiSupport {
                 .param("version", version)
                 .param("schema", JSON.writeValueAsString(schema))
                 .param("checksum", "e".repeat(64))
+                .param("current", current)
+                .update();
+        return id;
+    }
+
+    /**
+     * A version of the culture form that does not list {@code organism}, stored for this class's database only (never
+     * the test's current version), as {@link #laterCultureVersion()} stores its copy: the current schema without the
+     * organism in the organism list's {@code enum}, {@code x-enum-labels} and {@code x-enum-groups}, and without its
+     * {@code x-panel-exclusions} key. Since migration R5 ("the organism key on isolates", step M6.5) an isolate's code
+     * must be in the organism list, so "an organism its form version does not list" is a code of the organism list that
+     * the isolate's stored version leaves out. Returns its id.
+     */
+    private UUID cultureVersionWithout(String organism) {
+        UUID test = cultureTest();
+        UUID current = jdbc.sql("SELECT current_form_schema_id FROM test_definition WHERE id = :id")
+                .param("id", test)
+                .query(UUID.class)
+                .single();
+        String schemaText = jdbc.sql("SELECT CAST(schema AS text) FROM form_schema WHERE id = :id")
+                .param("id", current)
+                .query(String.class)
+                .single();
+        ObjectNode schema = (ObjectNode) JSON.readTree(schemaText);
+        ObjectNode entry = (ObjectNode) schema.at("/properties/isolates/items/properties/organism");
+        tools.jackson.databind.node.ArrayNode codes = (tools.jackson.databind.node.ArrayNode) entry.get("enum");
+        for (int i = codes.size() - 1; i >= 0; i--) {
+            if (codes.get(i).asString().equals(organism)) {
+                codes.remove(i);
+            }
+        }
+        ((ObjectNode) entry.get("x-enum-labels")).remove(organism);
+        ((ObjectNode) entry.get("x-enum-groups")).remove(organism);
+        JsonNode exclusions = schema.at("/properties/isolates/items/properties/susceptibility/x-panel-exclusions");
+        if (exclusions.isObject()) {
+            ((ObjectNode) exclusions).remove(organism);
+        }
+        int version = jdbc.sql("SELECT max(version) + 1 FROM form_schema WHERE test_definition_id = :test")
+                .param("test", test)
+                .query(Integer.class)
+                .single();
+        UUID id = UuidV7.next();
+        jdbc.sql("""
+                        INSERT INTO form_schema
+                            (id, department_id, test_definition_id, version, schema, ui, checksum, created_at)
+                        SELECT :id, department_id, test_definition_id, :version, CAST(:schema AS jsonb), ui,
+                               :checksum, now()
+                          FROM form_schema WHERE id = :current
+                        """)
+                .param("id", id)
+                .param("version", version)
+                .param("schema", JSON.writeValueAsString(schema))
+                .param("checksum", "f".repeat(64))
                 .param("current", current)
                 .update();
         return id;

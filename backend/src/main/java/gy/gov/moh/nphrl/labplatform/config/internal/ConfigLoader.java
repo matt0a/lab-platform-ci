@@ -1,16 +1,22 @@
 package gy.gov.moh.nphrl.labplatform.config.internal;
 
+import gy.gov.moh.nphrl.labplatform.config.IsolateVocabularies;
+import gy.gov.moh.nphrl.labplatform.config.IsolateVocabularies.Vocabulary;
 import gy.gov.moh.nphrl.labplatform.config.ReferenceKind;
 import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.DepartmentFile;
 import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.FormVersion;
+import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.ReleaseFile;
 import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.TestFile;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
 import gy.gov.moh.nphrl.labplatform.shared.SyntheticProfiles;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.SmartInitializingSingleton;
@@ -142,6 +148,7 @@ class ConfigLoader implements SmartInitializingSingleton {
         checkEveryDepartmentHasAFile(files);
         int newTests = 0;
         int newVersions = 0;
+        List<IsolateTest> isolateTests = new ArrayList<>();
         for (DepartmentFile file : files.departments()) {
             Department department = departments
                     .findByCode(file.code())
@@ -162,6 +169,9 @@ class ConfigLoader implements SmartInitializingSingleton {
                     updateTest(file.code(), test, testFile);
                 }
                 newVersions += writeVersions(file.code(), test, testFile, now);
+                if (testFile.isolatesField() != null) {
+                    isolateTests.add(new IsolateTest(file.code(), test, testFile));
+                }
             }
         }
         // Main-application plan, stage 6: the one ordered path over every kind read as releases, in this same
@@ -169,6 +179,9 @@ class ConfigLoader implements SmartInitializingSingleton {
         // written count is the distinct rows the path created, updated or restored across every release it processed
         // (5e (a), "What the start reports").
         ReferenceReleaseLoader.Loaded loaded = releaseLoader.load(files, now);
+        // Stage 6, M6.5, after the projection: every published form version with isolates against the current
+        // organism and antibiotic releases.
+        checkFormsAgainstReleases(files, isolateTests);
         int facilitiesWritten = loaded.written()
                 .getOrDefault(ReferenceKind.FACILITIES, Set.of())
                 .size();
@@ -184,6 +197,88 @@ class ConfigLoader implements SmartInitializingSingleton {
                 facilitiesWritten,
                 files.antibiotics().antibiotics().size(),
                 antibioticsWritten);
+    }
+
+    /** A test whose form versions hold isolates (Microbiology's culture), as this load wrote it. */
+    private record IsolateTest(String department, TestDefinition test, TestFile file) {}
+
+    /**
+     * Stage 6, step M6.5, after the projection of the reference releases: every organism code of every published form
+     * version of a test with isolates is in the current organism release, and every antibiotic on a panel of those
+     * versions is in the current antibiotic release. It covers the isolates written before migration R5's key ("the
+     * organism key on isolates", added {@code NOT VALID}, never validated by a migration): result entry and the seed
+     * take an isolate's organism code from a form version only, so a form version's list inside the organism list puts
+     * every such code there too. Checked on the files the load read, which are the published versions.
+     */
+    private void checkFormsAgainstReleases(ConfigFiles files, List<IsolateTest> isolateTests) {
+        if (isolateTests.isEmpty()) {
+            return;
+        }
+        ReleaseFile organismRelease = currentRelease(files, ReferenceKind.ORGANISMS);
+        ReleaseFile antibioticRelease = currentRelease(files, ReferenceKind.ANTIBIOTICS);
+        Set<String> organismCodes = organismRelease.lists().get(ReferenceFields.TargetList.ORGANISM);
+        Set<String> antibioticCodes = antibioticRelease.lists().get(ReferenceFields.TargetList.ANTIBIOTIC);
+        for (IsolateTest isolateTest : isolateTests) {
+            Map<Integer, UUID> stored = new TreeMap<>();
+            schemas.findByTestDefinitionIdOrderByVersionAsc(isolateTest.test().getId())
+                    .forEach(schema -> stored.put(schema.getVersion(), schema.getId()));
+            for (FormVersion version : isolateTest.file().versions().values()) {
+                Vocabulary vocabulary = IsolateVocabularyParser.parse(
+                        Objects.requireNonNull(stored.get(version.version()), "stored form version"),
+                        version.version(),
+                        version.schema(),
+                        isolateTest.file().isolatesField());
+                for (IsolateVocabularies.Organism organism : vocabulary.organisms()) {
+                    if (!organismCodes.contains(organism.code())) {
+                        throw new ConfigLoadException(formOrganismMissing(
+                                isolateTest.department(),
+                                isolateTest.file().code(),
+                                version.version(),
+                                organism.code(),
+                                organismRelease.number()));
+                    }
+                }
+                for (IsolateVocabularies.Panel panel :
+                        vocabulary.antibioticPanels().panels()) {
+                    for (String antibiotic : panel.antibiotics()) {
+                        if (!antibioticCodes.contains(antibiotic)) {
+                            throw new ConfigLoadException(formAntibioticMissing(
+                                    isolateTest.department(),
+                                    isolateTest.file().code(),
+                                    version.version(),
+                                    antibiotic,
+                                    antibioticRelease.number()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** The current (highest) release of {@code kind}, which the form check needs. */
+    private static ReleaseFile currentRelease(ConfigFiles files, ReferenceKind kind) {
+        List<ReleaseFile> releases = files.releases(kind);
+        if (releases.isEmpty()) {
+            throw new ConfigLoadException("A published form version holds isolates, but the " + kind.fileStem()
+                    + " list has no release: " + ReferenceReleaseReader.currentFile(kind) + " is missing.");
+        }
+        return releases.getLast();
+    }
+
+    /** A published form version lists an organism the current organism release does not hold (M6.5). */
+    static String formOrganismMissing(String department, String test, int version, String code, int release) {
+        return "Form version " + version + " of department " + department + ", test " + test + ", lists organism "
+                + code + ", which is not in release " + release + " of organisms, the current organism list. Every"
+                + " organism of a published form version needs its code in the organism list: add it in a new"
+                + " release.";
+    }
+
+    /** A published form version has, on a panel, an antibiotic the current antibiotic release does not hold (M6.5). */
+    static String formAntibioticMissing(String department, String test, int version, String code, int release) {
+        return "Form version " + version + " of department " + department + ", test " + test + ", has antibiotic "
+                + code + " on a panel, which is not in release " + release + " of antibiotics, the current antibiotic"
+                + " list. Every antibiotic of a published form version needs its code in the antibiotic list: add it"
+                + " in a new release.";
     }
 
     /**
