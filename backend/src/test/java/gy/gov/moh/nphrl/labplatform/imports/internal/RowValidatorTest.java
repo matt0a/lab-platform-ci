@@ -24,6 +24,7 @@ import gy.gov.moh.nphrl.labplatform.shared.CanonicalJson;
 import gy.gov.moh.nphrl.labplatform.shared.logging.IdentifierScrubber;
 import java.io.IOException;
 import java.io.InputStream;
+import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -291,6 +292,42 @@ class RowValidatorTest {
             assertThat(row.problems()).containsExactly(new RowProblem("result", RowCode.NOT_AN_ALLOWED_VALUE));
             assertThat(row.attributes().has("result")).isFalse();
         }
+    }
+
+    /**
+     * A field that already has its problem is taken out of the attributes even if a value was left in for it (code
+     * review of unit S5-U3, 7b; confirm round, suggestion 2): the reader never leaves one today, so the candidate is
+     * built by hand, with the titre's clock time ({@code 1:08} as Excel stores it) still in the attributes beside
+     * {@link RowCode#CHANGED_TO_A_TIME}. The form refuses that value, but the problem is not reported twice (exactly one
+     * problem: the case runs through the skip of an already settled field, not the ordinary path, which would add a
+     * second), and the value is in neither the attributes nor the stored values.
+     */
+    @Test
+    void aValueLeftInForAFieldThatAlreadyHasItsProblemIsTakenOut() {
+        ImportProfile profile = profile("syphilis_rpr");
+        ResultForm form = forms.form("serology", "syphilis_rpr");
+        CorpusSamples.Sample sample = CorpusSamples.SEROLOGY.get(0);
+        ObjectNode attributes = JSON.createObjectNode()
+                .put("result", "REACTIVE")
+                .put("titre", new BigDecimal("0.0472"))
+                .put("kit_lot", "RPR-2611");
+        assertThat(forms.validate(form, attributes))
+                .as("the form refuses the value left in, so only the skip can keep it out")
+                .extracting(AttributeError::pointer)
+                .containsOnly("/titre");
+        Candidate candidate = new Candidate(
+                2, sample.accessionNo(), attributes, null, List.of(new RowProblem("titre", RowCode.CHANGED_TO_A_TIME)));
+
+        ValidatedRow row = validator.validate(profile, form, List.of(candidate)).getFirst();
+
+        assertThat(row.problems()).containsExactly(new RowProblem("titre", RowCode.CHANGED_TO_A_TIME));
+        assertThat(row.sample()).as("the sample was found").isNotNull();
+        assertThat(row.attributes().has("titre")).isFalse();
+        assertThat(row.storedValues().has("titre")).isFalse();
+        assertThat(row.storedValues().get("result").asString())
+                .as("the other fields stay")
+                .isEqualTo("REACTIVE");
+        assertThat(row.storedValues().get("kit_lot").asString()).isEqualTo("RPR-2611");
     }
 
     // ==== the release time ====

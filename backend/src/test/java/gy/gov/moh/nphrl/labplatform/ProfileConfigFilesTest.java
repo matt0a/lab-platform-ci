@@ -163,6 +163,35 @@ class ProfileConfigFilesTest {
         assertThat(demo.getProperty("springdoc.swagger-ui.enabled")).isNull();
     }
 
+    /**
+     * The retention job's schedule (main-application plan M4.16a): no shipped file sets it, so the record's default
+     * (03:45 Guyana time, pinned by {@code RetentionPropertiesTest}) runs in every deployment, and no shipped file sets a
+     * keeping time either (they are the Director's, S4-Q1: the record's defaults are assumptions to confirm). The test
+     * profile switches the job off, as it switches the purge of finished jobs off, so no run falls in the middle of a
+     * test.
+     */
+    @Test
+    void theRetentionScheduleIsTheDefaultEverywhereButOffInTheTestProfile() throws IOException {
+        for (String file : List.of("application.yaml", "application-dev.yaml", "application-demo.yaml")) {
+            PropertySource<?> shipped = load(file);
+            assertThat(shipped.getProperty("labplatform.retention.cron"))
+                    .as(file)
+                    .isNull();
+            assertThat(shipped.getProperty("labplatform.retention.projection-acks"))
+                    .as(file)
+                    .isNull();
+            assertThat(shipped.getProperty("labplatform.retention.import-staging"))
+                    .as(file)
+                    .isNull();
+        }
+
+        PropertySource<?> test = load("application-test.yaml");
+        assertThat(test.getProperty("labplatform.retention.cron")).hasToString("-");
+        assertThat(test.getProperty("labplatform.jobs.purge-cron"))
+                .as("switched off together with the purge of finished jobs")
+                .hasToString("-");
+    }
+
     @Test
     void testProfileEnablesTheDescriptionButNotSwaggerUi() throws IOException {
         PropertySource<?> test = load("application-test.yaml");

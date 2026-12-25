@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 import gy.gov.moh.nphrl.labplatform.LabPlatformApplication;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -20,6 +21,11 @@ import org.springframework.boot.SpringApplication;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.DefaultResourceLoader;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
+import org.springframework.core.io.ResourceLoader;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -71,6 +77,12 @@ class ConfigLoaderStartupIT {
                   -- S3b.13: so is the antibiotic list (no result names an antibiotic in this database).
                   IF to_regclass('public.antibiotic') IS NOT NULL THEN
                     DELETE FROM antibiotic;
+                  END IF;
+                  -- Main-application plan, stage 6, M6.1: the releases last (later steps clear their reference tables
+                  -- before this line). This container's one account is its superuser, so the class B revokes on
+                  -- reference_release do not stop the delete. Their audit rows stay: no test here counts them.
+                  IF to_regclass('public.reference_release') IS NOT NULL THEN
+                    DELETE FROM reference_release;
                   END IF;
                 END $$""");
     }
@@ -358,12 +370,249 @@ class ConfigLoaderStartupIT {
         }
     }
 
+    // ---- main-application plan, stage 6, M6.2b, case (j): no release stored yet (S = 0) ----
+
+    /**
+     * When no release is stored yet (S = 0, the first start of a kind), there is no step 3: release 1 is processed first,
+     * and a stored row whose code release 1 does not hold is refused in S3b.13's words (5e (a), "When no release is
+     * stored yet"; Erratum E22). This container's one account is its superuser, so the configuration rows and the
+     * releases can be cleared; on the shared database release 1 is stored and the runtime account cannot remove it. The
+     * case starts the application first, because only a start migrates this container, and passes alone or in any order.
+     */
+    @Test
+    void aStoredRowOutsideRelease1IsRefusedWhenNoReleaseIsStored() throws SQLException {
+        start(null).close();
+        removeConfigRows();
+        execute("INSERT INTO antibiotic (code, name, aware_group, active)"
+                + " VALUES ('TSZ', 'Test antibiotic Z (illustrative)', 'ACCESS', true)");
+        assertThat(query("SELECT count(*)::text FROM reference_release WHERE kind = 'ANTIBIOTICS'"))
+                .as("S = 0")
+                .containsExactly("0");
+        assertThat(query("SELECT code || '|' || coalesce(release_id::text, 'null') FROM antibiotic"))
+                .containsExactly("TSZ|null");
+
+        Throwable failure = catchThrowable(() -> start(null).close());
+
+        assertThat(causes(failure))
+                .anySatisfy(cause -> assertThat(cause)
+                        .isInstanceOf(ConfigLoadException.class)
+                        .hasMessage("Antibiotic TSZ is in the database but missing from antibiotics.json. Antibiotics"
+                                + " are never removed (results and older form versions keep them): set \"active\":"
+                                + " false instead."));
+        assertThat(query("SELECT count(*)::text FROM reference_release WHERE kind = 'ANTIBIOTICS'"))
+                .containsExactly("0");
+        assertThat(query("SELECT code FROM antibiotic")).containsExactly("TSZ");
+    }
+
+    /**
+     * No release stored and two release files (S = 0, N = 2), the stored row's code in release 2 only: the row is
+     * checked against release 1, and the refusal names release 1, not the current file, followed by the kind's second
+     * sentence (draft Erratum 2 to 5e, E32, New (3)); for antibiotics, then for facilities, each on a database cleared
+     * as the case above clears it. Nothing is written.
+     */
+    @Test
+    void aRowInRelease2OnlyIsRefusedNamingRelease1WhenNoReleaseIsStoredAndTwoFilesExist() throws SQLException {
+        start(null).close();
+        removeConfigRows();
+        ConfigTree antibiotics = ConfigTree.copyOfRealConfig(temp.resolve("antibiotics"))
+                .addRelease(
+                        "antibiotics",
+                        file -> ((ArrayNode) file.get("antibiotics"))
+                                .addObject()
+                                .put("code", "TST")
+                                .put("name", "Test antibiotic (illustrative)")
+                                .put("aware", "RESERVE")
+                                .put("active", true));
+        execute("INSERT INTO antibiotic (code, name, aware_group, active)"
+                + " VALUES ('TST', 'Test antibiotic (illustrative)', 'RESERVE', true)");
+
+        Throwable antibioticFailure =
+                catchThrowable(() -> start(antibiotics.location()).close());
+
+        assertThat(causes(antibioticFailure))
+                .anySatisfy(cause -> assertThat(cause)
+                        .isInstanceOf(ConfigLoadException.class)
+                        .hasMessage("Antibiotic TST is in the database but missing from release 1 of antibiotics."
+                                + " Antibiotics are never removed (results and older form versions keep them): set"
+                                + " \"active\": false instead."));
+        assertThat(query("SELECT count(*)::text FROM reference_release")).containsExactly("0");
+        assertThat(query("SELECT code FROM antibiotic")).containsExactly("TST");
+
+        removeConfigRows();
+        ConfigTree facilities = ConfigTree.copyOfRealConfig(temp.resolve("facilities"))
+                .addRelease(
+                        "facilities",
+                        file -> ((ArrayNode) file.get("facilities"))
+                                .addObject()
+                                .put("code", "TST-F")
+                                .put("name", "Test facility (illustrative)")
+                                .put("region", 4)
+                                .put("active", true));
+        execute("INSERT INTO facility (id, code, name, region, active) VALUES"
+                + " ('01900000-0000-7000-8000-0000000003f2', 'TST-F', 'Test facility (illustrative)', 4, true)");
+
+        Throwable facilityFailure =
+                catchThrowable(() -> start(facilities.location()).close());
+
+        assertThat(causes(facilityFailure))
+                .anySatisfy(cause -> assertThat(cause)
+                        .isInstanceOf(ConfigLoadException.class)
+                        .hasMessage("Facility TST-F is in the database but missing from release 1 of facilities."
+                                + " Facilities are never removed (samples keep them): set \"active\": false to stop"
+                                + " offering one."));
+        assertThat(query("SELECT count(*)::text FROM reference_release")).containsExactly("0");
+        assertThat(query("SELECT code FROM facility")).containsExactly("TST-F");
+    }
+
+    // ---- the upgrade path every existing database takes (unit M6-U1b's review, round 1) ----
+
+    /**
+     * The null rule's main case (5e (a)): a database that ran before migrations R2 and R3 holds antibiotic and facility
+     * rows with no release id and no display order, and no stored release (S = 0). Made here on this container (its
+     * superuser): a first start, then the release ids and orders set to null and the releases deleted. The next start
+     * gives every row release 1's id and, for antibiotics, its index in the file; it counts nothing as new or changed,
+     * and release 1's new audit rows count 0, 0 and 0.
+     */
+    @Test
+    void anUpgradedDatabaseGetsRelease1WithoutCountingAnyRow(CapturedOutput output) throws SQLException {
+        start(null).close();
+        execute("UPDATE antibiotic SET display_order = NULL, release_id = NULL");
+        execute("UPDATE facility SET release_id = NULL");
+        execute("DELETE FROM reference_release");
+        assertThat(query("SELECT count(*)::text FROM reference_release")).containsExactly("0");
+        String lastAudit = query("SELECT coalesce(max(occurred_at)::text, '-infinity') FROM audit_event")
+                .getFirst();
+        int before = output.getAll().length();
+
+        start(null).close();
+
+        assertThat(output.getAll().substring(before))
+                .contains("10 facilities (0 new or changed), 17 antibiotics (0 new or changed)");
+        List<String> antibioticFile = new ArrayList<>();
+        for (JsonNode entry : ConfigTree.copyOfRealConfig(temp)
+                .read(ConfigFileReader.ANTIBIOTICS_FILE)
+                .get("antibiotics")) {
+            antibioticFile.add(entry.get("code").asString() + "|" + antibioticFile.size() + "|r1");
+        }
+        assertThat(query("""
+                        SELECT a.code || '|' || a.display_order || '|r' || r.release FROM antibiotic a
+                          JOIN reference_release r ON r.id = a.release_id ORDER BY a.display_order"""))
+                .as("every antibiotic has release 1's id and its index in the file")
+                .containsExactlyElementsOf(antibioticFile);
+        List<String> facilitiesOfRelease1 = query("""
+                SELECT count(*)::text FROM facility f JOIN reference_release r ON r.id = f.release_id
+                 WHERE NOT f.is_synthetic AND r.release = 1 AND r.kind = 'FACILITIES'""");
+        assertThat(facilitiesOfRelease1).as("every facility has release 1's id").containsExactly("10");
+        assertThat(query("""
+                        SELECT diff->>'kind' || ' ' || (diff->>'release') || ' ' || (diff->>'added') || '/'
+                               || (diff->>'changed') || '/' || (diff->>'retired')
+                          FROM audit_event WHERE action = 'REFERENCE_RELEASE_LOADED' AND occurred_at > '%s'::timestamptz
+                         ORDER BY diff->>'kind'""".formatted(lastAudit)))
+                .as("release 1's new audit rows count nothing")
+                .containsExactly("ANTIBIOTICS 1 0/0/0", "FACILITIES 1 0/0/0");
+    }
+
+    // ---- the reference text scan at a start (unit M6-U1a's reviews) ----
+
+    /**
+     * A missing word list stops the start before any release file is read (the reader loads the list first, on every
+     * read, whether or not a release file exists). The list is hidden from the start by a resource
+     * loader that does not find it at its classpath location (the list is read from the application's classpath, never
+     * from the configuration location). Nothing is written.
+     */
+    @Test
+    void aMissingWordListStopsTheStartWithItsFixedMessage(CapturedOutput output) throws Exception {
+        Throwable failure = withWordList(
+                null, loader -> catchThrowable(() -> start(null, loader).close()));
+
+        assertThat(causes(failure))
+                .anySatisfy(cause -> assertThat(cause)
+                        .isInstanceOf(ConfigLoadException.class)
+                        .hasMessage(ReferenceTextScan.listMissing(ReferenceTextScan.WORD_LIST)));
+        assertThat(output.getAll()).contains("APPLICATION FAILED TO START");
+        assertThat(snapshot()).as("nothing written").isEmpty();
+    }
+
+    /** An empty word list (comments only) stops the start in the same way. */
+    @Test
+    void anEmptyWordListStopsTheStartWithItsFixedMessage() throws Exception {
+        Path empty = Files.writeString(temp.resolve("empty-word-list.txt"), "# no word at all\n\n");
+
+        Throwable failure = withWordList(
+                empty, loader -> catchThrowable(() -> start(null, loader).close()));
+
+        assertThat(causes(failure))
+                .anySatisfy(cause -> assertThat(cause)
+                        .isInstanceOf(ConfigLoadException.class)
+                        .hasMessage(ReferenceTextScan.listEmpty(ReferenceTextScan.WORD_LIST)));
+        assertThat(snapshot()).as("nothing written").isEmpty();
+    }
+
+    /**
+     * A scan hit at a start: the whole failure report on the console carries the scan's fixed message and never the text
+     * found (unit M6-U1a's privacy review, note 8). The note under test holds a listed word and a marker phrase.
+     */
+    @Test
+    void aScanHitStopsTheStartAndTheReportHoldsNoTextOfTheFile(CapturedOutput output) throws Exception {
+        ConfigTree tree = ReferenceReleaseReaderTest.freshMarkers(temp);
+        tree.addRelease("markers", MarkersFixture.release(tree))
+                .addRelease("markers", MarkersFixture.noteOnly("Marks the first-line agents, wording QX7Z."));
+        // Release 2, the current file, holds the hit; release 1 (now its history copy) is clean.
+        String expected = ReferenceTextScan.refused(
+                gy.gov.moh.nphrl.labplatform.config.ReferenceKind.MARKERS, 2, "/x-release/note", CURRENT_MARKERS);
+
+        Throwable failure = catchThrowable(() -> start(tree.location()).close());
+
+        assertThat(causes(failure))
+                .anySatisfy(cause -> assertThat(cause)
+                        .isInstanceOf(ConfigLoadException.class)
+                        .hasMessage(expected));
+        assertThat(output.getAll())
+                .contains("APPLICATION FAILED TO START")
+                .contains(expected)
+                .doesNotContain("QX7Z")
+                .doesNotContain("Marks the first-line agents");
+        assertThat(snapshot()).as("nothing written").isEmpty();
+    }
+
+    private static final String CURRENT_MARKERS = "reference/markers.json";
+
+    /**
+     * Runs {@code work} on a start whose resource loader answers the word list's location
+     * ({@link ReferenceTextScan#WORD_LIST_LOCATION}) with {@code list} (null: a resource that does not exist) and every
+     * other location as the default loader does, with the application's own class loader. Only resources change: a
+     * swapped class loader would break the start elsewhere (proxies of package-private repositories, found at the first
+     * run of this case).
+     */
+    private static <T> T withWordList(Path list, java.util.function.Function<ResourceLoader, T> work) {
+        ResourceLoader loader = new DefaultResourceLoader(ConfigLoaderStartupIT.class.getClassLoader()) {
+            @Override
+            public Resource getResource(String location) {
+                if (!location.equals(ReferenceTextScan.WORD_LIST_LOCATION)) {
+                    return super.getResource(location);
+                }
+                return list == null
+                        ? new ClassPathResource("config/reference/no-such-word-list.txt", getClassLoader())
+                        : new FileSystemResource(list);
+            }
+        };
+        return work.apply(loader);
+    }
+
     // ---- helpers ----
 
     /** Starts the application in the test profile; {@code location} null = the packaged configuration. */
     private static ConfigurableApplicationContext start(String location) {
+        return start(location, null);
+    }
+
+    /** The same, with {@code resourceLoader} (null: Spring's default) as the application's resource loader. */
+    private static ConfigurableApplicationContext start(String location, ResourceLoader resourceLoader) {
         SpringApplication application = new SpringApplication(LabPlatformApplication.class);
         application.setRegisterShutdownHook(false);
+        if (resourceLoader != null) {
+            application.setResourceLoader(resourceLoader);
+        }
         List<String> args = new ArrayList<>(List.of(
                 "--spring.profiles.active=test",
                 "--spring.datasource.url=" + POSTGRES.getJdbcUrl(),

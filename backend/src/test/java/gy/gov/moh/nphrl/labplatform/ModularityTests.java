@@ -48,6 +48,28 @@ class ModularityTests {
     }
 
     /**
+     * The retention module (main-application plan, section 5d, part (g); step M4.16a): it depends on {@code identity}
+     * and {@code shared} only (its declared set), and no module depends on it, because a retention target implements
+     * {@code shared.RetentionTarget} and reads no setting: "no arrow into retention".
+     */
+    @Test
+    void noModuleDependsOnTheRetentionModule() {
+        ApplicationModule retention = modules.getModuleByName("retention").orElseThrow();
+
+        assertThat(modules.stream().filter(module -> !module.equals(retention)))
+                .isNotEmpty()
+                .allSatisfy(
+                        module -> assertThat(module.getAllDependencies(modules).contains(retention))
+                                .as("%s depends on the retention module", module.getIdentifier())
+                                .isFalse());
+        // The module really does use the two it declares (so its declared set is not vacuous).
+        assertThat(retention.getAllDependencies(modules).containsModuleNamed("identity"))
+                .isTrue();
+        assertThat(retention.getAllDependencies(modules).containsModuleNamed("shared"))
+                .isTrue();
+    }
+
+    /**
      * Plan S5.3: the imports module may depend on exactly identity, config, jobs, shared, results and accessioning;
      * never on audit, files or analytics (figures after a load are analytics' own concern). {@link #verifiesModularStructure}
      * holds the module to its declaration; this holds the declaration to the plan.

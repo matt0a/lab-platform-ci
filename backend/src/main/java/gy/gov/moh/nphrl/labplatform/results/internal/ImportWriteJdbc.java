@@ -31,7 +31,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  *
  * <p><b>A reverse does not trust the manifest alone</b> (privacy review of unit S5-U3, note 4): {@link #lockLive}
  * also reads whether each result still looks like one the load wrote (the load's test, no {@code recorded_event_id},
- * the load's flag); one that does not counts as changed, so the reverse is refused.
+ * the load's flag, and its entry time equal to the time of the load's row for it; what the four can and cannot tell
+ * apart: {@link #LOCK_LIVE}); one that does not counts as changed, so the reverse is refused.
  *
  * <p>The manifest is class B (append-only by grants, section 5d (d)): this class only inserts into it and reads it.
  * It holds ids, versions, a time and the flag; never a value, an accession number or a row number.
@@ -80,16 +81,33 @@ class ImportWriteJdbc {
 
     /**
      * The live results among them, locked until the end of the transaction, with their versions and whether each
-     * still looks like a result the load wrote: the load's test, no event (a loaded result publishes none) and the
-     * load's flag.
+     * still looks like a result the load wrote, by four conditions: the load's test; no event (a loaded result
+     * publishes none); the load's flag; and an {@code entered_at} equal to the {@code written_at} of the load's own
+     * {@code INSERTED} row for it ({@code insertNew} writes both from one instant, truncated to the microsecond that
+     * both {@code timestamptz} columns keep, so the two are equal exactly; confirm round of unit S5-U3).
+     *
+     * <p><b>What the four catch:</b> a manifest row that names a typed result entered since V18 (it carries its
+     * event), a result of another test or of the other flag, or a result whose {@code entered_at} is not the
+     * {@code written_at} of the row that names it: an event-less result (seeded, from before V18, or written by another
+     * load's accept) named by a row written at any other instant. <b>What they cannot tell apart:</b> an event-less
+     * result of the same test and flag whose {@code entered_at} is, to the microsecond, the naming row's
+     * {@code written_at}: a row forged by someone who writes the manifest as its owner and copies the result's entry
+     * time. This is defence in depth only: the application writes manifest rows through {@code insertNew} alone, from
+     * ids it has just saved.
      */
     private static final String LOCK_LIVE = """
-            SELECT id, version,
-                   (test_definition_id = :test AND recorded_event_id IS NULL AND is_synthetic = :synthetic) AS loaded
-              FROM result
-             WHERE id = ANY(:ids) AND department_id = :department AND department_id = ANY(:allowed)
-             ORDER BY id
-               FOR UPDATE
+            SELECT r.id, r.version,
+                   (r.test_definition_id = :test AND r.recorded_event_id IS NULL AND r.is_synthetic = :synthetic
+                    AND EXISTS (SELECT 1
+                                  FROM import_write iw
+                                 WHERE iw.batch_id = :batch AND iw.result_id = r.id AND iw.action = 'INSERTED'
+                                   AND iw.written_at = r.entered_at
+                                   AND iw.department_id = :department AND iw.department_id = ANY(:allowed)))
+                       AS loaded
+              FROM result r
+             WHERE r.id = ANY(:ids) AND r.department_id = :department AND r.department_id = ANY(:allowed)
+             ORDER BY r.id
+               FOR UPDATE OF r
             """;
 
     /**
@@ -198,12 +216,13 @@ class ImportWriteJdbc {
 
     /**
      * The live results among {@code ids}, locked {@code FOR UPDATE}, with their versions now and whether each still
-     * looks like a result of {@code context}'s load.
+     * looks like a result of {@code context}'s load (the four conditions of {@link #LOCK_LIVE}, and their limit).
      */
     List<Locked> lockLive(ImportBatchContext context, List<UUID> ids) {
         UUID[] allowed = requireJobScope(context.departmentId());
         return jdbc.sql(LOCK_LIVE)
                 .param("ids", ids.toArray(UUID[]::new))
+                .param("batch", context.batchId())
                 .param("department", context.departmentId())
                 .param("allowed", allowed)
                 .param("test", context.testDefinitionId())
@@ -250,7 +269,7 @@ class ImportWriteJdbc {
 
     /**
      * A live result locked by a reverse: its version now, and whether it still looks like one the load wrote (the
-     * load's test, no event, the load's flag).
+     * load's test, no event, the load's flag, entered when the load's row for it was written).
      */
     record Locked(UUID resultId, long version, boolean loaded) {
 

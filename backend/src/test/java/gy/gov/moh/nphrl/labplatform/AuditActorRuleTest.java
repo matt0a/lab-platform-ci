@@ -18,16 +18,20 @@ import static org.mockito.Mockito.withSettings;
 import gy.gov.moh.nphrl.labplatform.accessioning.SampleRegistered;
 import gy.gov.moh.nphrl.labplatform.alerts.NotificationAcknowledged;
 import gy.gov.moh.nphrl.labplatform.audit.internal.AuditLogProbe;
+import gy.gov.moh.nphrl.labplatform.config.ReferenceReleaseLoaded;
 import gy.gov.moh.nphrl.labplatform.exports.ExportGenerated;
 import gy.gov.moh.nphrl.labplatform.identity.ReadAudited;
 import gy.gov.moh.nphrl.labplatform.results.ResultRecorded;
 import gy.gov.moh.nphrl.labplatform.shared.AuditedEvent;
 import gy.gov.moh.nphrl.labplatform.shared.EventCodes;
+import gy.gov.moh.nphrl.labplatform.shared.RetentionPurged;
+import gy.gov.moh.nphrl.labplatform.shared.RetentionSource;
 import gy.gov.moh.nphrl.labplatform.testsupport.MainOutput;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.RecordComponent;
 import java.sql.Types;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
@@ -69,10 +73,17 @@ class AuditActorRuleTest {
 
     /**
      * The reviewed list of system events: every event type whose {@code systemAllowed()} is true, each with its reason (no
-     * person asked for it). Empty in M4.5. M4.16a adds {@code shared.RetentionPurged}; stage 5 adds
-     * {@code imports.ImportBatchSwept} and stage 6 {@code config.ReferenceReleaseLoaded}, each in its own step.
+     * person asked for it). Empty in M4.5; M4.16a added {@code shared.RetentionPurged} and stage 6's M6.1
+     * {@code config.ReferenceReleaseLoaded}; stage 5 adds {@code imports.ImportBatchSwept} in its own step.
      */
-    static final Map<Class<? extends AuditedEvent>, String> SYSTEM_EVENT_TYPES = Map.ofEntries();
+    static final Map<Class<? extends AuditedEvent>, String> SYSTEM_EVENT_TYPES = Map.ofEntries(
+            Map.entry(
+                    RetentionPurged.class,
+                    "a purge by the daily retention job, by JobMaintenance, or by M3's reaper: no person asked for it"),
+            Map.entry(
+                    ReferenceReleaseLoaded.class,
+                    "a reference release loaded from the reviewed configuration files at start-up: no person asked"
+                            + " for it"));
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
@@ -93,7 +104,8 @@ class AuditActorRuleTest {
                         ResultRecorded.class,
                         NotificationAcknowledged.class,
                         ExportGenerated.class,
-                        ReadAudited.class);
+                        ReadAudited.class,
+                        RetentionPurged.class);
     }
 
     @Test
@@ -160,9 +172,30 @@ class AuditActorRuleTest {
 
     @Test
     void everyListedSystemEventsSourceIsACode() {
-        // Vacuous while the list is empty (M4.5); M4.16a's RetentionPurged is the first listed type.
+        // M4.16a's RetentionPurged is the first listed type, so this is no longer vacuous.
+        assertThat(SYSTEM_EVENT_TYPES).isNotEmpty();
         assertThat(sourceFindings(List.copyOf(SYSTEM_EVENT_TYPES.keySet()), PublishedEventsArchitectureTest.fixtures()))
                 .isEmpty();
+    }
+
+    /**
+     * M4.16a: {@code RetentionPurged}'s source comes from its {@code origin}, so one fixture (the shared map holds one
+     * per class) shows one value only. Every {@link RetentionSource} value is built here through the record's public
+     * constructor: each is a system event with no actor and a source that is a code.
+     */
+    @Test
+    void everyRetentionSourceGivesARetentionPurgedACodeAsItsSource() {
+        assertThat(RetentionSource.values()).isNotEmpty();
+        for (RetentionSource origin : RetentionSource.values()) {
+            RetentionPurged event =
+                    new RetentionPurged(UUID.randomUUID(), Instant.EPOCH, "planted-target", Instant.EPOCH, 0L, origin);
+
+            assertThat(event.systemAllowed()).as(origin.name()).isTrue();
+            assertThat(event.actorId()).as(origin.name()).isNull();
+            assertThat(EventCodes.requireCode(event.source(), "source"))
+                    .as(origin.name())
+                    .isEqualTo(origin.code());
+        }
     }
 
     @Test

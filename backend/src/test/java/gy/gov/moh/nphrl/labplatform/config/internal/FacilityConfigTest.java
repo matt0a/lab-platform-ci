@@ -122,6 +122,39 @@ class FacilityConfigTest {
         assertThat(text).contains("\"x-illustrative\"").contains("Illustrative until the head of Microbiology");
     }
 
+    /**
+     * Since stage 6's M6.3 the facility list is release 1 of the kind facilities: the file needs its release header
+     * (plan 5e (a)), read by {@code ReferenceReleaseReader} before the list's entries.
+     */
+    @Test
+    void aFacilityListWithoutItsReleaseHeaderFails() {
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp)
+                .edit(ConfigFileReader.FACILITIES_FILE, file -> file.remove("x-release"));
+
+        assertThatThrownBy(() -> read(tree))
+                .isInstanceOf(ConfigLoadException.class)
+                .hasMessage(ReferenceReleaseReader.headerMissing(ConfigFileReader.FACILITIES_FILE));
+    }
+
+    static Stream<Arguments> malformedFacilityHeaders() {
+        return Stream.of(
+                Arguments.of("not an object", (Consumer<ObjectNode>) file -> file.put("x-release", "release 1")),
+                Arguments.of("a number that is text", (Consumer<ObjectNode>)
+                        file -> ((ObjectNode) file.get("x-release")).put("number", "1")),
+                Arguments.of("a missing note", (Consumer<ObjectNode>)
+                        file -> ((ObjectNode) file.get("x-release")).remove("note")));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("malformedFacilityHeaders")
+    void aFacilityListWithAMalformedReleaseHeaderFails(String name, Consumer<ObjectNode> change) {
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp).edit(ConfigFileReader.FACILITIES_FILE, change);
+
+        assertThatThrownBy(() -> read(tree))
+                .isInstanceOf(ConfigLoadException.class)
+                .hasMessage(ReferenceReleaseReader.headerShape(ConfigFileReader.FACILITIES_FILE));
+    }
+
     // ---- department flags ----
 
     @Test
@@ -316,6 +349,22 @@ class FacilityConfigTest {
                     .isInstanceOf(ConfigLoadException.class)
                     .hasMessage("A facility needs a name of at most 200 characters: facility GPH in facilities.json.");
         }
+    }
+
+    /**
+     * Not blank by the reference text scan's normalised copy (draft Erratum 2 to 5e, E42, a named change of this
+     * reader test): a name that is empty, only spaces, only no-break spaces or only a zero-width space is refused with
+     * the name message, unchanged. The last two pass {@code String.isBlank()}, the check before unit M6-U1b's second
+     * batch.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"", "   ", "\u00A0\u00A0", "\u200B"})
+    void aFacilityNameBlankInItsNormalisedCopyFails(String blank) {
+        ConfigTree tree = editFacilities(list -> ((ObjectNode) list.get(0)).put("name", blank));
+
+        assertThatThrownBy(() -> read(tree))
+                .isInstanceOf(ConfigLoadException.class)
+                .hasMessage("A facility needs a name of at most 200 characters: facility GPH in facilities.json.");
     }
 
     @Test

@@ -79,6 +79,16 @@ class DataAccessArchitectureTest {
     private static final String ROLLUP_BUILDS = "gy.gov.moh.nphrl.labplatform.analytics.internal.RollupBuilds";
     private static final String EVENT_REGISTRY_MAINTENANCE =
             "gy.gov.moh.nphrl.labplatform.analytics.internal.EventRegistryMaintenance";
+
+    /**
+     * The daily retention job (main-application plan, section 5d, part (g); step M4.16a), on both lists. As a system
+     * scope entry point: below. As native SQL: one {@code SELECT pg_try_advisory_xact_lock(hashtextextended(:lockName,
+     * 0))} per target and run, inside the target's own transaction, in the job's system scope; it reads no table and no
+     * department data and returns a yes or no; the targets' deletions are their own entries. Proven by
+     * {@code RetentionJobIT} (two runs at once: the second skips the locked target).
+     */
+    private static final String RETENTION_JOB = "gy.gov.moh.nphrl.labplatform.retention.internal.RetentionJob";
+
     private static final String ROLLUP_UPDATE_LISTENER =
             "gy.gov.moh.nphrl.labplatform.analytics.internal.RollupUpdateListener";
     private static final String QC_BACKFILL = "gy.gov.moh.nphrl.labplatform.qc.internal.QcBackfill";
@@ -104,11 +114,19 @@ class DataAccessArchitectureTest {
      * reason {@code qc-backfill}; it evaluates every department's stored QC readings at startup and after a seed, one
      * test per transaction, through the JPA entities) and the event registry recovery (S2.4b:
      * {@code EventRegistryMaintenance}, reason {@code registry-resubmit}; it reads and updates only the publication
-     * registry, and redelivered events run in their listeners' own department task scopes). Every addition is a
-     * reviewed change to this list.
+     * registry, and redelivered events run in their listeners' own department task scopes) and the daily retention job
+     * (main-application plan M4.16a: {@code RetentionJob}, reason {@code retention}; it runs every registered retention
+     * target, each in a transaction of its own, and every target deletes only its own old rows across departments by
+     * design). Every addition is a reviewed change to this list.
      */
     static final Set<String> SYSTEM_SCOPE_ALLOW_LIST = Set.of(
-            DEV_USER_SEEDER, CONFIG_LOADER, SYNTHETIC_SEEDER, ROLLUP_BUILDS, QC_BACKFILL, EVENT_REGISTRY_MAINTENANCE);
+            DEV_USER_SEEDER,
+            CONFIG_LOADER,
+            SYNTHETIC_SEEDER,
+            ROLLUP_BUILDS,
+            QC_BACKFILL,
+            EVENT_REGISTRY_MAINTENANCE,
+            RETENTION_JOB);
 
     /**
      * Sample registration (S1.8): inserts a shared, non-department patient with {@code ON CONFLICT DO NOTHING}
@@ -309,6 +327,16 @@ class DataAccessArchitectureTest {
     private static final String JOB_MAINTENANCE = "gy.gov.moh.nphrl.labplatform.jobs.internal.JobMaintenance";
 
     /**
+     * The retention target {@code projection-acks} (main-application plan M4.16a): one
+     * {@code DELETE FROM projection_ack WHERE completed_at < :cutoff AND department_id = ANY(:allowed)}, in the retention
+     * job's transaction, refused outside a transaction or a system scope; {@code allowed} is every department (read from
+     * {@code department}, reference data), as a system scope covers them all. A pending acknowledgement is never deleted.
+     * It returns a count only. Proven by {@code RetentionJobIT}.
+     */
+    private static final String PROJECTION_ACK_RETENTION =
+            "gy.gov.moh.nphrl.labplatform.analytics.internal.ProjectionAckRetention";
+
+    /**
      * A load's row (main-application plan 5c (d), S5.3): inserts a load, reads it, and moves its status by the one
      * compare-and-set {@code UPDATE}. Every statement carries {@code department_id = :department AND department_id =
      * ANY(:allowed)} after {@code ImportScope.requireDepartment} (a transaction; a user scope that sees the department,
@@ -372,6 +400,8 @@ class DataAccessArchitectureTest {
             ALERT_RECIPIENT_LOOKUP,
             JDBC_JOB_QUEUE,
             JOB_MAINTENANCE,
+            RETENTION_JOB,
+            PROJECTION_ACK_RETENTION,
             IMPORT_BATCH_JDBC,
             IMPORT_ROW_JDBC,
             SYNTHETIC_LOADS_JDBC,

@@ -1,9 +1,15 @@
 package gy.gov.moh.nphrl.labplatform.config.internal;
 
+import gy.gov.moh.nphrl.labplatform.config.ApprovingRole;
 import gy.gov.moh.nphrl.labplatform.config.DepartmentDashboards.Dashboard;
 import gy.gov.moh.nphrl.labplatform.config.NumericRanges;
 import gy.gov.moh.nphrl.labplatform.config.QcConfigDirectory;
+import gy.gov.moh.nphrl.labplatform.config.ReferenceKind;
+import java.time.LocalDate;
+import java.util.Collections;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.SortedMap;
@@ -17,17 +23,33 @@ import tools.jackson.databind.JsonNode;
  * @param departments one per {@code departments/<code>.json}, ordered by code
  * @param facilities the facility list of {@code facilities.json} (S3b.2), in file order
  * @param antibiotics the antibiotic reference list of {@code antibiotics.json} (S3b.13)
+ * @param releases the parsed releases of every kind the loader reads as releases (main-application plan, stage 6,
+ *     5e (a) step 1; M6.1), by kind, each list in ascending release number from 1 with no gap, the current file last;
+ *     a kind with no file has an empty list, a kind not yet read as releases has no entry
  */
-record ConfigFiles(List<DepartmentFile> departments, List<FacilityFile> facilities, AntibioticListFile antibiotics) {
+record ConfigFiles(
+        List<DepartmentFile> departments,
+        List<FacilityFile> facilities,
+        AntibioticListFile antibiotics,
+        Map<ReferenceKind, List<ReleaseFile>> releases) {
 
     ConfigFiles {
         departments = List.copyOf(departments);
         facilities = List.copyOf(facilities);
         Objects.requireNonNull(antibiotics, "antibiotics");
+        // EnumMap's copy constructor refuses an empty map that is not an EnumMap, so copy entry by entry.
+        EnumMap<ReferenceKind, List<ReleaseFile>> copy = new EnumMap<>(ReferenceKind.class);
+        releases.forEach((kind, files) -> copy.put(kind, List.copyOf(files)));
+        releases = Collections.unmodifiableMap(copy);
     }
 
     Optional<DepartmentFile> department(String code) {
         return departments.stream().filter(d -> d.code().equals(code)).findFirst();
+    }
+
+    /** The parsed releases of {@code kind}, oldest first; empty for a kind with no file or not read as releases. */
+    List<ReleaseFile> releases(ReferenceKind kind) {
+        return releases.getOrDefault(kind, List.of());
     }
 
     /** Number of tests over all departments. */
@@ -215,4 +237,44 @@ record ConfigFiles(List<DepartmentFile> departments, List<FacilityFile> faciliti
      * @param active true if the current culture form version may use it
      */
     record AntibioticFile(String code, String name, String awareGroup, boolean active) {}
+
+    /**
+     * One release file of a reference kind, current or history, as {@link ReferenceReleaseReader} read and checked it
+     * (main-application plan, stage 6, 5e (a); M6.1).
+     *
+     * @param number the release number (the file's {@code x-release.number}; for a history copy also its name's)
+     * @param path the file's path below the configuration location, for messages
+     * @param content the whole file, header included (stored as the release's content); must not be modified
+     * @param checksum lower-case hexadecimal SHA-256 of the file's canonical JSON
+     * @param codes the codes of the release's entries in file order (for the "leaves out" check); empty for code maps
+     */
+    record ReleaseFile(
+            ReferenceKind kind,
+            int number,
+            String path,
+            ReleaseHeader header,
+            JsonNode content,
+            String checksum,
+            List<String> codes) {
+
+        ReleaseFile {
+            Objects.requireNonNull(kind, "kind");
+            Objects.requireNonNull(path, "path");
+            Objects.requireNonNull(header, "header");
+            Objects.requireNonNull(content, "content");
+            Objects.requireNonNull(checksum, "checksum");
+            codes = List.copyOf(codes);
+        }
+    }
+
+    /**
+     * A release file's {@code x-release} header (5e (a)).
+     *
+     * @param approvedByRole the role the header names: the approver when {@code confirmed}, otherwise the list's
+     *     source or compiler (a closed list; never a personal name)
+     * @param confirmed false for a provisional list
+     * @param note at most 500 characters
+     */
+    record ReleaseHeader(
+            int number, ApprovingRole approvedByRole, LocalDate approvedOn, boolean confirmed, String note) {}
 }

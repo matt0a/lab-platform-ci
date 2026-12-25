@@ -206,7 +206,8 @@ class ImportedResultsService implements ImportedResults {
                 missing++;
             } else {
                 // Moved since the load wrote it, or not a result the load could have written (another test, an
-                // event, another flag): the manifest is not trusted alone (privacy review of unit S5-U3, note 4).
+                // event, another flag, entered at another instant than its manifest row was written): the manifest
+                // is not trusted alone (privacy review of unit S5-U3, note 4; confirm round, finding 3).
                 if (now.version() != written.version() || !now.loaded()) {
                     changed++;
                 }

@@ -66,9 +66,16 @@ public interface ImportedResults {
     /**
      * Deletes the results the load inserted, all or nothing (plan 5c (g), S5.9b). If every one still exists at the
      * version the load wrote, still looks like a result the load wrote (the load's test, no {@code recorded_event_id},
-     * the load's flag) and no {@code alert_event} or {@code result_isolate} row refers to it, they are deleted with
-     * their components and one {@code DELETED} manifest row per result is written (the {@code INSERTED} rows stay: the
+     * the load's flag, and an {@code entered_at} equal to the {@code written_at} of the load's {@code INSERTED} row
+     * for it) and no {@code alert_event} or {@code result_isolate} row refers to it, they are deleted with their
+     * components and one {@code DELETED} manifest row per result is written (the {@code INSERTED} rows stay: the
      * manifest is only added to). Otherwise nothing is written, and the answer counts why.
+     *
+     * <p>The manifest is not trusted alone, but the check has a limit: it refuses a manifest row naming a typed result
+     * entered since V18, a result of another test or flag, or a result entered at another instant than the row naming
+     * it was written; it cannot tell a result this load wrote from an event-less one (seeded, or from before V18) of
+     * the same test and flag whose entry time is exactly the naming row's time, as a row forged by the manifest's owner
+     * could make it. The application writes manifest rows only in {@link #insertNew}, from ids it has just saved.
      *
      * @throws org.springframework.security.access.AccessDeniedException outside a department task scope of exactly the
      *     context's department, or in one without {@code RESULT_ENTER}, before any statement
@@ -82,7 +89,7 @@ public interface ImportedResults {
      *
      * @param deleted the results deleted (0 when refused)
      * @param changed results whose version moved since the load wrote them (a verification included), or that no
-     *     longer look like a result the load wrote (another test, an event, another flag)
+     *     longer look like a result the load wrote (another test, an event, another flag, another entry time)
      * @param missing results the load inserted that no longer exist
      * @param referenced results an {@code alert_event} or {@code result_isolate} row refers to
      */

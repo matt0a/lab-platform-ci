@@ -7,7 +7,8 @@ import java.util.UUID;
  * the main-application plan, section 5d, part (a)). Created bare in A27-U0 so that tracks 2 and 3 could compile their
  * events first; from step M4.5 (unit M4-C1b) the audit log applies the rule to every implementing event, and
  * {@code AuditActorRuleTest} checks every implementing record. Implemented today by {@code SampleRegistered},
- * {@code ResultRecorded}, {@code NotificationAcknowledged}, {@code ExportGenerated} and {@code ReadAudited}.
+ * {@code ResultRecorded}, {@code NotificationAcknowledged}, {@code ExportGenerated} and {@code ReadAudited}, and, as
+ * the first system event (step M4.16a), {@link RetentionPurged}.
  *
  * <p><b>The actor rule.</b> An event that records a person's act carries that person as its actor, set by the producer
  * from the user who asked for the act (for work a request hands to a job: the user id the request put in the job's

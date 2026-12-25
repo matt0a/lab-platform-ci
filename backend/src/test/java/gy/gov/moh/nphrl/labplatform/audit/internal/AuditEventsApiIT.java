@@ -241,6 +241,46 @@ class AuditEventsApiIT extends DepartmentIsolationIT {
                 .isFalse();
     }
 
+    /**
+     * Main-application plan, stage 6, M6.1 (Erratum 1 to 5e, E9): a reference release's audit row, a system row of no
+     * department written by the configuration load, is read by the Admin and the Director (D55) and by no lab head.
+     * {@code ReferenceReleaseLoaderIT}'s first case pins that the loader writes exactly these columns. The action filter
+     * is parsed by name against {@code AuditAction}'s values, so without the value the request answers 400.
+     */
+    @Test
+    void theAdminAndTheDirectorSeeAReferenceReleaseRowWithNoActorAndNoDepartment() throws Exception {
+        LocalDate day = nextDay();
+        insert(
+                at(day, 9),
+                null,
+                "REFERENCE_RELEASE_LOADED",
+                "REFERENCE_RELEASE",
+                UUID.randomUUID(),
+                null,
+                """
+                {"kind": "MARKERS", "release": 1, "checksum": "%s", "added": 0, "changed": 0, "retired": 0,
+                 "approvedByRole": "BIOINFORMATICS_OFFICER", "approvedOn": "2026-12-21", "confirmed": false,
+                 "source": "config-load"}""".formatted("0".repeat(64)));
+        String query = AUDIT + "?action=REFERENCE_RELEASE_LOADED&from=" + day + "&to=" + day;
+
+        for (String reader : List.of(ADMIN, DIRECTOR)) {
+            JsonNode page = ok(reader, query);
+
+            assertThat(page.get("totalItems").asLong()).as(reader).isOne();
+            JsonNode row = items(page).getFirst();
+            assertThat(row.propertyNames()).as(reader).containsExactlyInAnyOrderElementsOf(ROW_FIELDS);
+            assertThat(row.get("action").asString()).isEqualTo("REFERENCE_RELEASE_LOADED");
+            assertThat(row.get("entityType").asString()).isEqualTo("REFERENCE_RELEASE");
+            assertThat(row.get("actor").isNull()).as("a system row: no actor").isTrue();
+            assertThat(row.get("department").isNull())
+                    .as("reference data: no department")
+                    .isTrue();
+        }
+        assertThat(getAs(HAEM_CHEM_HEAD, query).getResponse().getStatus())
+                .as("a lab head reads no audit row")
+                .isEqualTo(403);
+    }
+
     @Test
     void filtersByDepartmentActionAndGuyanaDaysCombine() throws Exception {
         LocalDate day = nextDay();

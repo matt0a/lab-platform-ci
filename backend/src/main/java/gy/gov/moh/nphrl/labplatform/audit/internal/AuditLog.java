@@ -2,6 +2,7 @@ package gy.gov.moh.nphrl.labplatform.audit.internal;
 
 import gy.gov.moh.nphrl.labplatform.accessioning.SampleRegistered;
 import gy.gov.moh.nphrl.labplatform.alerts.NotificationAcknowledged;
+import gy.gov.moh.nphrl.labplatform.config.ReferenceReleaseLoaded;
 import gy.gov.moh.nphrl.labplatform.exports.ExportGenerated;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContext;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
@@ -15,10 +16,12 @@ import gy.gov.moh.nphrl.labplatform.qc.QcRunReopened;
 import gy.gov.moh.nphrl.labplatform.results.ResultRecorded;
 import gy.gov.moh.nphrl.labplatform.shared.AuditedEvent;
 import gy.gov.moh.nphrl.labplatform.shared.EventCodes;
+import gy.gov.moh.nphrl.labplatform.shared.RetentionPurged;
 import gy.gov.moh.nphrl.labplatform.shared.UuidV7;
 import java.sql.Types;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.Locale;
 import java.util.UUID;
@@ -41,7 +44,8 @@ import tools.jackson.databind.node.ObjectNode;
  * and times only: never a patient code, an accession number or a result value.
  *
  * <p>Every event that implements {@link AuditedEvent} (today {@code SampleRegistered}, {@code ResultRecorded},
- * {@code NotificationAcknowledged}, {@code ExportGenerated} and {@code ReadAudited}) is written through
+ * {@code NotificationAcknowledged}, {@code ExportGenerated}, {@code ReadAudited} and, from M4.16a, the system event
+ * {@code RetentionPurged}) is written through
  * {@link #insertAudited}, which applies the actor rule of the main-application plan (section 5d, part (a); M4.5): the
  * event's own actor, or for a system event none and its {@code source()} in the {@code diff}.
  *
@@ -55,6 +59,20 @@ class AuditLog {
 
     /** Runs before any other synchronous listener, so later listeners see the audit row in the transaction. */
     static final int ORDER = 0;
+
+    /**
+     * The refusal of a {@code RetentionPurged} published inside a user's scope or a department task scope (M4.16a): a
+     * fixed text that names no department and no user.
+     */
+    static final String RETENTION_SCOPE_REFUSED =
+            "A retention purge is recorded only with no access scope open or in a system scope.";
+
+    /**
+     * A cutoff in a {@code diff}: UTC, six fractional digits, for example {@code 2026-03-01T02:00:00.000000Z}; the form
+     * of the purge function's {@code AUDIT_PURGED} rows (M4.2), so a reader of both reads one form.
+     */
+    static final DateTimeFormatter UTC_MICROS =
+            DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSS'Z'").withZone(ZoneOffset.UTC);
 
     private final JdbcClient jdbc;
     private final JsonMapper json;
@@ -298,6 +316,43 @@ class AuditLog {
                 diff);
     }
 
+    /**
+     * Main-application plan M4.16a, part (g): old rows of one retention target were purged, written in the purge's own
+     * transaction, so the purge and its row commit together. A system event under the actor rule: no actor (the
+     * {@code source} is the event's, {@code retention} or {@code jobs}), no department, no entity; entity type
+     * {@code RETENTION}; {@code diff} exactly {@code {"target", "cutoff", "rows", "source"}}, the cutoff as UTC text with
+     * six fractional digits, as the purge function writes its own ({@code AUDIT_PURGED}).
+     *
+     * <p>Recorded only with no access scope open (the finished-jobs purge) or in a system scope (the retention job);
+     * refused in a user's scope or a department task scope ({@link #RETENTION_SCOPE_REFUSED}; the privacy review of unit
+     * M4-C1c, round 1 note 7 and round 2 note 3): a purge is never a person's nor one department's work, and a row
+     * written from either would show as "System", with no department, on the audit page. Its publishers already refuse
+     * to run inside any access scope; this is the listener's own line.
+     */
+    @EventListener
+    @Order(ORDER)
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void on(RetentionPurged event) {
+        if (AccessContextHolder.current()
+                .map(context -> !(context.scope() instanceof ExecutionScope.SystemScope))
+                .orElse(false)) {
+            throw new IllegalStateException(RETENTION_SCOPE_REFUSED);
+        }
+        ObjectNode diff = json.createObjectNode();
+        diff.put("target", event.target());
+        diff.put("cutoff", UTC_MICROS.format(event.cutoff().truncatedTo(ChronoUnit.MICROS)));
+        diff.put("rows", event.rows());
+        insertAudited(
+                event,
+                event.eventId(),
+                event.occurredAt().truncatedTo(ChronoUnit.MICROS),
+                AuditAction.RETENTION_PURGED,
+                "RETENTION",
+                null,
+                null,
+                diff);
+    }
+
     private static void putTextOrNull(ObjectNode diff, String key, String value) {
         if (value == null) {
             diff.putNull(key);
@@ -364,6 +419,41 @@ class AuditLog {
         } catch (IllegalArgumentException notACode) {
             return false;
         }
+    }
+
+    /**
+     * Main-application plan, stage 6, 5e (f), step M6.1: one row per reference release stored for the first time, by the
+     * configuration load at start-up, in its transaction. A system event: no actor, no department; entity
+     * {@code REFERENCE_RELEASE}, the stored release's id; {@code diff} exactly {@code kind}, {@code release},
+     * {@code checksum}, {@code added}, {@code changed}, {@code retired}, {@code approvedByRole}, {@code approvedOn},
+     * {@code confirmed} and {@code source}. The listener builds the first nine; {@code source} (the event's
+     * {@code source()}, {@code config-load}) is added by {@link #insertAudited}, the actor rule's one place (M4.5;
+     * Erratum 1 to 5e, E13), which also refuses the row if the event type were not system-allowed. Codes, counts and a
+     * date only: no list content.
+     */
+    @EventListener
+    @Order(ORDER)
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void on(ReferenceReleaseLoaded event) {
+        ObjectNode diff = json.createObjectNode();
+        diff.put("kind", event.kind().name());
+        diff.put("release", event.release());
+        diff.put("checksum", event.checksum());
+        diff.put("added", event.added());
+        diff.put("changed", event.changed());
+        diff.put("retired", event.retired());
+        diff.put("approvedByRole", event.approvedByRole().name());
+        diff.put("approvedOn", event.approvedOn().toString());
+        diff.put("confirmed", event.confirmed());
+        insertAudited(
+                event,
+                event.eventId(),
+                event.occurredAt().truncatedTo(ChronoUnit.MICROS),
+                AuditAction.REFERENCE_RELEASE_LOADED,
+                "REFERENCE_RELEASE",
+                event.releaseId(),
+                null,
+                diff);
     }
 
     /**

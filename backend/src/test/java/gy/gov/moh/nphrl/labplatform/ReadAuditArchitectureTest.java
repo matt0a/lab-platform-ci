@@ -561,8 +561,10 @@ class ReadAuditArchitectureTest {
             + " demo and ci only), held in memory while the seed runs: built by ClinicalSeedGenerator or"
             + " MicroSeedGenerator and held by ClinicalSeed or MicroSeed, which pass its lists to SeedJdbc's batch"
             + " inserts and report their sizes; none of these logs it, puts it into text or into an exception message"
-            + " (SeedJdbc names only the nested row records; SyntheticSeeder's one log line prints counts), and it is"
-            + " never answered, so its generated toString() is printed nowhere";
+            + " (SeedJdbc names only the nested row records; SyntheticSeeder has two log calls, the completion line"
+            + " with the elapsed time, the anchor, the random seed, the cutoff and each component's row counts, and"
+            + " the fixed CLASS_B_REFUSED text, and neither prints a record), and it is never answered, so its"
+            + " generated toString() is printed nowhere";
 
     /**
      * Records with a net-caught component whose generated {@code toString()} prints it, each with why that is reviewed

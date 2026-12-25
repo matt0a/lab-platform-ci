@@ -479,7 +479,11 @@ class OpenApiSpecIT extends OpenApiSpecTestSupport {
                         "RESULTS_LISTED",
                         "RESULT_VIEWED",
                         // M4.2: written only by the database's purge function.
-                        "AUDIT_PURGED");
+                        "AUDIT_PURGED",
+                        // M4.16a: the retention job's and the jobs purge's records.
+                        "RETENTION_PURGED",
+                        // Main-application plan, stage 6, M6.1 (the client follows in M6.1c).
+                        "REFERENCE_RELEASE_LOADED");
         assertThat(operation.at("/parameters/2/schema/format").asString()).isEqualTo("date");
         assertThat(operation.at("/parameters/3/schema/format").asString()).isEqualTo("date");
 

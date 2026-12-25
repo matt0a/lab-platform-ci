@@ -16,6 +16,8 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   RESULTS_LISTED: 'Results listed',
   RESULT_VIEWED: 'Result viewed',
   AUDIT_PURGED: 'Old audit records removed',
+  RETENTION_PURGED: 'Old working records removed',
+  REFERENCE_RELEASE_LOADED: 'Reference list loaded',
 }
 
 /** The kinds of record the audit log names. */
@@ -27,6 +29,7 @@ const ENTITY_LABELS: Readonly<Record<string, string>> = {
   NOTIFICATION: 'Alert',
   EXPORT: 'Export',
   AUDIT_LOG: 'Audit log',
+  RETENTION: 'Retention',
 }
 
 /** `UPPER_SNAKE_CASE` in sentence case, for a code this screen does not know yet. */

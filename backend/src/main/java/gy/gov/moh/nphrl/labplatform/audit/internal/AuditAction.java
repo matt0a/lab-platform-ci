@@ -37,5 +37,17 @@ enum AuditAction {
      * {@code labplatform_audit_purge}, never by {@link AuditLog}: entity type {@code AUDIT_LOG}, no actor, no
      * department, {@code diff} {@code {"category", "cutoff", "rows", "source": "audit-purge"}}.
      */
-    AUDIT_PURGED
+    AUDIT_PURGED,
+    /**
+     * Old rows of one retention target were purged (main-application plan M4.16a), written by {@link AuditLog} for a
+     * {@code shared.RetentionPurged} event in the purge's own transaction: entity type {@code RETENTION}, no actor, no
+     * department, {@code diff} {@code {"target", "cutoff", "rows", "source"}} ({@code source} {@code retention}, or
+     * {@code jobs} for the purge of finished background jobs).
+     */
+    RETENTION_PURGED,
+    /**
+     * A reference release was stored for the first time at start-up (config, main-application plan stage 6, M6.1): a
+     * system event, no actor, no department, entity type {@code REFERENCE_RELEASE}. In {@link AuditCategory#SYSTEM}.
+     */
+    REFERENCE_RELEASE_LOADED
 }

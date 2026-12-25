@@ -2311,7 +2311,7 @@ export interface operations {
                 /** @description Department code, e.g. serology; without it, every department and the rows of none */
                 department?: string;
                 /** @description Only this action */
-                action?: "SAMPLE_REGISTERED" | "RESULT_RECORDED" | "QC_MEASUREMENT_RECORDED" | "QC_RUN_REJECT_RULES_ADDED" | "QC_RUN_REOPENED" | "QC_RUN_REJECTION_CLEARED" | "QC_CORRECTIVE_ACTION_RECORDED" | "NOTIFICATION_ACKNOWLEDGED" | "EXPORT_CREATED" | "SAMPLE_VIEWED" | "SAMPLE_LOOKED_UP" | "RESULTS_LISTED" | "RESULT_VIEWED" | "AUDIT_PURGED";
+                action?: "SAMPLE_REGISTERED" | "RESULT_RECORDED" | "QC_MEASUREMENT_RECORDED" | "QC_RUN_REJECT_RULES_ADDED" | "QC_RUN_REOPENED" | "QC_RUN_REJECTION_CLEARED" | "QC_CORRECTIVE_ACTION_RECORDED" | "NOTIFICATION_ACKNOWLEDGED" | "EXPORT_CREATED" | "SAMPLE_VIEWED" | "SAMPLE_LOOKED_UP" | "RESULTS_LISTED" | "RESULT_VIEWED" | "AUDIT_PURGED" | "RETENTION_PURGED" | "REFERENCE_RELEASE_LOADED";
                 /** @description First Guyana calendar day (inclusive) */
                 from?: string;
                 /** @description Last Guyana calendar day (inclusive); on or after from */

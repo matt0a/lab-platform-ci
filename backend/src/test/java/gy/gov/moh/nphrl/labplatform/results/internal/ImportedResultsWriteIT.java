@@ -50,8 +50,10 @@ import tools.jackson.databind.JsonNode;
  *   <li>delete is all or nothing: refused, writing nothing, when one result's version moved, one is missing, or an
  *       {@code alert_event} or a {@code result_isolate} row refers to one; delete removes the components;
  *   <li>delete does not trust the manifest alone: a forged {@code INSERTED} row naming a typed result that differs from
- *       a loaded one in one way (test, event, flag) refuses the reverse; the manifest holds one row per load, result
- *       and action (the unique constraint);
+ *       a loaded one in one way (test, event, flag, an entry time other than the row's time) refuses the reverse, and
+ *       the control shows what still passes (a row whose time copies the result's exactly); the load's own results
+ *       pass the time condition in every successful reverse here, so the two columns are written equal to the
+ *       microsecond; the manifest holds one row per load, result and action (the unique constraint);
  *   <li>insert's own refusals, each with its fixed text and nothing written;
  *   <li>the door (E73): each method runs in a department task scope of exactly the context's department holding
  *       {@code RESULT_ENTER} and is refused before any statement in a lab head's user scope of that department, in
@@ -320,15 +322,19 @@ class ImportedResultsWriteIT extends SamplesAndResultsApiSupport {
     enum Forged {
         ANOTHER_TEST,
         AN_EVENT,
-        ANOTHER_FLAG
+        ANOTHER_FLAG,
+        ANOTHER_ENTRY_TIME
     }
 
     /**
      * An {@code INSERTED} row naming a result the load did not write, written by the test as the owner (the
      * application writes manifest rows only through {@code insertNew}): a typed result of the same department, at
      * version 0, unreferenced, which differs from a loaded one in exactly one way (another test; a
-     * {@code recorded_event_id}, which typed entry sets and a load never does; the other flag). The reverse is refused
-     * as changed and deletes nothing: the typed result and the loaded one are both still there.
+     * {@code recorded_event_id}, which typed entry sets and a load never does; the other flag; or an
+     * {@code entered_at} one microsecond off the forged row's {@code written_at}, the confirm round's finding 3: an
+     * event-less result of the load's test and flag, as the data generator writes them). In the first three the
+     * forged row's {@code written_at} is the result's {@code entered_at}, so only the named condition differs. The
+     * reverse is refused as changed and deletes nothing: the typed result and the loaded one are both still there.
      */
     @ParameterizedTest(name = "{0}")
     @org.junit.jupiter.params.provider.EnumSource(Forged.class)
@@ -342,8 +348,10 @@ class ImportedResultsWriteIT extends SamplesAndResultsApiSupport {
                 case ANOTHER_TEST -> typedResult(sample(HAEM_CHEM, 2), creatinine, "{\"value\": 1.1}", null, true);
                 case AN_EVENT -> typedResult(sample(HAEM_CHEM, 2), glucose, "{\"value\": 5.4}", UuidV7.next(), true);
                 case ANOTHER_FLAG -> typedResult(sample(HAEM_CHEM, 2), glucose, "{\"value\": 5.4}", null, false);
+                case ANOTHER_ENTRY_TIME -> typedResult(sample(HAEM_CHEM, 2), glucose, "{\"value\": 5.4}", null, true);
             };
-            forgeInsertedRow(batch, typed);
+            Instant writtenAt = forged == Forged.ANOTHER_ENTRY_TIME ? TYPED_AT.plus(1, ChronoUnit.MICROS) : TYPED_AT;
+            forgeInsertedRow(batch, typed, writtenAt);
 
             Reversal reversal = imported.deleteInserted(context);
 
@@ -360,9 +368,11 @@ class ImportedResultsWriteIT extends SamplesAndResultsApiSupport {
     }
 
     /**
-     * The control of the case above: a forged row naming a result that looks loaded in all three ways (the load's
-     * test, no event, the load's flag) is deleted with the load's own. The check is those three conditions and nothing
-     * else, so the case above is refused for the condition it changes, not by its set-up.
+     * The control of the case above, and what the check still lets through (its stated limit, {@code ImportWriteJdbc}'s
+     * {@code LOCK_LIVE}): a forged row naming an event-less result of the load's test and flag, with a
+     * {@code written_at} copied exactly from the result's {@code entered_at}, looks loaded in all four ways and is
+     * deleted with the load's own. The check is those four conditions and nothing else, so the case above is refused
+     * for the condition it changes, not by its set-up.
      */
     @Test
     void aForgedRowNamingAResultThatLooksLoadedInEveryWayIsDeletedWithTheLoad() {
@@ -372,7 +382,7 @@ class ImportedResultsWriteIT extends SamplesAndResultsApiSupport {
                     context(batch, glucose, 1, userId(HAEM_CHEM_HEAD), userId(HAEM_CHEM_ENTRY), true);
             List<UUID> loaded = imported.insertNew(context, rows(List.of(sample(HAEM_CHEM, 1))));
             UUID lookalike = typedResult(sample(HAEM_CHEM, 2), glucose, "{\"value\": 5.4}", null, true);
-            forgeInsertedRow(batch, lookalike);
+            forgeInsertedRow(batch, lookalike, TYPED_AT);
 
             assertThat(imported.deleteInserted(context)).isEqualTo(new Reversal(2, 0, 0, 0));
             assertThat(liveResults(List.of(lookalike, loaded.getFirst()))).isZero();
@@ -394,7 +404,7 @@ class ImportedResultsWriteIT extends SamplesAndResultsApiSupport {
             UUID result = imported.insertNew(context, rows(List.of(sample(HAEM_CHEM, 1))))
                     .getFirst();
 
-            assertThatThrownBy(() -> forgeInsertedRow(batch, result))
+            assertThatThrownBy(() -> forgeInsertedRow(batch, result, TYPED_AT))
                     .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class)
                     .hasMessageContaining("import_write_batch_result_action_key");
             return null;
@@ -656,24 +666,28 @@ class ImportedResultsWriteIT extends SamplesAndResultsApiSupport {
                 .param("value", node.path(form.valueField()).decimalValue())
                 .param("attributes", attributes)
                 .param("enteredBy", userId(HAEM_CHEM_ENTRY))
-                .param("at", SqlFixtures.utc(RECEIVED.plus(2, ChronoUnit.HOURS)))
+                .param("at", SqlFixtures.utc(TYPED_AT))
                 .param("event", recordedEvent)
                 .param("synthetic", synthetic)
                 .update();
         return id;
     }
 
-    /** An {@code INSERTED} manifest row naming {@code result} at version 0, written by the test as the owner. */
-    private void forgeInsertedRow(UUID batch, UUID result) {
+    /**
+     * An {@code INSERTED} manifest row naming {@code result} at version 0, written at {@code writtenAt} by the test as
+     * the owner.
+     */
+    private void forgeInsertedRow(UUID batch, UUID result, Instant writtenAt) {
         jdbc.sql("""
                         INSERT INTO import_write (id, department_id, batch_id, operation_generation, result_id, action,
                                                   result_version, written_at, loaded_by, is_synthetic)
-                        VALUES (:id, :department, :batch, 1, :result, 'INSERTED', 0, now(), :loadedBy, true)
+                        VALUES (:id, :department, :batch, 1, :result, 'INSERTED', 0, :writtenAt, :loadedBy, true)
                         """)
                 .param("id", UuidV7.next())
                 .param("department", HAEM_CHEM)
                 .param("batch", batch)
                 .param("result", result)
+                .param("writtenAt", SqlFixtures.utc(writtenAt))
                 .param("loadedBy", userId(HAEM_CHEM_ENTRY))
                 .update();
     }
@@ -693,6 +707,9 @@ class ImportedResultsWriteIT extends SamplesAndResultsApiSupport {
     }
 
     private static final Instant RECEIVED = Instant.parse("2026-11-20T13:00:00Z");
+
+    /** The {@code entered_at} (and release time) of a result written by {@link #typedResult}. */
+    private static final Instant TYPED_AT = RECEIVED.plus(2, ChronoUnit.HOURS);
 
     /** A load row of {@code department} written by plain SQL (the manifest's key needs one). */
     private UUID batch(UUID department, boolean synthetic) {

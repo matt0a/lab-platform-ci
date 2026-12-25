@@ -77,7 +77,7 @@ import tools.jackson.databind.JsonNode;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 abstract class EarlyCaseSeedIT extends DepartmentIsolationIT {
 
-    // ---- the four lists of every timestamptz column (migrations V1 to V36) ----
+    // ---- the four lists of every timestamptz column (every migration: the column guard below compares them) ----
 
     /** Event time: no value after the end of the anchor day, and none later than the seed moment. */
     static final List<String> EVENT_TIME = List.of(
@@ -115,7 +115,9 @@ abstract class EarlyCaseSeedIT extends DepartmentIsolationIT {
             "rollup_build_progress.completed_at",
             "qc_backfill_progress.completed_at",
             "rollup_version.updated_at",
-            "projection_ack.completed_at");
+            "projection_ack.completed_at",
+            // Main-application plan, stage 6, M6.1: written by the configuration load at start-up.
+            "reference_release.loaded_at");
 
     /**
      * Live entry only: their tables stay empty after the seed and the backfill. The job queue (V36, plan M2.4) too: the
@@ -362,11 +364,36 @@ abstract class EarlyCaseSeedIT extends DepartmentIsolationIT {
         assertThat(count("SELECT count(*) FROM qc_measurement WHERE evaluated_at IS NULL"))
                 .as("the backfill evaluated every reading")
                 .isZero();
-        // On a fresh database every audit row was written in this run: the backfill's findings and the planted actions.
-        assertThat(jdbc.sql("SELECT DISTINCT action FROM audit_event")
+        // On a fresh database every audit row was written in this run: the backfill's findings and the planted actions,
+        // and (stage 6, M6.2) the start-up's reference release rows, checked apart below.
+        assertThat(jdbc.sql("SELECT DISTINCT action FROM audit_event WHERE action <> 'REFERENCE_RELEASE_LOADED'")
                         .query(String.class)
                         .list())
                 .containsExactlyInAnyOrder("QC_RUN_REJECT_RULES_ADDED", "QC_CORRECTIVE_ACTION_RECORDED");
+    }
+
+    /**
+     * Stage 6, M6.2: the start-up stored every shipped reference release and wrote one audit row for each, a system row
+     * (no actor, no department, {@code "source": "config-load"}). Their number equals the stored releases, so no later
+     * step that ships a release changes this case; their {@code occurred_at} is checked with every other audit row by
+     * the processing-time case above.
+     */
+    @Test
+    @Order(2)
+    void theReferenceReleaseRowsAreOnePerStoredReleaseEachASystemRow() {
+        long releases = count("SELECT count(*) FROM reference_release");
+        assertThat(releases).as("the shipped releases were stored").isPositive();
+        assertThat(count("SELECT count(*) FROM audit_event WHERE action = 'REFERENCE_RELEASE_LOADED'"))
+                .isEqualTo(releases);
+        assertThat(count("""
+                        SELECT count(*) FROM audit_event
+                         WHERE action = 'REFERENCE_RELEASE_LOADED'
+                           AND actor_id IS NULL AND department_id IS NULL AND diff->>'source' = 'config-load'
+                           AND entity_type = 'REFERENCE_RELEASE'
+                           AND entity_id IN (SELECT id FROM reference_release)
+                        """))
+                .as("each a system row of no department, naming its stored release")
+                .isEqualTo(releases);
     }
 
     // ---- live entry only, and no alert ----

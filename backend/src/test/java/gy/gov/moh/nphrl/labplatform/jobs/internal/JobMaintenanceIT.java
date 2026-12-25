@@ -5,16 +5,19 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 import gy.gov.moh.nphrl.labplatform.TestcontainersConfiguration;
+import gy.gov.moh.nphrl.labplatform.audit.internal.AuditLogSlice;
 import gy.gov.moh.nphrl.labplatform.config.SeededDepartments;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
 import gy.gov.moh.nphrl.labplatform.identity.Permission;
 import gy.gov.moh.nphrl.labplatform.jobs.JobsClock;
 import gy.gov.moh.nphrl.labplatform.shared.UuidV7;
+import gy.gov.moh.nphrl.labplatform.testsupport.AuditInsertFailure;
 import java.sql.Types;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -31,9 +34,11 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ApplicationContext;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.config.CronTask;
 import org.springframework.scheduling.config.ScheduledTask;
@@ -68,6 +73,11 @@ import org.springframework.transaction.support.TransactionTemplate;
  *       one: a {@code FAILED} row of 25 hours, which the purge keeps, is not counted, and one of 23 hours is. Its one
  *       detail is the count; rows of other statuses never count. A count that cannot be read, through an exception or
  *       an {@code Error}, gives {@code UNKNOWN} without details and a log line with the class name only.
+ *   <li>(Main-application plan M4.16a.) Every purge writes TWO {@code RETENTION_PURGED} audit rows in its transaction,
+ *       one per target ({@code jobs-done}, {@code jobs-failed}), each with its own cutoff and count, also when it
+ *       removed nothing; no actor, no department, source {@code jobs}. The real audit listener is in this slice
+ *       ({@link AuditLogSlice}). Audit rows cannot be deleted (append-only), so each case reads the rows its own purge
+ *       added: those whose event id was not there before.
  * </ul>
  */
 @DataJpaTest(
@@ -82,7 +92,8 @@ import org.springframework.transaction.support.TransactionTemplate;
     JobMaintenance.class,
     PurgeSwitchGuard.class,
     JobsHealthIndicator.class,
-    JobMaintenanceIT.QueueClock.class
+    JobMaintenanceIT.QueueClock.class,
+    AuditLogSlice.class
 })
 @ExtendWith(OutputCaptureExtension.class)
 class JobMaintenanceIT {
@@ -177,6 +188,10 @@ class JobMaintenanceIT {
     @Autowired
     private JobsProperties properties;
 
+    /** Where the purges built by hand here publish their audit events (M4.16a). */
+    @Autowired
+    private ApplicationEventPublisher events;
+
     /** The purge's switch guard, which {@link JobMaintenance} takes in its constructor (review of M2-U3, round 1). */
     @Autowired
     private PurgeSwitchGuard purgeSwitch;
@@ -214,10 +229,16 @@ class JobMaintenanceIT {
         UUID runningOld = row("RUNNING", MICRO, ago(Duration.ofDays(400)));
         UUID queuedNew = row("QUEUED", SEROLOGY, T0);
         int start = output.getAll().length();
+        Set<UUID> auditBefore = retentionEventIds();
 
         JobMaintenance.Purged purged = maintenance.purge();
 
         assertThat(purged).isEqualTo(new JobMaintenance.Purged(3, 2));
+        assertThat(retentionRowsSince(auditBefore))
+                .as("M4.16a: one RETENTION_PURGED row per target, each with its own cutoff and count")
+                .containsExactlyInAnyOrder(
+                        new RetentionRow("jobs-done", ago(Duration.ofDays(7)), 3, "jobs", true, true),
+                        new RetentionRow("jobs-failed", ago(Duration.ofDays(30)), 2, "jobs", true, true));
         assertThat(ids())
                 .as("kept")
                 .containsExactlyInAnyOrder(
@@ -237,7 +258,13 @@ class JobMaintenanceIT {
         assertThat(logged).contains("Purge of finished jobs: 3 done and 2 failed removed");
         assertCountsOnly(logged, purgedIds);
 
+        Set<UUID> beforeSecond = retentionEventIds();
         assertThat(maintenance.purge()).as("nothing more to remove").isEqualTo(new JobMaintenance.Purged(0, 0));
+        assertThat(retentionRowsSince(beforeSecond))
+                .as("M4.16a: a purge that removed nothing still writes its two rows")
+                .containsExactlyInAnyOrder(
+                        new RetentionRow("jobs-done", ago(Duration.ofDays(7)), 0, "jobs", true, true),
+                        new RetentionRow("jobs-failed", ago(Duration.ofDays(30)), 0, "jobs", true, true));
     }
 
     @Test
@@ -248,8 +275,15 @@ class JobMaintenanceIT {
             kept.add(row("RUNNING", SEROLOGY, ago(age)));
         }
 
+        Set<UUID> auditBefore = retentionEventIds();
+
         assertThat(maintenance.purge()).isEqualTo(new JobMaintenance.Purged(0, 0));
         assertThat(ids()).containsExactlyInAnyOrderElementsOf(kept);
+        assertThat(retentionRowsSince(auditBefore))
+                .as("M4.16a: two rows, with 0 each")
+                .containsExactlyInAnyOrder(
+                        new RetentionRow("jobs-done", ago(Duration.ofDays(7)), 0, "jobs", true, true),
+                        new RetentionRow("jobs-failed", ago(Duration.ofDays(30)), 0, "jobs", true, true));
     }
 
     /** The periods are read from the settings, each status its own (Amendment 15). */
@@ -257,13 +291,20 @@ class JobMaintenanceIT {
     void thePurgeReadsItsPeriodsFromTheSettings() {
         JobsProperties shorter = new JobsProperties(
                 Duration.ofMinutes(5), 5, 10, null, null, Duration.ofDays(1), Duration.ofDays(2), "-");
-        JobMaintenance own = new JobMaintenance(jdbc, clock, shorter, transactionManager, purgeSwitch);
+        JobMaintenance own = new JobMaintenance(jdbc, clock, shorter, transactionManager, purgeSwitch, events);
         UUID done30Hours = row("DONE", HAEM_CHEM, ago(Duration.ofHours(30)));
         UUID done20Hours = row("DONE", HAEM_CHEM, ago(Duration.ofHours(20)));
         UUID failed50Hours = row("FAILED", SEROLOGY, ago(Duration.ofHours(50)));
         UUID failed30Hours = row("FAILED", SEROLOGY, ago(Duration.ofHours(30)));
 
+        Set<UUID> auditBefore = retentionEventIds();
+
         assertThat(own.purge()).isEqualTo(new JobMaintenance.Purged(1, 1));
+        assertThat(retentionRowsSince(auditBefore))
+                .as("M4.16a: the cutoffs of the settings, not of the defaults")
+                .containsExactlyInAnyOrder(
+                        new RetentionRow("jobs-done", ago(Duration.ofDays(1)), 1, "jobs", true, true),
+                        new RetentionRow("jobs-failed", ago(Duration.ofDays(2)), 1, "jobs", true, true));
         assertThat(ids())
                 .containsExactlyInAnyOrder(done20Hours, failed30Hours)
                 .doesNotContain(done30Hours, failed50Hours);
@@ -273,6 +314,7 @@ class JobMaintenanceIT {
     void thePurgeRefusesACallersTransactionOrScopeAndDeletesNothing() {
         row("DONE", HAEM_CHEM, ago(Duration.ofDays(8)));
         row("FAILED", HAEM_CHEM, ago(Duration.ofDays(31)));
+        Set<UUID> auditBefore = retentionEventIds();
 
         assertThatThrownBy(() ->
                         new TransactionTemplate(transactionManager).executeWithoutResult(status -> maintenance.purge()))
@@ -282,6 +324,29 @@ class JobMaintenanceIT {
                 .isInstanceOf(IllegalStateException.class);
 
         assertThat(ids()).hasSize(2);
+        assertThat(retentionRowsSince(auditBefore))
+                .as("M4.16a: a refused purge records nothing")
+                .isEmpty();
+    }
+
+    /**
+     * M4.16a (privacy review of unit M4-C1c, note 2): the purge and its two audit rows commit or roll back together.
+     * With every audit insert refused, the purge fails, the old {@code DONE} and {@code FAILED} rows stay, and no
+     * {@code RETENTION_PURGED} row is written. The listener's {@code MANDATORY} would catch a publication made outside
+     * any transaction; this case also catches one moved into a second, new transaction after the deletion.
+     */
+    @Test
+    void whenTheAuditRowsCannotBeWrittenThePurgeRollsBack() {
+        UUID oldDone = row("DONE", HAEM_CHEM, ago(Duration.ofDays(8)));
+        UUID oldFailed = row("FAILED", SEROLOGY, ago(Duration.ofDays(31)));
+        Set<UUID> auditBefore = retentionEventIds();
+
+        try (AuditInsertFailure refused = AuditInsertFailure.install(jdbc)) {
+            assertThatThrownBy(maintenance::purge).isInstanceOf(DataAccessException.class);
+        }
+
+        assertThat(ids()).as("the deletions rolled back with their records").contains(oldDone, oldFailed);
+        assertThat(retentionRowsSince(auditBefore)).isEmpty();
     }
 
     @Test
@@ -306,7 +371,7 @@ class JobMaintenanceIT {
      */
     @Test
     void aScheduledPurgeThatThrowsAnErrorReturnsAndIsLoggedByItsClassNameOnly(CapturedOutput output) {
-        JobMaintenance failing = new JobMaintenance(jdbc, clock, properties, transactionManager, purgeSwitch) {
+        JobMaintenance failing = new JobMaintenance(jdbc, clock, properties, transactionManager, purgeSwitch, events) {
             @Override
             Purged purge() {
                 throw new LeakyPurgeError(LEAKING_MESSAGE);
@@ -402,7 +467,7 @@ class JobMaintenanceIT {
 
     @Test
     void aCountThatCannotBeReadIsUnknownWithoutDetailsAndLoggedByItsClassNameOnly(CapturedOutput output) {
-        JobMaintenance failing = new JobMaintenance(jdbc, clock, properties, transactionManager, purgeSwitch) {
+        JobMaintenance failing = new JobMaintenance(jdbc, clock, properties, transactionManager, purgeSwitch, events) {
             @Override
             long recentFailures() {
                 throw new IllegalStateException("count failed for " + LEAKED_PATIENT_CODE + " / " + LEAKED_ACCESSION);
@@ -428,7 +493,7 @@ class JobMaintenanceIT {
      */
     @Test
     void aCountThatThrowsAnErrorIsUnknownWithoutDetailsAndLoggedByItsClassNameOnly(CapturedOutput output) {
-        JobMaintenance failing = new JobMaintenance(jdbc, clock, properties, transactionManager, purgeSwitch) {
+        JobMaintenance failing = new JobMaintenance(jdbc, clock, properties, transactionManager, purgeSwitch, events) {
             @Override
             long recentFailures() {
                 throw new LeakyCountError(LEAKING_MESSAGE);
@@ -564,5 +629,59 @@ class JobMaintenanceIT {
 
     private List<UUID> ids() {
         return jdbc.sql("SELECT id FROM job").query(UUID.class).list();
+    }
+
+    /**
+     * One {@code RETENTION_PURGED} audit row as M4.16a defines it: its {@code diff}'s target, cutoff (read back as an
+     * instant), count and source, and whether it has no actor and no department.
+     */
+    record RetentionRow(
+            String target, Instant cutoff, long rows, String source, boolean noActor, boolean noDepartment) {}
+
+    /** The event ids of every {@code RETENTION_PURGED} row now in the table. */
+    private Set<UUID> retentionEventIds() {
+        return new HashSet<>(jdbc.sql("SELECT event_id FROM audit_event WHERE action = 'RETENTION_PURGED'")
+                .query(UUID.class)
+                .list());
+    }
+
+    /**
+     * The {@code RETENTION_PURGED} rows whose event id is not in {@code before}; each also has entity type
+     * {@code RETENTION}, no entity and exactly the four keys of M4.16a in its {@code diff}.
+     */
+    private List<RetentionRow> retentionRowsSince(Set<UUID> before) {
+        List<RetentionRow> rows = new ArrayList<>();
+        jdbc.sql("""
+                        SELECT event_id, entity_type, entity_id IS NULL AS no_entity,
+                               (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(diff) AS k) AS keys,
+                               diff ->> 'target' AS target, diff ->> 'cutoff' AS cutoff,
+                               (diff ->> 'rows')::bigint AS row_count, diff ->> 'source' AS source,
+                               actor_id IS NULL AS no_actor, department_id IS NULL AS no_department
+                          FROM audit_event
+                         WHERE action = 'RETENTION_PURGED'
+                        """)
+                .query((result, rowNumber) -> {
+                    if (before.contains(result.getObject("event_id", UUID.class))) {
+                        return null;
+                    }
+                    assertThat(result.getString("entity_type")).isEqualTo("RETENTION");
+                    assertThat(result.getBoolean("no_entity")).isTrue();
+                    assertThat(List.of((String[]) result.getArray("keys").getArray()))
+                            .containsExactly("cutoff", "rows", "source", "target");
+                    return new RetentionRow(
+                            result.getString("target"),
+                            Instant.parse(result.getString("cutoff")),
+                            result.getLong("row_count"),
+                            result.getString("source"),
+                            result.getBoolean("no_actor"),
+                            result.getBoolean("no_department"));
+                })
+                .list()
+                .forEach(row -> {
+                    if (row != null) {
+                        rows.add(row);
+                    }
+                });
+        return rows;
     }
 }

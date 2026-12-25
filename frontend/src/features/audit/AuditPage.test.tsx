@@ -288,6 +288,32 @@ describe('/admin/audit audit log', () => {
       },
     )
 
+    it('shows a reference list loaded at start-up as a system record of no department (main-application plan M6.1c)', async () => {
+      asUser('director', {
+        audit: () =>
+          jsonResponse(
+            200,
+            auditPage([
+              {
+                occurredAt: '2026-11-18T11:00:00Z',
+                actor: null,
+                action: 'REFERENCE_RELEASE_LOADED',
+                entityType: 'REFERENCE_RELEASE',
+                department: null,
+              },
+            ]),
+          ),
+      })
+      await openAudit()
+      const grid = await table()
+      const rows = within(grid).getAllByRole('row').slice(1)
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toHaveTextContent('Reference list loaded')
+      expect(rows[0]).toHaveTextContent('Reference release')
+      expect(within(rows[0]!).getByText('System')).toBeVisible()
+      expect(within(rows[0]!).getByText('No department')).toHaveClass('sr-only')
+    })
+
     it('pages through the records by cursor, and focuses the row count after a page link', async () => {
       const backend = asUser('director', { audit: pagedAudit(MANY) })
       const { router, user } = await openAudit()
@@ -945,7 +971,7 @@ describe('/admin/audit audit log', () => {
   })
 
   describe('filters', () => {
-    it('lists every action in words, the reads before the purge of old records (M4.2, M4.5)', async () => {
+    it('lists every action in words, the reads before the purge of old records (M4.2, M4.5, M6.1c)', async () => {
       asUser('admin')
       await openAudit()
       await table()
@@ -961,11 +987,14 @@ describe('/admin/audit audit log', () => {
         'Corrective action recorded',
         'Alert acknowledged',
         'Export created',
+        'Reference list loaded',
         'Sample viewed',
         'Sample looked up',
         'Results listed',
         'Result viewed',
         'Old audit records removed',
+        // M4.16a: the retention job's purges.
+        'Old working records removed',
       ])
     })
 
