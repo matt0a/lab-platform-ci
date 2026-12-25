@@ -71,6 +71,10 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The rules that keep an answer carrying a patient identifier from leaving unaudited, on the DECLARED answer types and
@@ -521,7 +525,22 @@ class ReadAuditArchitectureTest {
             Map.entry(
                     APP + "config.internal.ImportProfileReader.ACCESSION_NO",
                     "a constant: the header and field name accession_no of the profiles' first column, holds no"
-                            + " number"));
+                            + " number"),
+            // Stage 5, the validation of a load's rows (S5.7; unit S5-U3).
+            Map.entry(
+                    APP + "imports.internal.RowValidator.ACCESSION_NO",
+                    "a constant: the field name accession_no under which a row problem of the accession number is"
+                            + " recorded, holds no number"),
+            Map.entry(
+                    APP + "imports.internal.RowValidator$Candidate.accessionNo",
+                    "a working record of the row validation: the well-formed accession number read from the"
+                            + " uploaded file, held only until the department's samples are looked up. Not annotated,"
+                            + " as SampleLookup$SampleRef: an identified record must implement AuditedRecord, whose id"
+                            + " and department code a candidate row (keyed by its row number) does not hold. It can"
+                            + " never be answered: rule 2 refuses any declared answer that reaches a net-caught"
+                            + " component without @PatientIdentifier; and rule 1 holds its toString() to print no"
+                            + " accession number (its override prints the row number, the field names and the"
+                            + " problems only)"));
 
     /** The data generator's package: the only one whose records {@link #TO_STRING_REVIEWED} may hold (round 2). */
     static final String SEED_PACKAGE = APP + "seed.";
@@ -531,15 +550,36 @@ class ReadAuditArchitectureTest {
             + " that name the record types hold no log call), so its generated toString() is printed nowhere";
 
     /**
+     * The reason for the seed's two collections of synthetic rows (privacy review of unit S5-U3, note 2: rule 1 now
+     * fills a net-caught list with a marker, so their {@code patients} list is seen in the generated
+     * {@code toString()}). Checked on 25 Dec 2026 by reading, in the seed's package, {@code ClinicalSeedGenerator},
+     * {@code ClinicalSeed}, {@code MicroSeedGenerator}, {@code MicroSeed}, {@code SeedJdbc}, {@code SyntheticSeeder},
+     * {@code SyntheticSeedRunner}, {@code QcSeed}, {@code MadeUpFacilitiesSeed}, {@code ImportsSeedComponent},
+     * {@code PlantedCorrectiveActions} and {@code SeedUsers}.
+     */
+    private static final String SEED_COLLECTION = "the dev seed's working collection of synthetic rows (profiles dev,"
+            + " demo and ci only), held in memory while the seed runs: built by ClinicalSeedGenerator or"
+            + " MicroSeedGenerator and held by ClinicalSeed or MicroSeed, which pass its lists to SeedJdbc's batch"
+            + " inserts and report their sizes; none of these logs it, puts it into text or into an exception message"
+            + " (SeedJdbc names only the nested row records; SyntheticSeeder has two log calls, the completion line"
+            + " with the elapsed time, the anchor, the random seed, the cutoff and each component's row counts, and"
+            + " the fixed CLASS_B_REFUSED text, and neither prints a record), and it is never answered, so its"
+            + " generated toString() is printed nowhere";
+
+    /**
      * Records with a net-caught component whose generated {@code toString()} prints it, each with why that is reviewed
      * rather than changed (privacy review, round 1, note 5: every such record is held to a safe {@code toString()}
      * unless it is here). Only records on the allow-list's side may be listed: an identified record never.
      */
     static final Map<String, String> TO_STRING_REVIEWED = Map.of(
+            APP + "seed.internal.ClinicalSeedData",
+            SEED_COLLECTION,
             APP + "seed.internal.ClinicalSeedData$Patient",
             SEED_RECORD,
             APP + "seed.internal.ClinicalSeedData$Sample",
             SEED_RECORD,
+            APP + "seed.internal.MicroSeedData",
+            SEED_COLLECTION,
             APP + "seed.internal.MicroSeedData$MicroSample",
             SEED_RECORD);
 
@@ -1948,6 +1988,62 @@ class ReadAuditArchitectureTest {
     }
 
     /**
+     * Unit S5-U3's privacy review, note 2 (a change to unit M4-C1b's test that widens what rule 1 checks): a net-caught
+     * component that is not text is filled with a marker inside (a JSON object, a list, a map), so a generated
+     * {@code toString()} that prints it is found; a type that cannot carry a marker fails the build. Each fixture gives
+     * exactly its one finding beside the naming net's own (every fixture is outside the allow-list here); the control,
+     * whose {@code toString()} prints nothing of its list, gives none.
+     */
+    static Stream<Arguments> netCaughtComponentsThatAreNotText() {
+        String printed = " : toString() prints its identifier ";
+        return Stream.of(
+                Arguments.of(IdentifierFixtures.NetCaughtJson.class, printed + "patientDetails"),
+                Arguments.of(IdentifierFixtures.NetCaughtList.class, printed + "patientCodes"),
+                Arguments.of(IdentifierFixtures.NetCaughtMap.class, printed + "accessionNumbers"),
+                Arguments.of(
+                        IdentifierFixtures.NetCaughtOptional.class,
+                        " : the record cannot be built with markers (the net-caught component accessionNo is a"
+                                + " java.util.Optional, which cannot carry a marker), so its toString() cannot be"
+                                + " checked"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("netCaughtComponentsThatAreNotText")
+    void aNetCaughtComponentThatIsNotTextIsHeldToRule1sToStringCheck(Class<?> fixture, String expected) {
+        assertThat(rule1Findings(FIXTURES, Map.of()).stream()
+                        .filter(finding -> finding.startsWith(fixture.getName() + " ")
+                                || finding.startsWith(fixture.getName() + "."))
+                        .filter(finding -> !finding.contains(" : matches the naming net, ")))
+                .as(fixture.getSimpleName())
+                .containsExactly(fixture.getName() + expected);
+    }
+
+    @Test
+    void aNetCaughtListThatItsToStringHidesPassesRule1() {
+        String fixture = IdentifierFixtures.NetCaughtListHidden.class.getName();
+        assertThat(rule1Findings(FIXTURES, Map.of()).stream()
+                        .filter(finding -> finding.startsWith(fixture + " ") || finding.startsWith(fixture + "."))
+                        .filter(finding -> !finding.contains(" : matches the naming net, ")))
+                .isEmpty();
+        assertThat(netRecords(FIXTURES)).as("it is one rule 1 checks").contains(fixture);
+    }
+
+    /**
+     * Unit S5-U3's privacy review, note 3, settled by rule 2's walk (option B): the walk enters every record component
+     * ({@code walkRecord}), so a record holding {@code SampleRef} two records down, as {@code RowValidator$ValidatedRow}
+     * holds one, can never be a declared answer: the walk reaches {@code SampleRef}'s two net-caught components (the
+     * accession number, and the patient's sex, on the allow-list for its name), and nothing else is found.
+     */
+    @Test
+    void rule2ReachesASampleRefTwoRecordsDown() {
+        String ref = gy.gov.moh.nphrl.labplatform.accessioning.SampleLookup.SampleRef.class.getName();
+        String netCaught = " : a component the naming net catches, without @PatientIdentifier, in a declared answer (a"
+                + " field on NAMING_NET_ALLOW_LIST may never be answered)";
+        assertThat(rule2For(HandlerFixtures.AnswersASampleRefTwoRecordsDown.class, TODAY))
+                .containsExactlyInAnyOrder(ref + ".accessionNo" + netCaught, ref + ".patientSex" + netCaught);
+    }
+
+    /**
      * Whether the naming net catches the field: its name, or the name a {@code @JsonProperty} writes it under, matched
      * with underscores removed, so {@code PATIENT_CODE} and {@code patient_code} are caught as {@code patientCode} is
      * (stricter than the plan's pattern on the bare name, which misses both).
@@ -2228,8 +2324,12 @@ class ReadAuditArchitectureTest {
     /**
      * Builds one instance of {@code record} through its canonical constructor (test code, so reflection is allowed),
      * with a distinct value in each component: a marker text in each {@code String}, a distinct {@code UUID} in each
-     * {@code UUID}, and a plain value in the others (an empty, mutable list for a list). An identifier component that is
-     * not a {@code String} cannot carry a marker, so it fails the build (refused, never skipped).
+     * {@code UUID}, and a plain value in the others (an empty, mutable list for a list; an empty JSON object for a JSON
+     * object). An identifier component that is
+     * not a {@code String} cannot carry a marker, so it fails the build (refused, never skipped). A net-caught component
+     * that is not text and whose type can carry text (a JSON object or array, a list, a set, a map) is filled with a
+     * marker inside, which joins the identifiers its {@code toString()} must not print; any other such type fails the
+     * build (privacy review of unit S5-U3, note 2).
      */
     static Marked marked(Class<?> record) throws ReflectiveOperationException {
         return marked(record, Map.of());
@@ -2250,17 +2350,72 @@ class ReadAuditArchitectureTest {
                 throw new AssertionError("the identifier " + component.getName() + " is a "
                         + component.getType().getName());
             }
-            values[i] = given.containsKey(component.getName())
-                    ? given.get(component.getName())
-                    : markerValue(component.getType(), i);
+            boolean caught = identifier || netCatches(component);
+            boolean filled = caught && !given.containsKey(component.getName()) && component.getType() != String.class;
+            if (filled && !carriesNoText(component.getType())) {
+                // A net-caught component that is not text (privacy review of unit S5-U3, note 2): a JSON object, an
+                // array, a list, a set or a map carries the marker inside; any other type cannot, and fails the build.
+                String marker = "marker" + i + "x7q";
+                values[i] = containerMarker(component, marker);
+                identifiers.put(component.getName(), marker);
+            } else {
+                values[i] = given.containsKey(component.getName())
+                        ? given.get(component.getName())
+                        : markerValue(component.getType(), i);
+            }
             byName.put(component.getName(), values[i]);
-            if ((identifier || netCatches(component)) && values[i] instanceof String marker) {
+            if (caught && values[i] instanceof String marker) {
                 identifiers.put(component.getName(), marker);
             }
         }
         Constructor<?> canonical = record.getDeclaredConstructor(types);
         canonical.setAccessible(true);
         return new Marked(canonical.newInstance(values), byName, identifiers);
+    }
+
+    /**
+     * The types whose values carry no free text, so a net-caught component of one cannot hold an identifier's text
+     * (today's flags such as {@code accession} and keys such as {@code patientId}): primitives, their boxes, ids,
+     * numbers, times, dates and enums.
+     */
+    private static boolean carriesNoText(Class<?> type) {
+        return type.isPrimitive()
+                || type.isEnum()
+                || type == Boolean.class
+                || type == Integer.class
+                || type == Long.class
+                || type == Double.class
+                || type == UUID.class
+                || type == BigDecimal.class
+                || type == Instant.class
+                || type == LocalDate.class;
+    }
+
+    /**
+     * A value of a net-caught component's container type with {@code marker} inside: a JSON object {@code {"m":
+     * marker}}, a JSON array {@code [marker]}, a one-element list or set, a one-entry map.
+     *
+     * @throws AssertionError for a type that cannot carry a marker (the build fails closed, with this message)
+     */
+    private static Object containerMarker(RecordComponent component, String marker) {
+        Class<?> type = component.getType();
+        if (JsonNode.class.isAssignableFrom(type) && type.isAssignableFrom(ObjectNode.class)) {
+            return JsonNodeFactory.instance.objectNode().put("m", marker);
+        }
+        if (JsonNode.class.isAssignableFrom(type) && type.isAssignableFrom(ArrayNode.class)) {
+            return JsonNodeFactory.instance.arrayNode().add(marker);
+        }
+        if (type.isAssignableFrom(ArrayList.class)) {
+            return new ArrayList<>(List.of(marker));
+        }
+        if (type.isAssignableFrom(TreeSet.class)) {
+            return new TreeSet<>(Set.of(marker));
+        }
+        if (type.isAssignableFrom(TreeMap.class)) {
+            return new TreeMap<>(Map.of("m", marker));
+        }
+        throw new AssertionError("the net-caught component " + component.getName() + " is a " + type.getName()
+                + ", which cannot carry a marker");
     }
 
     private static Object markerValue(Class<?> type, int index) {
@@ -2299,6 +2454,11 @@ class ReadAuditArchitectureTest {
         }
         if (type == Map.class) {
             return new TreeMap<>();
+        }
+        if (JsonNode.class.isAssignableFrom(type) && type.isAssignableFrom(ObjectNode.class)) {
+            // A JSON object component (a row's typed cells, unit S5-U3's RowValidator$Candidate): an empty object, so
+            // a record that copies its object in its constructor can be built and its toString() checked.
+            return JsonNodeFactory.instance.objectNode();
         }
         if (type.isEnum()) {
             return type.getEnumConstants()[0];

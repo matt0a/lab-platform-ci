@@ -357,6 +357,17 @@ class DataAccessArchitectureTest {
             "gy.gov.moh.nphrl.labplatform.imports.internal.SyntheticLoadsJdbc";
 
     /**
+     * The write manifest of loads and a reverse's check and delete (plan 5c (f), (g), S5.9b): inserts and reads
+     * {@code import_write} (append-only, class B: never updated or deleted), locks and reads the load's results, finds
+     * the ones an {@code alert_event} or {@code result_isolate} row refers to, and deletes the results with their
+     * components. Every method first requires a transaction and a department task scope of exactly the load's
+     * department (a user scope, another department's task and any system scope refused before any statement), and
+     * every statement carries {@code department_id = :department AND department_id = ANY(:allowed)}. Proven by
+     * {@code ImportedResultsWriteIT}.
+     */
+    private static final String IMPORT_WRITE_JDBC = "gy.gov.moh.nphrl.labplatform.results.internal.ImportWriteJdbc";
+
+    /**
      * Classes allowed to run native SQL. Additions (analytics metrics, exports) must filter by
      * {@code department_id = ANY(:allowed)} and be proven against mixed-department fixtures, or (like the S1.8
      * entries above) read no department data at all, with the reason written next to the entry. The one other
@@ -393,7 +404,8 @@ class DataAccessArchitectureTest {
             PROJECTION_ACK_RETENTION,
             IMPORT_BATCH_JDBC,
             IMPORT_ROW_JDBC,
-            SYNTHETIC_LOADS_JDBC);
+            SYNTHETIC_LOADS_JDBC,
+            IMPORT_WRITE_JDBC);
 
     private static final Set<String> JDBC_TYPES = Set.of(
             "org.springframework.jdbc.core.simple.JdbcClient",

@@ -1,5 +1,6 @@
 package gy.gov.moh.nphrl.labplatform.imports.internal;
 
+import gy.gov.moh.nphrl.labplatform.shared.JsonRequestReader;
 import java.math.BigDecimal;
 import java.time.DateTimeException;
 import java.time.Instant;
@@ -17,8 +18,10 @@ import java.util.regex.Pattern;
  * Nothing is guessed: a regional date, an exponent or a thousands separator is refused, never read another way.
  *
  * <ul>
- *   <li>A number, of a number or an integer field: a plain decimal, {@code -?digits[.digits]} ({@link #NUMBER}). The
- *       bounds of deferred item 51, and that an integer field holds a whole number, are the row validation's (S5.7).
+ *   <li>A number, of a number or an integer field: a plain decimal, {@code -?digits[.digits]} ({@link #NUMBER}), within
+ *       the request body's number bounds of deferred item 51 ({@link #withinBounds}, {@link ReadCode#NUMBER_OUT_OF_BOUNDS};
+ *       placed here by S5.7 because the cell's length is one of the bounds and only the cell's text has it). That an
+ *       integer field holds a whole number is the form's validation (S5.7).
  *   <li>A date-time: {@code YYYY-MM-DD HH:MM}, seconds allowed, a real date and time, read as Guyana time (a time
  *       without an offset is Guyana time).
  *   <li>A date: {@code YYYY-MM-DD}, a real date.
@@ -66,7 +69,27 @@ final class CellGrammar {
     }
 
     static Parsed number(String cell) {
-        return NUMBER.matcher(cell).matches() ? Parsed.of(new BigDecimal(cell)) : Parsed.refused(ReadCode.NOT_A_NUMBER);
+        if (!NUMBER.matcher(cell).matches()) {
+            return Parsed.refused(ReadCode.NOT_A_NUMBER);
+        }
+        if (cell.length() > JsonRequestReader.MAX_NUMBER_LENGTH) {
+            return Parsed.refused(ReadCode.NUMBER_OUT_OF_BOUNDS);
+        }
+        BigDecimal value = new BigDecimal(cell);
+        return withinBounds(value) ? Parsed.of(value) : Parsed.refused(ReadCode.NUMBER_OUT_OF_BOUNDS);
+    }
+
+    /**
+     * The value bounds of {@code JsonRequestReader.numberWithinBounds} (deferred item 51) on the plain decimal as
+     * written: {@code |scale| <= MAX_NUMBER_SCALE}, at most {@code MAX_INTEGER_DIGITS} digits before the point, at most
+     * {@code MAX_NUMBER_PRECISION} significant digits. The length bound is checked on the cell first.
+     */
+    static boolean withinBounds(BigDecimal value) {
+        long scale = value.scale();
+        long integerDigits = value.signum() == 0 ? 0 : value.precision() - scale;
+        return Math.abs(scale) <= JsonRequestReader.MAX_NUMBER_SCALE
+                && integerDigits <= JsonRequestReader.MAX_INTEGER_DIGITS
+                && value.precision() <= JsonRequestReader.MAX_NUMBER_PRECISION;
     }
 
     /** A date-time in Guyana time, as an instant. */

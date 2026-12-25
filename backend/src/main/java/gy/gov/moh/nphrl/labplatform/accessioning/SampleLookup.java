@@ -24,6 +24,22 @@ public interface SampleLookup {
      */
     Optional<SampleRef> findInDepartment(UUID departmentId, String accessionNo);
 
+    /**
+     * The samples of the department among {@code accessionNumbers}, by accession number, read in <b>one</b> statement
+     * (main-application plan S5.7: a file's samples, at most {@link #MAX_BULK_NUMBERS}). A number that is not well
+     * formed, names no sample, or names another department's sample is simply absent: the caller cannot tell those
+     * apart. Empty when the current scope cannot see the department. Read-only; joins the caller's transaction.
+     *
+     * <p><b>Not a permission check</b>, as {@link #findInDepartment}: every caller first requires the permission its
+     * own path needs in {@code departmentId} ({@code IMPORT_LOAD} for a file's load, plan section 5c).
+     *
+     * @throws IllegalArgumentException for more than {@link #MAX_BULK_NUMBERS} numbers
+     */
+    Map<String, SampleRef> findAllInDepartment(UUID departmentId, Collection<String> accessionNumbers);
+
+    /** The most numbers {@link #findAllInDepartment} takes at once: the hard bound of a file's data rows. */
+    int MAX_BULK_NUMBERS = 20_000;
+
     /** Accession numbers of the visible samples among {@code sampleIds}, by sample id. */
     Map<UUID, String> accessionNumbers(Collection<UUID> sampleIds);
 

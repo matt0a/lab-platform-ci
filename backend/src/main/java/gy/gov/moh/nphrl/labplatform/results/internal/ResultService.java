@@ -23,14 +23,12 @@ import gy.gov.moh.nphrl.labplatform.shared.KeysetCursor;
 import gy.gov.moh.nphrl.labplatform.shared.Problems;
 import gy.gov.moh.nphrl.labplatform.shared.Problems.FieldError;
 import gy.gov.moh.nphrl.labplatform.shared.UuidV7;
-import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.SortedSet;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -119,6 +117,7 @@ class ResultService {
     private final ApplicationEventPublisher events;
     private final IdempotentCreates idempotentCreates;
     private final EntryTransactions entryTransactions;
+    private final ResultBuilding building;
     private final Clock clock = Clock.systemUTC();
 
     ResultService(
@@ -129,7 +128,8 @@ class ResultService {
             CultureWriter cultureWriter,
             ApplicationEventPublisher events,
             IdempotentCreates idempotentCreates,
-            EntryTransactions entryTransactions) {
+            EntryTransactions entryTransactions,
+            ResultBuilding building) {
         this.directory = directory;
         this.forms = forms;
         this.samples = samples;
@@ -138,6 +138,7 @@ class ResultService {
         this.events = events;
         this.idempotentCreates = idempotentCreates;
         this.entryTransactions = entryTransactions;
+        this.building = building;
     }
 
     /**
@@ -179,20 +180,10 @@ class ResultService {
         AccessContext access = AccessContextHolder.require();
         UUID actor = access.userId().orElseThrow(() -> new AccessDeniedException(NOT_PERMITTED));
         Department department = enteringDepartment(request.department());
-        ResultForm form =
-                forms.currentForm(department.id(), request.test()).orElseThrow(() -> Problems.notFound(TEST_NOT_FOUND));
-        if (form.retired()) {
-            throw Problems.retiredTest();
-        }
-        SampleRef sample = samples.findInDepartment(department.id(), request.accessionNo())
-                .orElseThrow(() -> Problems.notFound(SAMPLE_NOT_FOUND));
-        int version = request.formSchemaVersion();
-        if (version != form.version()) {
-            if (forms.hasVersion(department.id(), form.testDefinitionId(), version)) {
-                throw Problems.conflict(STALE_TITLE, STALE_DETAIL);
-            }
-            throw Problems.invalid("formSchemaVersion", "is not a version of this test's form");
-        }
+        // The test, sample and form rules, shared with a file's load (ResultBuilding, S5.8), in this order.
+        ResultForm form = building.offeredForm(department.id(), request.test());
+        SampleRef sample = building.sample(department.id(), request.accessionNo());
+        building.requireCurrentVersion(department.id(), form, request.formSchemaVersion());
         JsonNode attributes = request.attributes();
         List<AttributeError> schemaErrors = forms.validate(form, attributes);
         if (!schemaErrors.isEmpty()) {
@@ -203,26 +194,8 @@ class ResultService {
             throw Problems.conflict(DUPLICATE_TITLE, DUPLICATE_DETAIL);
         }
 
-        BigDecimal numeric = form.valueField() == null
-                ? null
-                : attributes
-                        .optional(form.valueField())
-                        .filter(JsonNode::isNumber)
-                        .map(JsonNode::decimalValue)
-                        .orElse(null);
-        String interpretation = form.interpretationField() == null
-                ? null
-                : attributes
-                        .optional(form.interpretationField())
-                        .filter(JsonNode::isString)
-                        .map(JsonNode::stringValue)
-                        .orElse(null);
-        if (numeric == null && interpretation == null) {
-            throw Problems.invalid("attributes", "must contain the result");
-        }
-        Set<ResultFlag> flags = ResultFlag.of(numeric, form.ranges(), sample.patientSex())
-                .map(Set::of)
-                .orElse(Set.of());
+        // The value-column and flag rules (ResultBuilding, S5.8).
+        ResultValue value = building.value(form, attributes, sample.patientSex());
 
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         Result result = new Result(
@@ -231,7 +204,7 @@ class ResultService {
                 sample.receivedAt(),
                 form.testDefinitionId(),
                 form.formSchemaId(),
-                new ResultValue(numeric, null, interpretation, flags),
+                value,
                 attributes,
                 actor,
                 now);

@@ -81,7 +81,7 @@ final class ImportProjections {
                         && ImportProjection.REVIEWED_CODE_PATTERNS.contains(pattern)
                         && maxLength.isIntegralNumber()
                         && maxLength.asInt() <= ImportProjection.MAX_CODE_LENGTH) {
-                    return Optional.of(new Field(name, Kind.CODE, required, List.of(), Map.of(), pattern));
+                    return Optional.of(new Field(name, Kind.CODE, required, List.of(), Map.of(), pattern, false));
                 }
                 // Any other string: free text, never imported.
                 return Optional.empty();
@@ -100,10 +100,11 @@ final class ImportProjections {
     }
 
     private static Field simple(String name, Kind kind, boolean required) {
-        return new Field(name, kind, required, List.of(), Map.of(), null);
+        return new Field(name, kind, required, List.of(), Map.of(), null, kind == Kind.INTEGER);
     }
 
     private static Field enumField(String name, JsonNode property, boolean required) {
+        boolean integer = property.path("type").asString().equals("integer");
         List<String> codes = new ArrayList<>();
         property.path("enum").forEach(code -> codes.add(code.asString()));
         Map<String, String> labels = new LinkedHashMap<>();
@@ -114,6 +115,6 @@ final class ImportProjections {
                 labels.put(code, label.asString());
             }
         }
-        return new Field(name, Kind.ENUM, required, codes, labels, null);
+        return new Field(name, Kind.ENUM, required, codes, labels, null, integer);
     }
 }

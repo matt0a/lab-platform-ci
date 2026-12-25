@@ -18,13 +18,16 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.regex.Matcher;
@@ -62,18 +65,24 @@ import org.springframework.asm.SpringAsmInfo;
  *       transaction); none is a table of {@link #REFUSED_TABLES}. Every table that a {@code DELETE FROM} or
  *       {@code TRUNCATE} written as text in a listed class names is in its entry's set (for a publisher, in the sets of
  *       its entries). The job itself holds no deletion text at all: it runs the targets, and deletes nothing itself.
- *   <li><b>How a deletion text is read.</b> Case is ignored. A table may carry a schema, which must be {@code public},
- *       and either part may be in double quotes; {@code ONLY} and a trailing {@code *} are read. Every table of a
- *       {@code TRUNCATE a, b} list is read. A text holding {@code delete from} or {@code truncate} as words that this
- *       reading cannot follow to the end of its table names (a placeholder such as {@code %s}, a name of three parts,
- *       a text that stops after {@code FROM}) is a finding: the rule fails closed. The words count wherever they stand
- *       as words in a text constant, also in a message or in a kebab-case name such as {@code staged-truncate}.
- *   <li><b>Two forms it reads only to refuse</b> (step M4.16c). {@code merge} as a word also starts a deletion text,
- *       which is always a finding: PostgreSQL's {@code MERGE ... WHEN MATCHED THEN DELETE} deletes and holds no
- *       {@code delete from}. And the recipe of every string joined at run time (the text bootstrap arguments of an
- *       {@code invokedynamic}, which Java 21 keeps for {@code "DELETE FROM " + table} instead of a text constant, with
- *       a placeholder where each run-time part goes) is read too: a recipe holding {@code delete from},
- *       {@code truncate} or {@code merge} as words is always a finding, since its tables are known only at run time.
+ *   <li><b>How a deletion text is read.</b> Case is ignored. {@code delete}, {@code truncate}, {@code merge} and
+ *       {@code drop} as words each start a deletion text. A {@code delete} is read only as {@code DELETE FROM} and its
+ *       table, a {@code truncate} as {@code TRUNCATE [TABLE]} and its list. A table may carry a schema, which must be
+ *       {@code public}, and either part may be in double quotes; {@code ONLY} and a trailing {@code *} are read. Every
+ *       table of a {@code TRUNCATE a, b} list is read. A text this reading cannot follow to the end of its table names
+ *       (a placeholder such as {@code %s}, a name of three parts, a text that stops after {@code FROM}, a comment
+ *       between {@code DELETE} and {@code FROM}, an HQL {@code delete Sample where}) is a finding: the rule fails
+ *       closed; one such finding per text. The words count wherever they stand as words in a text constant, also in a
+ *       message or in a kebab-case name such as {@code staged-truncate}.
+ *   <li><b>Forms it reads only to refuse</b> (step M4.16c and its review). A {@code merge} is always a finding:
+ *       PostgreSQL's {@code MERGE ... WHEN MATCHED THEN DELETE} deletes and holds no {@code delete from}. A {@code drop}
+ *       ({@code DROP TABLE}, {@code DROP SCHEMA ... CASCADE}) is always a finding. A {@code TRUNCATE} list followed by
+ *       {@code CASCADE} (with or without {@code RESTART IDENTITY}) is a finding: it also empties every table with a
+ *       foreign key to its tables, whatever the key's delete action. And the recipe of every string joined at run time
+ *       (the text bootstrap arguments of an {@code invokedynamic}, which Java 21 keeps for {@code "DELETE FROM " +
+ *       table} instead of a text constant, with a placeholder where each run-time part goes) is read too: a recipe
+ *       holding any of the four words is always a finding, even when the run-time part is only a value in its
+ *       {@code WHERE}: a run-time value goes into a parameter, not into the text.
  * </ul>
  *
  * <p><b>The refused tables</b> are: the audit tables ({@link AppendOnlyTables#CLASS_A}); the derived tables
@@ -83,18 +92,34 @@ import org.springframework.asm.SpringAsmInfo;
  * results and their parts, the accession counter, QC records and corrective actions, alerts and notifications, the
  * reference tables (departments, tests, forms, facilities, antibiotics), the accounts and roles, the record of each
  * file import ({@code import_batch}: section 5d, "Retention of staged content", keeps the load's own record without an
- * end date), and the stored reference releases ({@code reference_release}: section 5e (a), every release of every
+ * end date), the stored reference releases ({@code reference_release}: section 5e (a), every release of every
  * reference list is stored once and never changed, so what a list said on any day can be read back; append-only, class
- * B, so refused through {@code CLASS_B} as well). A test checks that each is a table the migrations create, so a
- * renamed table cannot leave a stale name behind. The staged rows of a load ({@code import_row}) are not refused: they
- * are copies of what a file held, and stage 5's {@code import-staging} target ({@code ImportStagingRetention}, not built
- * yet) removes them after their keeping time.
+ * B, so refused through {@code CLASS_B} as well), and the write manifest of loads ({@code import_write}: section 5c
+ * (l), which results each load inserted and each reverse deleted, kept without an end date; append-only, class B, so
+ * refused through {@code CLASS_B} as well). A test checks that each is a table the migrations create. The created
+ * tables are read from every {@code CREATE TABLE} of the migration folder and its subfolders (Flyway scans them all);
+ * the reading does not follow a rename or a drop, so a migration that renames a table ({@code ALTER TABLE ... RENAME
+ * TO}) or drops one ({@code DROP TABLE}) is a finding of its own, as is one that creates a table in a form the reading
+ * does not take (unlogged or temporary, a quoted or schema-qualified name, {@code SELECT ... INTO}): each stays red
+ * until the reading is taught that form, so a renamed or dropped table cannot leave a stale name behind unseen. These
+ * forms are looked for outside SQL comments, so a form only named in a comment is no finding. The
+ * staged rows of a load ({@code import_row}) are not refused: they are copies of what a file held, and stage 5's
+ * {@code import-staging} target ({@code ImportStagingRetention}, not built yet) removes them after their keeping time.
+ *
+ * <p><b>Refused is not protected.</b> Refused means only that no listed purge's text may name the table; nothing in the
+ * database refuses deleting a kept row (register item 128), and a deletion outside the listed classes or the forms read
+ * here is held by review alone.
  *
  * <p><b>Every table the migrations create is classified</b> (step M4.16c): it is refused, or in some entry's tables, or
  * on {@link #NOT_PURGED_YET} with the reason it is not purged yet and the target that will purge it; in exactly one of
  * the three. A created table in none of them is red, so a unit that adds a table classifies it in the same change (a
  * kept table in {@code KEPT_RECORDS} or through {@code CLASS_B}; a table a planned target will purge on
- * {@code NOT_PURGED_YET}), and a table leaves {@code NOT_PURGED_YET} in the step that adds its entry.
+ * {@code NOT_PURGED_YET}), and a table leaves {@code NOT_PURGED_YET} in the step that adds its entry. A name on
+ * {@code NOT_PURGED_YET}, or in an entry's tables, that the migrations do not create is red too (a typo, an entity name,
+ * the old name of a renamed table). Only the real-list test reads the real tables and maps: the planted cases of the
+ * classification use small maps of their own, so one unclassified real table turns one test red, not several. Step
+ * M4.17's reviewed {@code FUNCTION} kind (Erratum 4 to section 5d, J40 (ii)) also makes this classification take that
+ * entry's refused {@code audit_event} as refused, not as a second classification.
  *
  * <p><b>A target of a later module</b> (stage 5's {@code import-staging}, M4.16's sessions and saves) turns
  * {@link #everyRetentionPurgeIsOnTheReviewedMap()} red until its entry is added in review, with its tables; an entry
@@ -116,16 +141,20 @@ import org.springframework.asm.SpringAsmInfo;
  *   <li>a deletion in another class the target calls is not read;
  *   <li>a deletion done by a database function or procedure the text calls is not read;
  *   <li>text in a nested, inner or anonymous class of a listed class is not read (it is a class file of its own);
- *   <li>an {@code UPDATE}, or any statement other than {@code DELETE}, {@code TRUNCATE} and {@code MERGE}, that
- *       overwrites rows of a kept table (blanking a result, say) is not seen;
+ *   <li>a deletion cascaded by a foreign key ({@code ON DELETE CASCADE}) from a table the entry names is not seen
+ *       (none exists today; review of the migration that adds one);
+ *   <li>an {@code UPDATE}, or any statement other than {@code DELETE}, {@code TRUNCATE}, {@code MERGE} and
+ *       {@code DROP}, that overwrites rows of a kept table (blanking a result, say) is not seen;
  *   <li>a table classified wrongly (put on {@link #NOT_PURGED_YET} or in an entry's tables when the plan keeps it) is
  *       held by review only;
- *   <li>a table created in a form {@link #CREATE_TABLE} does not read (a schema prefix, a quoted name) is missing from
- *       the created tables, so it is not classified;
- *   <li>SQL built at run time other than by a joining with a recipe (handed to a builder in parts that are not
- *       constants, put together by {@code String.join} or {@code formatted}, or loaded from a resource file) is not
- *       read; a part that is a constant of its own, such as {@code "DELETE FROM "} handed to a builder, is read, and is
- *       a finding;
+ *   <li>in the migrations: a table created or renamed by SQL a migration builds at run time ({@code EXECUTE} of a
+ *       joined text in a {@code DO} block), by a Java migration, or moved by {@code ALTER TABLE ... SET SCHEMA}, is not
+ *       read;
+ *   <li>deletion words split across separate constants ({@code .append("DELETE ").append("FROM sample")},
+ *       {@code String.join(" ", "DELETE", "FROM", table)}), text read from another class's static field that is not a
+ *       compile-time constant, and text loaded from a resource file are not read; a part that is a constant of its own
+ *       holding a whole word, such as {@code "DELETE FROM "} handed to a builder, is read, and is a finding, and a
+ *       {@code "DELETE FROM %s".formatted(table)} template is a constant, read, and a finding;
  *   <li>a listed publisher is checked only for holding its listed names as constants: a name it publishes that is not
  *       on the map is not seen.
  * </ul>
@@ -198,7 +227,8 @@ class RetentionTargetsArchitectureTest {
             "role_permission",
             "user_department_role",
             "import_batch",
-            "reference_release");
+            "reference_release",
+            "import_write");
 
     /** No retention purge deletes from one of these. */
     static final Set<String> REFUSED_TABLES = refusedTables(AppendOnlyTables.CLASS_B);
@@ -209,8 +239,9 @@ class RetentionTargetsArchitectureTest {
      */
     static final Map<String, String> NOT_PURGED_YET = Map.of(
             "idempotency_record",
-            "the stored responses of create requests, which can hold copies of a saved record; M4.16's saves target"
-                    + " (Erratum 4 to section 5d, J41)",
+            "the stored responses of create requests, which can hold copies of a saved record, patient-level content"
+                    + " (the accession number and the patient code) among them; M4.16's saves target (Erratum 4 to"
+                    + " section 5d, J41)",
             "operation",
             "the server-issued keys of creates and their outcomes; M4.16's saves target (Erratum 4 to section 5d, J41)",
             "operation_lease",
@@ -223,8 +254,18 @@ class RetentionTargetsArchitectureTest {
                     + " import-staging target, S5.15 (Erratum 4 to section 5d, J43)");
 
     /** How a classification finding says what to do. */
-    private static final String CLASSIFY = " (classify every created table: in REFUSED_TABLES, in a RETENTION_TARGETS"
-            + " entry's tables, or on NOT_PURGED_YET with its reason; plan section 5d, (g), and step M4.16c)";
+    private static final String CLASSIFY = " (classify every created table once: a kept table in KEPT_RECORDS, or in"
+            + " AppendOnlyTables.CLASS_B for a class B table; a purged table in its RETENTION_TARGETS entry's tables; a"
+            + " table a planned target will purge on NOT_PURGED_YET with its reason; plan section 5d, (g), and step"
+            + " M4.16c)";
+
+    /** What a "more than once" finding adds. */
+    private static final String LEAVE_NOT_PURGED_YET =
+            "; a table leaves NOT_PURGED_YET in the step that adds its entry";
+
+    /** How a migration finding says what to do. */
+    private static final String READ_BY_HAND = " (read that migration by hand, classify the tables it touches, and"
+            + " teach createdTables the form; plan section 5d, (g), and step M4.16c)";
 
     /** One name: a plain identifier or a double-quoted one; possessive, so a name is never read short. */
     private static final String NAME = "(?:\"[^\"]++\"|[a-z_][a-z0-9_$]*+)";
@@ -236,10 +277,10 @@ class RetentionTargetsArchitectureTest {
     private static final String LIST_ITEM = "(?:only\\s+)?" + TABLE + "(?:\\s*\\*)?";
 
     /**
-     * Where a deletion text starts: {@code delete from}, {@code truncate} or {@code merge} as words (a {@code merge} is
-     * never read to its tables: it is always a finding).
+     * Where a deletion text starts: {@code delete}, {@code truncate}, {@code merge} or {@code drop} as words (a
+     * {@code merge} or a {@code drop} is never read to its tables: it is always a finding).
      */
-    private static final Pattern DELETION_START = Pattern.compile("(?i)\\b(?:delete\\s+from|truncate|merge)\\b");
+    private static final Pattern DELETION_START = Pattern.compile("(?i)\\b(?:delete|truncate|merge|drop)\\b");
 
     /** The placeholder a run-time joining's recipe holds for each run-time part. */
     private static final String RECIPE_ARGUMENT = String.valueOf((char) 1);
@@ -254,6 +295,10 @@ class RetentionTargetsArchitectureTest {
     private static final Pattern TRUNCATE = Pattern.compile(
             "(?i)truncate(?:\\s+table)?\\s+(" + LIST_ITEM + "(?:\\s*,\\s*" + LIST_ITEM + ")*+)(?!\\s*,)");
 
+    /** A {@code TRUNCATE} list followed by {@code CASCADE}, with or without an identity clause before it. */
+    private static final Pattern TRUNCATE_CASCADE =
+            Pattern.compile(TRUNCATE.pattern() + "\\s*+(?:(?:restart|continue)\\s+identity\\s*+)?cascade\\b");
+
     /** One table of a read list. */
     private static final Pattern LISTED_TABLE = Pattern.compile("(?i)(?:only\\s+)?(" + TABLE + ")");
 
@@ -261,8 +306,48 @@ class RetentionTargetsArchitectureTest {
     private static final Pattern QUALIFIED =
             Pattern.compile("(?i)(?:(?<schema>" + NAME + ")\\s*\\.\\s*)?(?<name>" + NAME + ")");
 
+    /** A plain {@code CREATE TABLE} and its name; a name followed by a dot (a schema) is not taken for a table. */
     private static final Pattern CREATE_TABLE =
-            Pattern.compile("(?i)\\bcreate\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?([a-z_][a-z0-9_]*)");
+            Pattern.compile("(?i)\\bcreate\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?([a-z_][a-z0-9_]*+)(?!\\s*\\.)");
+
+    /**
+     * The migration forms {@link #createdTables} does not follow, each a finding of its own (step M4.16c's review):
+     * what the form does, then how it is found. {@code RENAME COLUMN}, {@code RENAME CONSTRAINT} and a column renamed
+     * without the word {@code COLUMN} are not table renames, and none matches.
+     */
+    private static final Map<String, Pattern> UNREAD_MIGRATION_FORMS = unreadMigrationForms();
+
+    /** An SQL comment: {@code --} to the end of its line, or {@code /* ... *}{@code /}. */
+    private static final Pattern SQL_COMMENT = Pattern.compile("--[^\\n]*+|/\\*(?s:.*?)\\*/");
+
+    private static Map<String, Pattern> unreadMigrationForms() {
+        Map<String, Pattern> forms = new LinkedHashMap<>();
+        forms.put(
+                "renames a table (ALTER TABLE ... RENAME TO)",
+                Pattern.compile("(?i)\\balter\\s+table\\b[^;]*?\\brename\\s+to\\b"));
+        forms.put("drops a table (DROP TABLE)", Pattern.compile("(?i)\\bdrop\\s+table\\b"));
+        forms.put(
+                "creates an unlogged or temporary table",
+                Pattern.compile("(?i)\\bcreate\\s+(?:(?:global|local)\\s+)?(?:unlogged|temp|temporary)\\s+table\\b"));
+        forms.put(
+                "creates a table with a quoted or schema-qualified name",
+                Pattern.compile(
+                        "(?i)\\bcreate\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?(?:\"|[a-z_][a-z0-9_]*+\\s*\\.)"));
+        forms.put(
+                "may create a table by SELECT ... INTO",
+                Pattern.compile("(?i)\\bselect\\b(?:(?!\\binsert\\b)[^;])*?\\binto\\b"));
+        return Collections.unmodifiableMap(forms);
+    }
+
+    /** The small maps of the classification's planted cases: three created tables, each classified once. */
+    private static final Set<String> SMALL_CREATED = Set.of("small_kept", "small_purged", "small_later");
+
+    private static final Set<String> SMALL_REFUSED = Set.of("small_kept");
+
+    private static final Map<String, Entry> SMALL_TARGETS =
+            Map.of("planted-small", new Entry("planted.SmallTarget", Kind.TARGET, Set.of("small_purged"), "planted"));
+
+    private static final Map<String, String> SMALL_NOT_PURGED_YET = Map.of("small_later", "planted");
 
     // ==== The rule on main code ====
 
@@ -292,13 +377,19 @@ class RetentionTargetsArchitectureTest {
         assertThat(REFUSED_TABLES).contains("import_batch").doesNotContain("import_row");
         // Stage 6 (unit M6-U1b, merged with main-app/design at 591107c4): every stored reference release is kept.
         assertThat(REFUSED_TABLES).contains("reference_release", "antibiotic", "facility");
+        // Stage 5 (unit S5-U3, merged with main-app/design at 4fffd575): the write manifest of loads is kept.
+        assertThat(REFUSED_TABLES).contains("import_write");
     }
 
     /** Step M4.16c, part 5 and part 4: every created table is classified once; every class B table is refused. */
     @Test
     void everyCreatedTableIsClassifiedAndEveryClassBTableIsRefused() {
-        Set<String> created = createdTables();
+        MigrationReading reading = readMigrations(migrationTexts());
+        Set<String> created = reading.created();
 
+        assertThat(reading.findings())
+                .as("migration forms the reading does not follow")
+                .isEmpty();
         assertThat(classificationFindings(created, REFUSED_TABLES, RETENTION_TARGETS, NOT_PURGED_YET))
                 .isEmpty();
         assertThat(REFUSED_TABLES)
@@ -477,55 +568,223 @@ class RetentionTargetsArchitectureTest {
                 .contains("MERGE INTO");
     }
 
-    /** Step M4.16c, part 4: the refused tables take every class B table they are given, whatever the tree holds. */
+    /**
+     * Step M4.16c, part 4: the refused tables take every class B table they are given, whatever the tree holds. Compared
+     * with the refused tables given no class B table, never with {@link #REFUSED_TABLES}, which holds the tree's own
+     * class B tables (review round 1, finding 1).
+     */
     @Test
     void theRefusedTablesTakeEveryClassBTableGiven() {
         String planted = "planted_class_b_history";
 
         assertThat(refusedTables(List.of(new AppendOnlyTables.ClassB(planted, false))))
                 .contains(planted)
-                .containsAll(REFUSED_TABLES);
+                .containsAll(refusedTables(List.of()));
         assertThat(refusedTables(List.of())).doesNotContain(planted).contains("audit_event", "patient");
     }
 
-    /** Step M4.16c, part 5: a created table in no classification is a finding, naming it. */
+    /** Review round 1, finding 4: a recipe is refused even when its run-time part is only a value in its WHERE. */
     @Test
-    void aCreatedTableClassifiedNowhereIsFlagged() {
-        Set<String> created = new TreeSet<>(createdTables());
-        created.add("planted_unclassified");
+    void aDeletionTextJoinedWithARunTimeValueIsFlagged() {
+        JavaClasses planted = new ClassFileImporter().importClasses(JoinedValueTarget.class);
+        String type = JoinedValueTarget.class.getName();
+        Map<String, Entry> map = Map.of(JoinedValueTarget.NAME, new Entry(type, Kind.TARGET, Set.of("job"), "planted"));
 
-        assertThat(classificationFindings(created, REFUSED_TABLES, RETENTION_TARGETS, NOT_PURGED_YET))
+        assertThat(findings(planted, map))
                 .singleElement()
                 .asString()
-                .contains("planted_unclassified")
+                .contains(type)
+                .contains("joined at run time");
+        assertThat(joinRecipes(type)).as("the recipe").anyMatch(recipe -> recipe.startsWith("DELETE FROM job WHERE"));
+    }
+
+    /** Review round 1, finding 2: a comment between DELETE and FROM is a text the rule cannot read, so a finding. */
+    @Test
+    void aDeletionTextWithACommentBetweenItsWordsIsFlagged() {
+        JavaClasses planted = new ClassFileImporter().importClasses(CommentedDeleteTarget.class);
+        String type = CommentedDeleteTarget.class.getName();
+        Map<String, Entry> map =
+                Map.of(CommentedDeleteTarget.NAME, new Entry(type, Kind.TARGET, Set.of("job"), "planted"));
+
+        assertThat(findings(planted, map))
+                .singleElement()
+                .asString()
+                .contains(type)
+                .contains("cannot read in full");
+    }
+
+    /** Review round 1, finding 2: a TRUNCATE ... CASCADE empties the tables that refer to its own, so a finding. */
+    @Test
+    void aTruncateWithCascadeIsFlagged() {
+        JavaClasses planted = new ClassFileImporter().importClasses(CascadingTarget.class);
+        String type = CascadingTarget.class.getName();
+        Map<String, Entry> map = Map.of(CascadingTarget.NAME, new Entry(type, Kind.TARGET, Set.of("job"), "planted"));
+
+        assertThat(findings(planted, map))
+                .singleElement()
+                .asString()
+                .contains(type)
+                .contains("TRUNCATE ... CASCADE");
+    }
+
+    /** Review round 1, finding 2: a DROP removes kept rows with no DELETE, so it is always a finding. */
+    @Test
+    void aDropTextIsFlagged() {
+        JavaClasses planted = new ClassFileImporter().importClasses(DropTarget.class);
+        String type = DropTarget.class.getName();
+        Map<String, Entry> map = Map.of(DropTarget.NAME, new Entry(type, Kind.TARGET, Set.of("job"), "planted"));
+
+        assertThat(findings(planted, map))
+                .singleElement()
+                .asString()
+                .contains(type)
+                .contains("cannot read in full")
+                .contains("DROP TABLE");
+    }
+
+    /** Review round 1, finding 3: a migration that renames a table is a finding; a column or constraint rename is not. */
+    @Test
+    void aMigrationRenamingATableIsFlagged() {
+        MigrationReading reading =
+                readMigrations(Map.of("V900__planted_rename.sql", "ALTER TABLE IF EXISTS sample RENAME TO specimen;"));
+
+        assertThat(reading.findings())
+                .singleElement()
+                .asString()
+                .contains("V900__planted_rename.sql")
+                .contains("renames a table")
+                .doesNotContain("specimen");
+        assertThat(readMigrations(Map.of(
+                                "V901__planted_column.sql",
+                                "ALTER TABLE sample RENAME COLUMN received_at TO arrived_at;\n"
+                                        + "ALTER TABLE sample RENAME CONSTRAINT sample_pk TO sample_key;\n"
+                                        + "ALTER TABLE sample RENAME arrived_at TO received_at;"))
+                        .findings())
+                .as("column and constraint renames")
+                .isEmpty();
+    }
+
+    /** Review round 1, finding 3: a migration that drops a table is a finding. */
+    @Test
+    void aMigrationDroppingATableIsFlagged() {
+        MigrationReading reading = readMigrations(Map.of("V900__planted_drop.sql", "DROP TABLE IF EXISTS sample;"));
+
+        assertThat(reading.findings())
+                .singleElement()
+                .asString()
+                .contains("V900__planted_drop.sql")
+                .contains("drops a table");
+    }
+
+    /** Review round 1, finding 3: each created-table form the reading does not take is one finding, naming it. */
+    @Test
+    void aMigrationCreatingATableInAFormTheReadingDoesNotTakeIsFlagged() {
+        Map<String, String> forms = Map.of(
+                "CREATE UNLOGGED TABLE planted_a (id uuid);", "creates an unlogged or temporary table",
+                "CREATE TEMPORARY TABLE planted_b (id uuid);", "creates an unlogged or temporary table",
+                "CREATE TABLE \"planted_c\" (id uuid);", "creates a table with a quoted or schema-qualified name",
+                "CREATE TABLE IF NOT EXISTS public.planted_d (id uuid);",
+                        "creates a table with a quoted or schema-qualified name",
+                "SELECT id INTO planted_e FROM sample;", "may create a table by SELECT ... INTO");
+
+        forms.forEach((text, form) -> {
+            MigrationReading reading = readMigrations(Map.of("V900__planted_form.sql", text));
+            assertThat(reading.findings())
+                    .as(text)
+                    .singleElement()
+                    .asString()
+                    .contains("V900__planted_form.sql")
+                    .contains(form);
+            assertThat(reading.created()).as(text).doesNotContain("public");
+        });
+        assertThat(readMigrations(Map.of(
+                                "V901__planted_plain.sql",
+                                "CREATE TABLE IF NOT EXISTS planted_f (id uuid);\n"
+                                        + "INSERT INTO planted_f SELECT id FROM sample;\n"
+                                        + "-- the runtime role holds SELECT only, and moves nothing\n"
+                                        + "-- into READ; nor does it DROP TABLE anything\n"
+                                        + "/* ALTER TABLE planted_f RENAME TO planted_g; */"))
+                        .findings())
+                .as("a plain create, an INSERT ... SELECT, and forms named in comments only")
+                .isEmpty();
+    }
+
+    /**
+     * Step M4.16c, part 5: a created table in no classification is a finding, naming it. On the small maps (review
+     * round 1, finding 8), which classify their three tables once each.
+     */
+    @Test
+    void aCreatedTableClassifiedNowhereIsFlagged() {
+        assertThat(classificationFindings(SMALL_CREATED, SMALL_REFUSED, SMALL_TARGETS, SMALL_NOT_PURGED_YET))
+                .as("the small maps as they are")
+                .isEmpty();
+        Set<String> created = new TreeSet<>(SMALL_CREATED);
+        created.add("planted_unclassified");
+
+        assertThat(classificationFindings(created, SMALL_REFUSED, SMALL_TARGETS, SMALL_NOT_PURGED_YET))
+                .singleElement()
+                .asString()
+                .contains("table planted_unclassified ")
                 .contains("classified nowhere")
+                .contains("KEPT_RECORDS")
                 .contains("NOT_PURGED_YET");
     }
 
     /** Step M4.16c, part 5: a table on {@link #NOT_PURGED_YET} that is also refused is a finding, naming it. */
     @Test
     void aTableOnNotPurgedYetThatIsAlsoRefusedIsFlagged() {
-        Map<String, String> notPurgedYet = new HashMap<>(NOT_PURGED_YET);
-        notPurgedYet.put("sample", "planted");
+        Map<String, String> notPurgedYet = new HashMap<>(SMALL_NOT_PURGED_YET);
+        notPurgedYet.put("small_kept", "planted");
 
-        assertThat(classificationFindings(createdTables(), REFUSED_TABLES, RETENTION_TARGETS, notPurgedYet))
+        assertThat(classificationFindings(SMALL_CREATED, SMALL_REFUSED, SMALL_TARGETS, notPurgedYet))
                 .singleElement()
                 .asString()
-                .contains("table sample ")
-                .contains("more than once");
+                .contains("table small_kept ")
+                .contains("more than once (the refused tables");
+    }
+
+    /**
+     * Review round 1, finding 5: a table in an entry and still on {@link #NOT_PURGED_YET} is a finding (the slip most
+     * likely when a step adds its entry). On the small maps, not the real one: the real map loses its tables as their
+     * entries are added, and a case built on one of them would turn red when that step is right.
+     */
+    @Test
+    void aTableInAnEntryAndOnNotPurgedYetIsFlagged() {
+        Map<String, Entry> targets = new HashMap<>(SMALL_TARGETS);
+        targets.put("planted-later", new Entry("planted.LaterTarget", Kind.TARGET, Set.of("small_later"), "planted"));
+
+        assertThat(classificationFindings(SMALL_CREATED, SMALL_REFUSED, targets, SMALL_NOT_PURGED_YET))
+                .singleElement()
+                .asString()
+                .contains("table small_later is classified more than once (an entry of RETENTION_TARGETS,"
+                        + " NOT_PURGED_YET)")
+                .contains("leaves NOT_PURGED_YET in the step that adds its entry");
     }
 
     /** Step M4.16c, part 5: a name on {@link #NOT_PURGED_YET} that the migrations do not create is a finding. */
     @Test
     void aNameOnNotPurgedYetTheMigrationsDoNotCreateIsFlagged() {
-        Map<String, String> notPurgedYet = new HashMap<>(NOT_PURGED_YET);
+        Map<String, String> notPurgedYet = new HashMap<>(SMALL_NOT_PURGED_YET);
         notPurgedYet.put("planted_not_created", "planted");
 
-        assertThat(classificationFindings(createdTables(), REFUSED_TABLES, RETENTION_TARGETS, notPurgedYet))
+        assertThat(classificationFindings(SMALL_CREATED, SMALL_REFUSED, SMALL_TARGETS, notPurgedYet))
                 .singleElement()
                 .asString()
-                .contains("planted_not_created")
-                .contains("do not create");
+                .contains("NOT_PURGED_YET names planted_not_created, which the migrations do not create");
+    }
+
+    /** Review round 1, finding 6: an entry naming a table the migrations do not create is a finding. */
+    @Test
+    void anEntryNamingATableTheMigrationsDoNotCreateIsFlagged() {
+        Map<String, Entry> targets = new HashMap<>(SMALL_TARGETS);
+        targets.put(
+                "planted-typo",
+                new Entry("planted.TypoTarget", Kind.TARGET, Set.of("planted_entry_not_created"), "planted"));
+
+        assertThat(classificationFindings(SMALL_CREATED, SMALL_REFUSED, targets, SMALL_NOT_PURGED_YET))
+                .singleElement()
+                .asString()
+                .contains("planted-typo names planted_entry_not_created, which the migrations do not create");
     }
 
     // ==== The rule ====
@@ -544,28 +803,63 @@ class RetentionTargetsArchitectureTest {
                 .collect(Collectors.toUnmodifiableSet());
     }
 
-    /** Every table a {@code CREATE TABLE} of the migration folder names, in lower case, read with {@link #CREATE_TABLE}. */
+    /** What the migrations create, and every migration form the reading does not follow (one finding each). */
+    record MigrationReading(Set<String> created, List<String> findings) {}
+
+    /** The tables the migrations create (see {@link #readMigrations}). */
     static Set<String> createdTables() {
+        return readMigrations(migrationTexts()).created();
+    }
+
+    /**
+     * Every {@code .sql} file of the migration folder and its subfolders (Flyway scans them all), by its path in the
+     * folder, in path order.
+     */
+    static Map<String, String> migrationTexts() {
         Path migrations = NoAiServiceInMvpTest.moduleDirectory().resolve("src/main/resources/db/migration");
-        Set<String> created = new TreeSet<>();
-        try (Stream<Path> files = Files.list(migrations)) {
-            for (Path file :
-                    files.filter(path -> path.toString().endsWith(".sql")).toList()) {
-                Matcher matcher = CREATE_TABLE.matcher(Files.readString(file));
-                while (matcher.find()) {
-                    created.add(matcher.group(1).toLowerCase(Locale.ROOT));
-                }
+        Map<String, String> texts = new TreeMap<>();
+        try (Stream<Path> files = Files.walk(migrations)) {
+            for (Path file : files.filter(Files::isRegularFile)
+                    .filter(path -> path.toString().endsWith(".sql"))
+                    .toList()) {
+                texts.put(migrations.relativize(file).toString().replace('\\', '/'), Files.readString(file));
             }
         } catch (IOException unreadable) {
             throw new UncheckedIOException(unreadable);
         }
-        return created;
+        return texts;
+    }
+
+    /**
+     * Every table a plain {@code CREATE TABLE} of {@code texts} (a migration's path to its text) names, in lower case,
+     * read with {@link #CREATE_TABLE}; and a finding for every migration holding a form of
+     * {@link #UNREAD_MIGRATION_FORMS}, naming the form and the migration's file only, never its text.
+     */
+    static MigrationReading readMigrations(Map<String, String> texts) {
+        Set<String> created = new TreeSet<>();
+        List<String> findings = new ArrayList<>();
+        for (Map.Entry<String, String> migration : new TreeMap<>(texts).entrySet()) {
+            Matcher matcher = CREATE_TABLE.matcher(migration.getValue());
+            while (matcher.find()) {
+                created.add(matcher.group(1).toLowerCase(Locale.ROOT));
+            }
+            // The forms are looked for outside SQL comments: prose in a comment ("holds SELECT only ... into READ") is
+            // not a statement. Text in a string literal is still scanned (a false red there is fixed by rewording).
+            String statements = SQL_COMMENT.matcher(migration.getValue()).replaceAll(" ");
+            UNREAD_MIGRATION_FORMS.forEach((form, pattern) -> {
+                if (pattern.matcher(statements).find()) {
+                    findings.add("migration " + migration.getKey() + " " + form
+                            + ", which the reading of created tables does not follow" + READ_BY_HAND);
+                }
+            });
+        }
+        return new MigrationReading(created, findings);
     }
 
     /**
      * What breaks the classification (step M4.16c, part 5): a created table in none of the three classifications (the
      * refused tables, the entries' tables, {@code notPurgedYet}); a created table in more than one; a name on
-     * {@code notPurgedYet} that the migrations do not create.
+     * {@code notPurgedYet}, or in an entry's tables, that the migrations do not create.
      */
     static List<String> classificationFindings(
             Set<String> created, Set<String> refused, Map<String, Entry> targets, Map<String, String> notPurgedYet) {
@@ -576,7 +870,7 @@ class RetentionTargetsArchitectureTest {
         for (String table : new TreeSet<>(created)) {
             List<String> where = new ArrayList<>();
             if (refused.contains(table)) {
-                where.add("REFUSED_TABLES");
+                where.add("the refused tables: KEPT_RECORDS, CLASS_A, CLASS_B or NEITHER_A_NOR_B");
             }
             if (inEntries.contains(table)) {
                 where.add("an entry of RETENTION_TARGETS");
@@ -588,12 +882,20 @@ class RetentionTargetsArchitectureTest {
                 findings.add("table " + table + " is created by the migrations and classified nowhere" + CLASSIFY);
             } else if (where.size() > 1) {
                 findings.add("table " + table + " is classified more than once (" + String.join(", ", where) + ")"
-                        + CLASSIFY);
+                        + LEAVE_NOT_PURGED_YET + CLASSIFY);
             }
         }
         for (String table : new TreeSet<>(notPurgedYet.keySet())) {
             if (!created.contains(table)) {
                 findings.add("NOT_PURGED_YET names " + table + ", which the migrations do not create" + CLASSIFY);
+            }
+        }
+        for (Map.Entry<String, Entry> listed : new TreeMap<>(targets).entrySet()) {
+            for (String table : new TreeSet<>(listed.getValue().tables())) {
+                if (!created.contains(table)) {
+                    findings.add(
+                            listed.getKey() + " names " + table + ", which the migrations do not create" + CLASSIFY);
+                }
             }
         }
         return findings;
@@ -700,8 +1002,14 @@ class RetentionTargetsArchitectureTest {
             while (start.find()) {
                 Optional<List<String[]>> tables = tablesAt(text, start.start());
                 if (tables.isEmpty()) {
-                    findings.add(className + " holds a deletion text the rule cannot read in full: " + text.strip());
-                    continue;
+                    // One such finding per text: the rest of a text read this far is not to be trusted either.
+                    findings.add(className
+                            + (truncatesInCascade(text, start.start())
+                                    ? " holds a TRUNCATE ... CASCADE, which also empties every table that refers to"
+                                            + " its tables: "
+                                    : " holds a deletion text the rule cannot read in full: ")
+                            + text.strip());
+                    break;
                 }
                 for (String[] schemaAndName : tables.get()) {
                     String schema = schemaAndName[0];
@@ -733,13 +1041,17 @@ class RetentionTargetsArchitectureTest {
 
     /**
      * The tables (schema or null, then name, unquoted and in lower case) of the deletion text starting at {@code from},
-     * or empty when it cannot be read to the end of its table names; always empty for a {@code merge}.
+     * or empty when it cannot be read to the end of its table names; always empty for a {@code merge}, a {@code drop}
+     * and a {@code TRUNCATE ... CASCADE}.
      */
     private static Optional<List<String[]>> tablesAt(String text, int from) {
-        if (text.regionMatches(true, from, "merge", 0, "merge".length())) {
+        boolean truncate = text.regionMatches(true, from, "truncate", 0, "truncate".length());
+        if (!truncate && !text.regionMatches(true, from, "delete", 0, "delete".length())) {
             return Optional.empty();
         }
-        boolean truncate = text.regionMatches(true, from, "truncate", 0, "truncate".length());
+        if (truncatesInCascade(text, from)) {
+            return Optional.empty();
+        }
         Matcher statement = (truncate ? TRUNCATE : DELETE_FROM).matcher(text).region(from, text.length());
         if (!statement.lookingAt()) {
             return Optional.empty();
@@ -754,6 +1066,11 @@ class RetentionTargetsArchitectureTest {
             tables.add(new String[] {unquoted(parts.group("schema")), unquoted(parts.group("name"))});
         }
         return tables.isEmpty() ? Optional.empty() : Optional.of(tables);
+    }
+
+    /** Whether the deletion text starting at {@code from} is a {@code TRUNCATE} list followed by {@code CASCADE}. */
+    private static boolean truncatesInCascade(String text, int from) {
+        return TRUNCATE_CASCADE.matcher(text).region(from, text.length()).lookingAt();
     }
 
     /** A name without its double quotes, in lower case; null stays null. */
@@ -1054,6 +1371,85 @@ class RetentionTargetsArchitectureTest {
         static final String NAME = "planted-matched";
 
         static final String PURGE = "MERGE INTO sample AS s USING job AS j ON s.id = j.id WHEN MATCHED THEN DELETE";
+
+        @Override
+        public String name() {
+            return NAME;
+        }
+
+        @Override
+        public long purgeOlderThan(Instant cutoff) {
+            return PURGE.length();
+        }
+    }
+
+    /** A target whose deletion text names its table as a constant and joins only a value of its WHERE at run time. */
+    static final class JoinedValueTarget implements RetentionTarget {
+
+        static final String NAME = "planted-joined-value";
+
+        /** Set in the constructor, so the compiler cannot fold the joining below into one constant. */
+        private final String status;
+
+        JoinedValueTarget(String status) {
+            this.status = status;
+        }
+
+        @Override
+        public String name() {
+            return NAME;
+        }
+
+        @Override
+        public long purgeOlderThan(Instant cutoff) {
+            String purge = "DELETE FROM job WHERE status = '" + status + "'";
+            return purge.length();
+        }
+    }
+
+    /** A target whose deletion text has a comment between {@code DELETE} and {@code FROM}. */
+    static final class CommentedDeleteTarget implements RetentionTarget {
+
+        static final String NAME = "planted-commented";
+
+        static final String PURGE = "DELETE /* planted */ FROM sample WHERE received_at < :cutoff";
+
+        @Override
+        public String name() {
+            return NAME;
+        }
+
+        @Override
+        public long purgeOlderThan(Instant cutoff) {
+            return PURGE.length();
+        }
+    }
+
+    /** A target whose {@code TRUNCATE} names an allowed table and cascades to the tables that refer to it. */
+    static final class CascadingTarget implements RetentionTarget {
+
+        static final String NAME = "planted-cascading";
+
+        static final String PURGE = "TRUNCATE TABLE job RESTART IDENTITY CASCADE";
+
+        @Override
+        public String name() {
+            return NAME;
+        }
+
+        @Override
+        public long purgeOlderThan(Instant cutoff) {
+            return PURGE.length();
+        }
+    }
+
+    /** A target whose text drops a kept table. */
+    static final class DropTarget implements RetentionTarget {
+
+        /** Not a name holding the word itself: that word, in a name too, starts a deletion text to read. */
+        static final String NAME = "planted-removal";
+
+        static final String PURGE = "DROP TABLE sample";
 
         @Override
         public String name() {

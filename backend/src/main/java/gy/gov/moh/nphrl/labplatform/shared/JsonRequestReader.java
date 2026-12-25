@@ -69,7 +69,7 @@ public class JsonRequestReader {
     static final long MAX_TOKENS = 4L * MAX_NODES;
 
     /** Characters of one number token. */
-    static final int MAX_NUMBER_LENGTH = 120;
+    public static final int MAX_NUMBER_LENGTH = 120;
 
     /** Largest {@code |scale|} of a number: 1e-50 is fine, 1e-51 is not. */
     public static final int MAX_NUMBER_SCALE = 50;

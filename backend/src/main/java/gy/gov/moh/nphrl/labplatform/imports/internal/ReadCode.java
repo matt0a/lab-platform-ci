@@ -11,7 +11,7 @@ package gy.gov.moh.nphrl.labplatform.imports.internal;
  * E7; "any other I/O failure from Commons CSV keeps its own code", E5). Both are listed in S5.5's evidence under "Plan
  * against code".
  */
-enum ReadCode {
+enum ReadCode implements ProblemCode {
 
     // ---- the whole file is refused ----
 
@@ -50,6 +50,13 @@ enum ReadCode {
      * validation (S5.7).
      */
     NOT_A_NUMBER(Scope.CELL, "Write numbers as plain decimals."),
+    /**
+     * A plain decimal outside the request body's number bounds (deferred item 51, {@code JsonRequestReader}): more than
+     * {@code MAX_NUMBER_LENGTH} characters, a scale beyond {@code MAX_NUMBER_SCALE}, more than {@code MAX_INTEGER_DIGITS}
+     * digits before the point or more than {@code MAX_NUMBER_PRECISION} significant digits. Added by S5.7: the plan
+     * gives the bounds but no code, so the name is {@code JsonRequestReader}'s own constant's.
+     */
+    NUMBER_OUT_OF_BOUNDS(Scope.CELL, "This number is too large, too small or has too many digits."),
     /** Not {@code YYYY-MM-DD HH:MM} with optional seconds (or, for a date column, {@code YYYY-MM-DD}), a real date. */
     DATE_NOT_YEAR_MONTH_DAY(
             Scope.CELL,
@@ -91,12 +98,14 @@ enum ReadCode {
     }
 
     /** The fixed sentence shown for this code. */
-    String sentence() {
+    @Override
+    public String sentence() {
         return sentence;
     }
 
     /** The code as stored and answered: the constant's name, or the plan's spelling where it differs. */
-    String code() {
+    @Override
+    public String code() {
         return code == null ? name() : code;
     }
 }

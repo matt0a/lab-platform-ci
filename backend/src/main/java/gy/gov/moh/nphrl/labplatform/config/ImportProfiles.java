@@ -118,6 +118,8 @@ public interface ImportProfiles {
      * @param enumCodes for {@link ColumnType#ENUM}: the field's codes, as text; else empty
      * @param enumLabels for {@link ColumnType#ENUM}: code to its configured label; else empty
      * @param pattern for {@link ColumnType#CODE}: the field's reviewed pattern; else null
+     * @param integer true for a field of JSON type {@code integer} (an {@link ColumnType#INTEGER} column, or an
+     *     {@link ColumnType#ENUM} of integer codes such as the RPR titre): its value is an integral JSON number
      */
     record Column(
             String header,
@@ -126,7 +128,8 @@ public interface ImportProfiles {
             boolean required,
             List<String> enumCodes,
             Map<String, String> enumLabels,
-            String pattern) {
+            String pattern,
+            boolean integer) {
 
         public Column {
             Objects.requireNonNull(header, "header");
@@ -136,9 +139,9 @@ public interface ImportProfiles {
             enumLabels = Map.copyOf(enumLabels);
         }
 
-        /** A column with no enum and no pattern. */
+        /** A column with no enum and no pattern; an {@link ColumnType#INTEGER} column is an integer one. */
         public static Column of(String header, String field, ColumnType type, boolean required) {
-            return new Column(header, field, type, required, List.of(), Map.of(), null);
+            return new Column(header, field, type, required, List.of(), Map.of(), null, type == ColumnType.INTEGER);
         }
     }
 }
