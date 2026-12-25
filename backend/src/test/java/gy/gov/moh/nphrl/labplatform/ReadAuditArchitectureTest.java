@@ -545,43 +545,17 @@ class ReadAuditArchitectureTest {
     /** The data generator's package: the only one whose records {@link #TO_STRING_REVIEWED} may hold (round 2). */
     static final String SEED_PACKAGE = APP + "seed.";
 
-    private static final String SEED_RECORD = "the dev seed's working record of synthetic values (profiles dev, demo"
-            + " and ci only), written with plain SQL; no class that uses it logs anything (the seed's seven classes"
-            + " that name the record types hold no log call), so its generated toString() is printed nowhere";
-
-    /**
-     * The reason for the seed's two collections of synthetic rows (privacy review of unit S5-U3, note 2: rule 1 now
-     * fills a net-caught list with a marker, so their {@code patients} list is seen in the generated
-     * {@code toString()}). Checked on 25 Dec 2026 by reading, in the seed's package, {@code ClinicalSeedGenerator},
-     * {@code ClinicalSeed}, {@code MicroSeedGenerator}, {@code MicroSeed}, {@code SeedJdbc}, {@code SyntheticSeeder},
-     * {@code SyntheticSeedRunner}, {@code QcSeed}, {@code MadeUpFacilitiesSeed}, {@code ImportsSeedComponent},
-     * {@code PlantedCorrectiveActions} and {@code SeedUsers}.
-     */
-    private static final String SEED_COLLECTION = "the dev seed's working collection of synthetic rows (profiles dev,"
-            + " demo and ci only), held in memory while the seed runs: built by ClinicalSeedGenerator or"
-            + " MicroSeedGenerator and held by ClinicalSeed or MicroSeed, which pass its lists to SeedJdbc's batch"
-            + " inserts and report their sizes; none of these logs it, puts it into text or into an exception message"
-            + " (SeedJdbc names only the nested row records; SyntheticSeeder has two log calls, the completion line"
-            + " with the elapsed time, the anchor, the random seed, the cutoff and each component's row counts, and"
-            + " the fixed CLASS_B_REFUSED text, and neither prints a record), and it is never answered, so its"
-            + " generated toString() is printed nowhere";
-
     /**
      * Records with a net-caught component whose generated {@code toString()} prints it, each with why that is reviewed
      * rather than changed (privacy review, round 1, note 5: every such record is held to a safe {@code toString()}
      * unless it is here). Only records on the allow-list's side may be listed: an identified record never.
+     *
+     * <p>Empty since 25 Dec 2026 (register item 143, from the privacy review of unit S5-U3): the dev seed's five
+     * records that were listed here ({@code ClinicalSeedData} and its {@code Patient} and {@code Sample},
+     * {@code MicroSeedData} and its {@code MicroSample}) now print list sizes or a row's id only, so rule 1 holds them
+     * as it holds every other record, and no reason has to be kept true by reading the seed's classes.
      */
-    static final Map<String, String> TO_STRING_REVIEWED = Map.of(
-            APP + "seed.internal.ClinicalSeedData",
-            SEED_COLLECTION,
-            APP + "seed.internal.ClinicalSeedData$Patient",
-            SEED_RECORD,
-            APP + "seed.internal.ClinicalSeedData$Sample",
-            SEED_RECORD,
-            APP + "seed.internal.MicroSeedData",
-            SEED_COLLECTION,
-            APP + "seed.internal.MicroSeedData$MicroSample",
-            SEED_RECORD);
+    static final Map<String, String> TO_STRING_REVIEWED = Map.of();
 
     /**
      * Records implementing {@code AuditedRecord} whose id and department are written under other property names than

@@ -37,6 +37,14 @@ record MicroSeedData(
         planted = List.copyOf(planted);
     }
 
+    /** The lists' sizes only: the rows hold patient codes and accession numbers (register item 143). */
+    @Override
+    public String toString() {
+        return "MicroSeedData[patients=" + patients.size() + ", samples=" + samples.size() + ", results="
+                + results.size() + ", isolates=" + isolates.size() + ", susceptibilities=" + susceptibilities.size()
+                + ", planted=" + planted.size() + "]";
+    }
+
     /**
      * A Microbiology {@code sample} row; {@code created_at} is {@code receivedAt} (registered on receipt).
      *
@@ -54,7 +62,14 @@ record MicroSeedData(
             Instant collectedAt,
             Instant receivedAt,
             String priority,
-            int day) {}
+            int day) {
+
+        /** The row's id only, never the accession number (register item 143). */
+        @Override
+        public String toString() {
+            return "MicroSample[id=" + id + "]";
+        }
+    }
 
     /**
      * A {@code result_isolate} row of the Microbiology department, as result entry writes it from the culture's

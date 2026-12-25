@@ -65,7 +65,7 @@ import org.springframework.asm.SpringAsmInfo;
  *       transaction); none is a table of {@link #REFUSED_TABLES}. Every table that a {@code DELETE FROM} or
  *       {@code TRUNCATE} written as text in a listed class names is in its entry's set (for a publisher, in the sets of
  *       its entries). The job itself holds no deletion text at all: it runs the targets, and deletes nothing itself.
- *   <li><b>How a deletion text is read.</b> Case is ignored. {@code delete}, {@code truncate}, {@code merge} and
+ *   <li><b>How a deletion text is read.</b> Case is ignored. {@code delete}, {@code truncate}, {@code merge}, {@code cascade} and
  *       {@code drop} as words each start a deletion text. A {@code delete} is read only as {@code DELETE FROM} and its
  *       table, a {@code truncate} as {@code TRUNCATE [TABLE]} and its list. A table may carry a schema, which must be
  *       {@code public}, and either part may be in double quotes; {@code ONLY} and a trailing {@code *} are read. Every
@@ -78,10 +78,12 @@ import org.springframework.asm.SpringAsmInfo;
  *       PostgreSQL's {@code MERGE ... WHEN MATCHED THEN DELETE} deletes and holds no {@code delete from}. A {@code drop}
  *       ({@code DROP TABLE}, {@code DROP SCHEMA ... CASCADE}) is always a finding. A {@code TRUNCATE} list followed by
  *       {@code CASCADE} (with or without {@code RESTART IDENTITY}) is a finding: it also empties every table with a
- *       foreign key to its tables, whatever the key's delete action. And the recipe of every string joined at run time
+ *       foreign key to its tables, whatever the key's delete action; and {@code cascade} as a word anywhere is
+ *       refusal-only as well, so a comment between a list and its {@code CASCADE} hides nothing (review round 2). And
+ *       the recipe of every string joined at run time
  *       (the text bootstrap arguments of an {@code invokedynamic}, which Java 21 keeps for {@code "DELETE FROM " +
  *       table} instead of a text constant, with a placeholder where each run-time part goes) is read too: a recipe
- *       holding any of the four words is always a finding, even when the run-time part is only a value in its
+ *       holding any of the five words is always a finding, even when the run-time part is only a value in its
  *       {@code WHERE}: a run-time value goes into a parameter, not into the text.
  * </ul>
  *
@@ -101,8 +103,10 @@ import org.springframework.asm.SpringAsmInfo;
  * the reading does not follow a rename or a drop, so a migration that renames a table ({@code ALTER TABLE ... RENAME
  * TO}) or drops one ({@code DROP TABLE}) is a finding of its own, as is one that creates a table in a form the reading
  * does not take (unlogged or temporary, a quoted or schema-qualified name, {@code SELECT ... INTO}): each stays red
- * until the reading is taught that form, so a renamed or dropped table cannot leave a stale name behind unseen. These
- * forms are looked for outside SQL comments, so a form only named in a comment is no finding. The
+ * until the reading is taught that form, so a renamed or dropped table cannot leave a stale name behind unseen; so is
+ * a migration that drops a schema or what a role owns ({@code DROP SCHEMA}, {@code DROP OWNED}). These forms are looked
+ * for outside SQL comments, single-quoted string literals and dollar-quoted bodies, so a form only named in a comment
+ * or a literal is no finding, and a {@code --} or {@code /*} inside a literal hides nothing after it. The
  * staged rows of a load ({@code import_row}) are not refused: they are copies of what a file held, and stage 5's
  * {@code import-staging} target ({@code ImportStagingRetention}, not built yet) removes them after their keeping time.
  *
@@ -147,9 +151,10 @@ import org.springframework.asm.SpringAsmInfo;
  *       {@code DROP}, that overwrites rows of a kept table (blanking a result, say) is not seen;
  *   <li>a table classified wrongly (put on {@link #NOT_PURGED_YET} or in an entry's tables when the plan keeps it) is
  *       held by review only;
- *   <li>in the migrations: a table created or renamed by SQL a migration builds at run time ({@code EXECUTE} of a
- *       joined text in a {@code DO} block), by a Java migration, or moved by {@code ALTER TABLE ... SET SCHEMA}, is not
- *       read;
+ *   <li>in the migrations: a table created, renamed or dropped by SQL a migration builds at run time ({@code EXECUTE}
+ *       of a joined text in a {@code DO} block), by SQL written inside a dollar-quoted body (a {@code DO} block or a
+ *       function: its text is not looked at for the forms), or by a Java migration, or moved by
+ *       {@code ALTER TABLE ... SET SCHEMA}, is not read;
  *   <li>deletion words split across separate constants ({@code .append("DELETE ").append("FROM sample")},
  *       {@code String.join(" ", "DELETE", "FROM", table)}), text read from another class's static field that is not a
  *       compile-time constant, and text loaded from a resource file are not read; a part that is a constant of its own
@@ -277,10 +282,10 @@ class RetentionTargetsArchitectureTest {
     private static final String LIST_ITEM = "(?:only\\s+)?" + TABLE + "(?:\\s*\\*)?";
 
     /**
-     * Where a deletion text starts: {@code delete}, {@code truncate}, {@code merge} or {@code drop} as words (a
-     * {@code merge} or a {@code drop} is never read to its tables: it is always a finding).
+     * Where a deletion text starts: {@code delete}, {@code truncate}, {@code merge}, {@code drop} or {@code cascade} as
+     * words (a {@code merge}, a {@code drop} or a {@code cascade} is never read to its tables: it is always a finding).
      */
-    private static final Pattern DELETION_START = Pattern.compile("(?i)\\b(?:delete|truncate|merge|drop)\\b");
+    private static final Pattern DELETION_START = Pattern.compile("(?i)\\b(?:delete|truncate|merge|drop|cascade)\\b");
 
     /** The placeholder a run-time joining's recipe holds for each run-time part. */
     private static final String RECIPE_ARGUMENT = String.valueOf((char) 1);
@@ -317,8 +322,15 @@ class RetentionTargetsArchitectureTest {
      */
     private static final Map<String, Pattern> UNREAD_MIGRATION_FORMS = unreadMigrationForms();
 
-    /** An SQL comment: {@code --} to the end of its line, or {@code /* ... *}{@code /}. */
-    private static final Pattern SQL_COMMENT = Pattern.compile("--[^\\n]*+|/\\*(?s:.*?)\\*/");
+    /**
+     * What the migration forms are not looked for in, found in one pass from left to right, so whichever starts first
+     * wins (a {@code --} inside a string literal is text, an apostrophe inside a comment is comment): an SQL comment
+     * ({@code --} to the end of its line, or {@code /* ... *}{@code /}), a single-quoted string literal (with
+     * {@code ''} inside it), and a dollar-quoted body ({@code $$ ... $$} or {@code $tag$ ... $tag$}). Review round 2,
+     * finding 3. An {@code E'...'} literal holding a backslash-escaped quote is not read as one literal.
+     */
+    private static final Pattern SQL_COMMENT_OR_TEXT = Pattern.compile(
+            "--[^\\n]*+|/\\*(?s:.*?)\\*/|'(?:[^']|'')*+'|\\$([A-Za-z_][A-Za-z0-9_]*+|)\\$(?s:.*?)\\$\\1\\$");
 
     private static Map<String, Pattern> unreadMigrationForms() {
         Map<String, Pattern> forms = new LinkedHashMap<>();
@@ -326,6 +338,9 @@ class RetentionTargetsArchitectureTest {
                 "renames a table (ALTER TABLE ... RENAME TO)",
                 Pattern.compile("(?i)\\balter\\s+table\\b[^;]*?\\brename\\s+to\\b"));
         forms.put("drops a table (DROP TABLE)", Pattern.compile("(?i)\\bdrop\\s+table\\b"));
+        forms.put(
+                "drops a schema or what a role owns (DROP SCHEMA, DROP OWNED)",
+                Pattern.compile("(?i)\\bdrop\\s+(?:schema|owned)\\b"));
         forms.put(
                 "creates an unlogged or temporary table",
                 Pattern.compile("(?i)\\bcreate\\s+(?:(?:global|local)\\s+)?(?:unlogged|temp|temporary)\\s+table\\b"));
@@ -627,6 +642,36 @@ class RetentionTargetsArchitectureTest {
                 .contains("TRUNCATE ... CASCADE");
     }
 
+    /** Review round 2, finding 1: a comment between a TRUNCATE list and its CASCADE hides nothing. */
+    @Test
+    void aCascadeAfterACommentIsFlagged() {
+        JavaClasses planted = new ClassFileImporter().importClasses(CommentedCascadeTarget.class);
+        String type = CommentedCascadeTarget.class.getName();
+        Map<String, Entry> map =
+                Map.of(CommentedCascadeTarget.NAME, new Entry(type, Kind.TARGET, Set.of("job"), "planted"));
+
+        assertThat(findings(planted, map))
+                .singleElement()
+                .asString()
+                .contains(type)
+                .contains("holds a CASCADE");
+    }
+
+    /** Review round 2, finding 1: the same in a text block, with a {@code --} line before the CASCADE. */
+    @Test
+    void aCascadeAfterACommentLineInATextBlockIsFlagged() {
+        JavaClasses planted = new ClassFileImporter().importClasses(TextBlockCascadeTarget.class);
+        String type = TextBlockCascadeTarget.class.getName();
+        Map<String, Entry> map =
+                Map.of(TextBlockCascadeTarget.NAME, new Entry(type, Kind.TARGET, Set.of("job"), "planted"));
+
+        assertThat(findings(planted, map))
+                .singleElement()
+                .asString()
+                .contains(type)
+                .contains("holds a CASCADE");
+    }
+
     /** Review round 1, finding 2: a DROP removes kept rows with no DELETE, so it is always a finding. */
     @Test
     void aDropTextIsFlagged() {
@@ -674,6 +719,57 @@ class RetentionTargetsArchitectureTest {
                 .asString()
                 .contains("V900__planted_drop.sql")
                 .contains("drops a table");
+    }
+
+    /** Review round 2, finding 2: a migration that drops a schema or what a role owns is a finding. */
+    @Test
+    void aMigrationDroppingASchemaOrWhatARoleOwnsIsFlagged() {
+        for (String text : List.of("DROP SCHEMA public CASCADE;", "DROP OWNED BY planted_role;")) {
+            assertThat(readMigrations(Map.of("V900__planted_schema.sql", text)).findings())
+                    .as(text)
+                    .singleElement()
+                    .asString()
+                    .contains("V900__planted_schema.sql")
+                    .contains("drops a schema or what a role owns");
+        }
+    }
+
+    /**
+     * Review round 2, finding 3: a {@code --} or {@code /*} inside a string literal is text, not a comment, so it hides
+     * no form written after it.
+     */
+    @Test
+    void aFormAfterACommentMarkerInsideALiteralIsFlagged() {
+        assertThat(readMigrations(Map.of(
+                                "V900__planted_dashes.sql", "COMMENT ON TABLE sample IS 'a--b'; DROP TABLE planted_x;"))
+                        .findings())
+                .singleElement()
+                .asString()
+                .contains("drops a table");
+        assertThat(readMigrations(Map.of(
+                                "V900__planted_slash_star.sql",
+                                "ALTER TABLE sample ADD CONSTRAINT planted_c CHECK (code ~ '/*');\n"
+                                        + "ALTER TABLE sample RENAME TO planted_y;\n"
+                                        + "COMMENT ON TABLE planted_y IS 'ends */';"))
+                        .findings())
+                .singleElement()
+                .asString()
+                .contains("renames a table");
+    }
+
+    /**
+     * Review round 2, finding 3: a form written only inside a string literal or a dollar-quoted body is not looked at
+     * (a blind spot the class note names), and a doubled quote stays inside its literal.
+     */
+    @Test
+    void aFormInsideALiteralOrADollarQuotedBodyIsNotSeen() {
+        assertThat(readMigrations(Map.of(
+                                "V900__planted_bodies.sql",
+                                "COMMENT ON TABLE sample IS 'it''s never a DROP TABLE sample';\n"
+                                        + "DO $$ BEGIN DROP TABLE planted_z; END $$;\n"
+                                        + "DO $body$ BEGIN ALTER TABLE sample RENAME TO planted_w; END $body$;"))
+                        .findings())
+                .isEmpty();
     }
 
     /** Review round 1, finding 3: each created-table form the reading does not take is one finding, naming it. */
@@ -843,9 +939,11 @@ class RetentionTargetsArchitectureTest {
             while (matcher.find()) {
                 created.add(matcher.group(1).toLowerCase(Locale.ROOT));
             }
-            // The forms are looked for outside SQL comments: prose in a comment ("holds SELECT only ... into READ") is
-            // not a statement. Text in a string literal is still scanned (a false red there is fixed by rewording).
-            String statements = SQL_COMMENT.matcher(migration.getValue()).replaceAll(" ");
+            // The forms are looked for outside SQL comments, string literals and dollar-quoted bodies: prose in a
+            // comment ("holds SELECT only ... into READ") is not a statement, and a "--" inside a literal hides
+            // nothing.
+            String statements =
+                    SQL_COMMENT_OR_TEXT.matcher(migration.getValue()).replaceAll(" ");
             UNREAD_MIGRATION_FORMS.forEach((form, pattern) -> {
                 if (pattern.matcher(statements).find()) {
                     findings.add("migration " + migration.getKey() + " " + form
@@ -1007,7 +1105,10 @@ class RetentionTargetsArchitectureTest {
                             + (truncatesInCascade(text, start.start())
                                     ? " holds a TRUNCATE ... CASCADE, which also empties every table that refers to"
                                             + " its tables: "
-                                    : " holds a deletion text the rule cannot read in full: ")
+                                    : text.regionMatches(true, start.start(), "cascade", 0, "cascade".length())
+                                            ? " holds a CASCADE, which can also empty or delete from every table that"
+                                                    + " refers to the ones named: "
+                                            : " holds a deletion text the rule cannot read in full: ")
                             + text.strip());
                     break;
                 }
@@ -1431,6 +1532,46 @@ class RetentionTargetsArchitectureTest {
         static final String NAME = "planted-cascading";
 
         static final String PURGE = "TRUNCATE TABLE job RESTART IDENTITY CASCADE";
+
+        @Override
+        public String name() {
+            return NAME;
+        }
+
+        @Override
+        public long purgeOlderThan(Instant cutoff) {
+            return PURGE.length();
+        }
+    }
+
+    /** A target whose {@code TRUNCATE} has a comment between its list and its {@code CASCADE}. */
+    static final class CommentedCascadeTarget implements RetentionTarget {
+
+        static final String NAME = "planted-commented-list";
+
+        static final String PURGE = "TRUNCATE job /* all of it */ CASCADE";
+
+        @Override
+        public String name() {
+            return NAME;
+        }
+
+        @Override
+        public long purgeOlderThan(Instant cutoff) {
+            return PURGE.length();
+        }
+    }
+
+    /** The same in a text block, with a {@code --} line between the list and the {@code CASCADE}. */
+    static final class TextBlockCascadeTarget implements RetentionTarget {
+
+        static final String NAME = "planted-text-block";
+
+        static final String PURGE = """
+                TRUNCATE job
+                -- clear fully
+                CASCADE
+                """;
 
         @Override
         public String name() {
