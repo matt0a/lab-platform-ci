@@ -1,0 +1,117 @@
+{
+  "x-illustrative": "Synthetic fixture documents; values are illustrative (Decision D12).",
+  "note": "Shared backend/frontend fixtures. 'path' is the JSON Pointer of the failing field (for 'required' and 'additionalProperties' the missing or extra property itself); 'keyword' is the JSON Schema keyword that failed (Ajv names a false subschema 'false schema'). Every invalid fixture lists all field errors expected.",
+  "department": "serology",
+  "test": "syphilis_rpr",
+  "formSchema": "forms/serology/syphilis_rpr.v1",
+  "fixtures": [
+    {
+      "file": "valid-reactive-titre.json",
+      "valid": true,
+      "description": "Reactive with titre 1:8"
+    },
+    {
+      "file": "valid-reactive-min-titre.json",
+      "valid": true,
+      "description": "Reactive with the lowest titre 1:1"
+    },
+    {
+      "file": "valid-reactive-max-titre.json",
+      "valid": true,
+      "description": "Reactive with the highest titre 1:64 and a comment"
+    },
+    {
+      "file": "valid-non-reactive.json",
+      "valid": true,
+      "description": "Non-reactive without a titre (the other side of the titre rule)"
+    },
+    {
+      "file": "reactive-no-titre.json",
+      "valid": false,
+      "description": "Reactive without a titre (if/then conditional requirement)",
+      "errors": [
+        {
+          "path": "/titre",
+          "keyword": "required"
+        }
+      ]
+    },
+    {
+      "file": "non-reactive-with-titre.json",
+      "valid": false,
+      "description": "Non-reactive with a titre (else branch forbids it; Ajv reports keyword 'false schema')",
+      "errors": [
+        {
+          "path": "/titre",
+          "keyword": "false"
+        }
+      ]
+    },
+    {
+      "file": "titre-out-of-range.json",
+      "valid": false,
+      "description": "Titre above 1:64",
+      "errors": [
+        {
+          "path": "/titre",
+          "keyword": "enum"
+        }
+      ]
+    },
+    {
+      "file": "titre-not-a-dilution.json",
+      "valid": false,
+      "description": "Titre that is not a doubling dilution",
+      "errors": [
+        {
+          "path": "/titre",
+          "keyword": "enum"
+        }
+      ]
+    },
+    {
+      "file": "bad-enum.json",
+      "valid": false,
+      "description": "Unknown result code",
+      "errors": [
+        {
+          "path": "/result",
+          "keyword": "enum"
+        }
+      ]
+    },
+    {
+      "file": "missing-result.json",
+      "valid": false,
+      "description": "Required result missing",
+      "errors": [
+        {
+          "path": "/result",
+          "keyword": "required"
+        }
+      ]
+    },
+    {
+      "file": "missing-kit-lot.json",
+      "valid": false,
+      "description": "Required kit lot missing",
+      "errors": [
+        {
+          "path": "/kit_lot",
+          "keyword": "required"
+        }
+      ]
+    },
+    {
+      "file": "extra-field.json",
+      "valid": false,
+      "description": "Property not in the schema",
+      "errors": [
+        {
+          "path": "/patient_name",
+          "keyword": "additionalProperties"
+        }
+      ]
+    }
+  ]
+}
