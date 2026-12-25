@@ -479,6 +479,9 @@ class OpenApiSpecIT extends OpenApiSpecTestSupport {
                         "SAMPLE_LOOKED_UP",
                         "RESULTS_LISTED",
                         "RESULT_VIEWED",
+                        // Main-application plan M3.10: the session store's two actions.
+                        "SIGNED_IN",
+                        "SIGNED_OUT",
                         // M4.2: written only by the database's purge function.
                         "AUDIT_PURGED");
         assertThat(operation.at("/parameters/2/schema/format").asString()).isEqualTo("date");

@@ -165,6 +165,16 @@ Until stage M3's provider steps are built (M3.15 onwards), these settings are on
 | `labplatform.identity.oidc.logout-style` | `LABPLATFORM_IDENTITY_OIDC_LOGOUTSTYLE` | not set | How sign-out reaches the provider: `rp-initiated`, `cognito` or `none`. Required in `oidc` mode. |
 | `labplatform.identity.oidc.auth-time-skew` | `LABPLATFORM_IDENTITY_OIDC_AUTHTIMESKEW` | `PT2S` | Clock tolerance of the sign-in's freshness check. At most 10 seconds. |
 
+## Sessions
+
+How long a sign-in lasts (plan-main-app.md, stage M3, step M3.10). The application keeps its own session table; a session ends after the idle limit without use, and in any case at the absolute lifetime. Out of range stops the start with a short report naming the setting.
+
+| Setting | Variable | Default | What it does |
+| --- | --- | --- | --- |
+| `labplatform.session.idle-timeout` | `LABPLATFORM_SESSION_IDLETIMEOUT` | `PT15M` | How long a session lives without use. From 5 to 60 minutes. |
+| `labplatform.session.absolute-lifetime` | `LABPLATFORM_SESSION_ABSOLUTELIFETIME` | `PT8H` | How long a session lives at most, whatever the use. At least the idle limit and at most 12 hours. |
+| `labplatform.session.ended-retention` | `LABPLATFORM_SESSION_ENDEDRETENTION` | `P7D` | How long an ended session's row is kept before it is deleted; the audit log keeps the record of each sign-in and its end. At least one hour. |
+
 ## Synthetic profiles only
 
 These settings work only in the `dev`, `demo` and `ci` profiles, which hold synthetic data. Startup stops if the seed is switched on in any other profile.

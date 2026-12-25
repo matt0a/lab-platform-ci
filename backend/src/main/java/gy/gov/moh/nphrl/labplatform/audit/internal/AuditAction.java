@@ -24,6 +24,13 @@ enum AuditAction {
     NOTIFICATION_ACKNOWLEDGED,
     /** An export file was generated (exports, S3.1). */
     EXPORT_CREATED,
+    /** A session lifetime started (identity, main-application plan M3.10). */
+    SIGNED_IN,
+    /**
+     * A session lifetime ended, with its reason (identity, main-application plan M3.10): by the session's user, or by
+     * the reaper as a system event with the source {@code session-reaper}.
+     */
+    SIGNED_OUT,
     /** One sample was shown (identity's {@code ReadAudit}, main-application plan M4.5). */
     SAMPLE_VIEWED,
     /** A sample was looked up by accession number, found or not (M4.5); the number is never recorded. */

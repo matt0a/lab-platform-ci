@@ -3,21 +3,35 @@ package gy.gov.moh.nphrl.labplatform.analytics.internal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import gy.gov.moh.nphrl.labplatform.ScopingTestConfiguration.CheckedRead;
 import gy.gov.moh.nphrl.labplatform.ScopingTestConfiguration.ScopedProbeService;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContext;
+import gy.gov.moh.nphrl.labplatform.identity.DepartmentFilter;
+import gy.gov.moh.nphrl.labplatform.identity.internal.DepartmentFilterBinder;
+import jakarta.persistence.EntityManagerFactory;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.hibernate.Session;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.BeanPostProcessor;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.orm.jpa.EntityManagerHolder;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.TransactionExecution;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -190,21 +204,326 @@ class SealedDepartmentIT extends MetricsApiSupport {
 
     // ---- the filter switched off: the services' checks still hold ----
 
+    /**
+     * The real by-id reads (a result, a sample, a QC run) and the real results list, through their endpoints, with the
+     * Hibernate department filter switched off in every transaction of the request (unit M3-U3, review 1, finding 4;
+     * the test-only hook {@link FilterSwitchConfiguration}): the Director's and the Admin's reads of the sealed
+     * department's records still answer exactly the unknown record's 404, and the list the unknown department's 404,
+     * through the services' own checks alone. The controls: the hook really switches the filter off (with it, the
+     * probe's unchecked list as the Director reads the sealed rows; without it, none), it fired in each of those
+     * requests, and the department's lab head passes the access checks on the same ids with the hook on.
+     */
     @Test
-    void withTheFilterSwitchedOffTheServicesChecksStillAnswerNotFoundOrRefuse() {
+    void withTheFilterSwitchedOffTheServicesChecksStillAnswerNotFoundOrRefuse() throws Exception {
         UUID result = sealedResults.get(0);
+        UUID sample = jdbc.sql("SELECT sample_id FROM result WHERE id = :id")
+                .param("id", result)
+                .query(UUID.class)
+                .single();
+        Map<String, UUID> records = new LinkedHashMap<>();
+        records.put("/api/v1/results/%s", result);
+        records.put("/api/v1/samples/%s", sample);
+        records.put("/api/v1/qc/runs/%s", sealedRun);
 
-        CheckedRead read = as(DIRECTOR, () -> probe.readResultChecked(result, true));
-        assertThat(read.loaded())
-                .as("the filter is really off: the row is loaded")
-                .isTrue();
-        assertThat(read.returned()).as("the check answers not-found").isEmpty();
-        assertThatThrownBy(() -> as(DIRECTOR, () -> probe.resultIdsOfDepartmentChecked(SEALED, true)))
-                .isInstanceOf(AccessDeniedException.class);
+        assertThat(switchedOff(() -> as(DIRECTOR, () -> probe.resultIdsOfDepartmentUnchecked(SEALED))))
+                .as("the hook switches the filter off: the Director's unchecked list reads the sealed rows")
+                .containsAll(sealedResults);
+        assertThat(as(DIRECTOR, () -> probe.resultIdsOfDepartmentUnchecked(SEALED)))
+                .as("without the hook the filter is on")
+                .isEmpty();
 
-        // The positive control: the department grant reads the same row the same way.
-        assertThat(as(sealedHead, () -> probe.readResultChecked(result, true)).returned())
-                .isPresent();
+        for (Map.Entry<String, UUID> record : records.entrySet()) {
+            String pattern = record.getKey();
+            for (String outsider : List.of(DIRECTOR, ADMIN)) {
+                MvcResult unknown = switchedOff(() -> getAs(outsider, pattern.formatted(UUID.randomUUID())));
+                int before = SwitchableBinder.SWITCHED_OFF.get();
+                MvcResult answer = switchedOff(() -> getAs(outsider, pattern.formatted(record.getValue())));
+                assertThat(SwitchableBinder.SWITCHED_OFF.get())
+                        .as("%s %s: the filter was switched off in the request", outsider, pattern)
+                        .isGreaterThan(before);
+                assertSameAnswer(answer, unknown, "filter off, " + outsider + " " + pattern);
+            }
+            assertPassesTheAccessChecks(
+                    switchedOff(() -> getAs(sealedHead, pattern.formatted(record.getValue()))),
+                    "control, filter off: its lab head, " + pattern);
+        }
+
+        String period = period(d0, 7);
+        for (String outsider : List.of(DIRECTOR, ADMIN)) {
+            MvcResult unknown =
+                    switchedOff(() -> getAs(outsider, "/api/v1/results?department=no-such-department&" + period));
+            assertThat(unknown.getResponse().getStatus()).isEqualTo(404);
+            assertSameAnswer(
+                    switchedOff(() -> getAs(outsider, "/api/v1/results?department=" + SEALED_CODE + "&" + period)),
+                    unknown,
+                    "filter off, the results list, " + outsider);
+        }
+    }
+
+    // ---- every endpoint that takes a department code (unit M3-U3, review 1, finding 5) ----
+
+    /** One request that names a department code, asked as {@code user}. */
+    private interface Ask {
+        MvcResult ask(String user, String code) throws Exception;
+    }
+
+    /**
+     * One department-code endpoint: who asks it as an outsider, the status an unknown code gets (404 for the reads;
+     * by design 400 for the audit page's department filter and 403 for the creates, whose departments are checked
+     * "may you create here", existing or not, erratum F5), and a control that the sealed code is really resolved.
+     */
+    private record Endpoint(String name, List<String> outsiders, int unknownStatus, Ask ask, String controlUser) {}
+
+    /**
+     * Every endpoint that takes a department code, listed from the controllers module folder by module folder
+     * (accessioning, alerts, analytics, audit, config, exports, identity, qc, results; the others take none): an
+     * outsider's answer for the sealed code equals the answer for a code no department has, status and body
+     * ({@code instance}, the request path, left out), and the unknown code gets the status stated for it. Reads are asked
+     * by the Director and the Admin (both pass every read's permission gate); the operations list and the creates by
+     * the Haem/Chem lab head, who passes their gates (the Director and the Admin do not). Where the answer is 400 or 403
+     * for both by design, that equality is what is asserted. The control of every row: the sealed code really reaches
+     * the endpoint's department check, because the department's own lab head (for the audit page, the Director with a
+     * real code) gets an answer that differs from the unknown code's; a request malformed for every caller would give
+     * equal answers there and fail.
+     */
+    @Test
+    void everyDepartmentCodeEndpointAnswersOutsidersForItExactlyAsForAnUnknownCode() throws Exception {
+        String period = period(d0, 7);
+        List<String> readers = List.of(DIRECTOR, ADMIN);
+        List<String> creator = List.of(HAEM_CHEM_HEAD);
+        List<Endpoint> endpoints = new ArrayList<>();
+        endpoints.add(new Endpoint(
+                "dashboard",
+                readers,
+                404,
+                (user, code) -> getAs(user, "/api/v1/departments/" + code + "/dashboard?" + period),
+                sealedHead));
+        endpoints.add(new Endpoint(
+                "metric API",
+                readers,
+                404,
+                (user, code) -> getAs(user, METRICS + "results.volume?department=" + code + "&" + period),
+                sealedHead));
+        for (String amr : List.of(
+                "amr.cultures",
+                "amr.positivity",
+                "amr.contamination",
+                "amr.priority_resistance",
+                "amr.top_organisms",
+                "amr.organisms",
+                "amr.antibiogram")) {
+            endpoints.add(new Endpoint(
+                    amr,
+                    readers,
+                    404,
+                    (user, code) -> getAs(user, METRICS + amr + "?department=" + code + "&" + period),
+                    sealedHead));
+        }
+        endpoints.add(new Endpoint(
+                "tests",
+                readers,
+                404,
+                (user, code) -> getAs(user, "/api/v1/departments/" + code + "/tests"),
+                sealedHead));
+        endpoints.add(new Endpoint(
+                "form schema",
+                readers,
+                404,
+                (user, code) -> getAs(user, "/api/v1/departments/" + code + "/form-schema?test=" + test),
+                sealedHead));
+        for (String format : List.of("csv", "xlsx", "pdf")) {
+            endpoints.add(new Endpoint(
+                    "export " + format,
+                    readers,
+                    404,
+                    (user, code) -> getAs(user, EXPORTS + format + "?department=" + code + "&" + period),
+                    sealedHead));
+        }
+        endpoints.add(new Endpoint(
+                "results list",
+                readers,
+                404,
+                (user, code) -> getAs(user, RESULTS + "?department=" + code + "&" + period),
+                sealedHead));
+        endpoints.add(new Endpoint(
+                "QC runs list",
+                readers,
+                404,
+                (user, code) -> getAs(user, "/api/v1/qc/runs?department=" + code),
+                sealedHead));
+        endpoints.add(new Endpoint(
+                "QC lots list",
+                readers,
+                404,
+                (user, code) -> getAs(user, "/api/v1/qc/lots?department=" + code + "&test=" + test),
+                sealedHead));
+        endpoints.add(new Endpoint(
+                "operations list",
+                creator,
+                404,
+                (user, code) -> getAs(user, OPERATIONS + "?department=" + code),
+                sealedHead));
+        endpoints.add(new Endpoint(
+                "audit page (400 by design)",
+                readers,
+                400,
+                (user, code) -> getAs(user, "/api/v1/audit-events?department=" + code),
+                null));
+        endpoints.add(new Endpoint(
+                "issue an operation key (403 by design, F5)",
+                creator,
+                403,
+                (user, code) -> issueAndSettle(user, "sample", code),
+                sealedHead));
+        endpoints.add(new Endpoint(
+                "register a sample (403 by design, F5)",
+                creator,
+                403,
+                (user, code) -> postAs(user, SAMPLES, sampleBody(code)),
+                sealedHead));
+        endpoints.add(new Endpoint(
+                "enter a result (403 by design)",
+                creator,
+                403,
+                (user, code) -> postAs(user, RESULTS, resultBody(code, randomAccession(), test, 1, Map.of())),
+                sealedHead));
+        endpoints.add(new Endpoint(
+                "create a QC run (403 by design)",
+                creator,
+                403,
+                (user, code) -> postAs(user, "/api/v1/qc/runs", qcRunBody(code)),
+                sealedHead));
+
+        for (Endpoint endpoint : endpoints) {
+            for (String outsider : endpoint.outsiders()) {
+                MvcResult unknown = endpoint.ask().ask(outsider, "no-such-department");
+                MvcResult sealed = endpoint.ask().ask(outsider, SEALED_CODE);
+                assertThat(unknown.getResponse().getStatus())
+                        .as(
+                                "%s, %s, an unknown code: %s",
+                                endpoint.name(), outsider, unknown.getResponse().getContentAsString())
+                        .isEqualTo(endpoint.unknownStatus());
+                assertThat(answer(sealed))
+                        .as("%s, %s: the sealed code is answered as an unknown one", endpoint.name(), outsider)
+                        .isEqualTo(answer(unknown));
+                assertThat(sealed.getResponse().getContentAsString())
+                        .as("%s, %s: the body never names it", endpoint.name(), outsider)
+                        .doesNotContain(SEALED_CODE);
+            }
+            MvcResult unknownForControl = endpoint.controlUser() == null
+                    ? endpoint.ask().ask(DIRECTOR, "no-such-department")
+                    : endpoint.ask().ask(endpoint.controlUser(), "no-such-department");
+            MvcResult control = endpoint.controlUser() == null
+                    ? endpoint.ask().ask(DIRECTOR, "haem-chem")
+                    : endpoint.ask().ask(endpoint.controlUser(), SEALED_CODE);
+            assertThat(answer(control))
+                    .as(
+                            "%s, control: the code reaches the department check (%s)",
+                            endpoint.name(), control.getResponse().getStatus())
+                    .isNotEqualTo(answer(unknownForControl));
+        }
+    }
+
+    /** {@code POST /api/v1/operations} as {@code user}; a key it issues is settled at once. */
+    private MvcResult issueAndSettle(String user, String kind, String code) throws Exception {
+        String token = tokenFor(user);
+        MvcResult issued = issueWithToken(token, kind, code);
+        if (issued.getResponse().getStatus() == 201) {
+            settle(token, json(issued).get("key").asString());
+        }
+        return issued;
+    }
+
+    /** A QC run body of the sealed department's test and lot, for the department {@code code}. */
+    private Map<String, Object> qcRunBody(String code) {
+        Map<String, Object> reading = new LinkedHashMap<>();
+        reading.put("lotId", sealedLot.toString());
+        reading.put("value", 5.2);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("department", code);
+        body.put("testCode", test);
+        body.put("runAt", at(d0.plusDays(3), 8).toString());
+        body.put("readings", List.of(reading));
+        return body;
+    }
+
+    /** Status, content type and body of an answer; a JSON body without {@code instance} (the request path). */
+    private String answer(MvcResult result) throws Exception {
+        String type = String.valueOf(result.getResponse().getContentType());
+        String body;
+        if (type.contains("json")) {
+            JsonNode node = json(result);
+            if (node instanceof tools.jackson.databind.node.ObjectNode object) {
+                object.remove("instance");
+            }
+            body = node.toString();
+        } else {
+            body = result.getResponse().getContentAsString();
+        }
+        return result.getResponse().getStatus() + " | " + type + " | " + body;
+    }
+
+    /** {@code work} with the department filter switched off in every transaction begun on this thread meanwhile. */
+    private static <T> T switchedOff(Callable<T> work) throws Exception {
+        SwitchableBinder.OFF.set(true);
+        try {
+            return work.call();
+        } finally {
+            SwitchableBinder.OFF.set(false);
+        }
+    }
+
+    /**
+     * The test-only hook of the filter-off case (unit M3-U3, review 1, finding 4): the department filter's binder bean
+     * is replaced by {@link SwitchableBinder}, which binds exactly as the binder does and then, only while
+     * {@link SwitchableBinder#OFF} is set on the thread, switches the filter off for the transaction. MockMvc handles a
+     * request on the test's thread, so a request made inside {@link #switchedOff} runs every transaction (the real
+     * service's included) with the filter off, and nothing else does. Nested here, so only this class's context has it.
+     */
+    @TestConfiguration(proxyBeanMethods = false)
+    static class FilterSwitchConfiguration {
+
+        @Bean
+        static BeanPostProcessor departmentFilterSwitch(ObjectProvider<EntityManagerFactory> factories) {
+            return new BeanPostProcessor() {
+                @Override
+                public Object postProcessAfterInitialization(Object bean, String beanName) {
+                    return bean instanceof DepartmentFilterBinder && !(bean instanceof SwitchableBinder)
+                            ? new SwitchableBinder(factories)
+                            : bean;
+                }
+            };
+        }
+    }
+
+    /** The binder, plus the switch: after binding, the filter is disabled while {@link #OFF} is set on the thread. */
+    static final class SwitchableBinder extends DepartmentFilterBinder {
+
+        static final ThreadLocal<Boolean> OFF = ThreadLocal.withInitial(() -> false);
+
+        /** How many transactions had the filter switched off (the hook's own evidence that it fired). */
+        static final AtomicInteger SWITCHED_OFF = new AtomicInteger();
+
+        private final ObjectProvider<EntityManagerFactory> factories;
+
+        SwitchableBinder(ObjectProvider<EntityManagerFactory> factories) {
+            super(factories);
+            this.factories = factories;
+        }
+
+        @Override
+        public void afterBegin(TransactionExecution transaction, @Nullable Throwable beginFailure) {
+            super.afterBegin(transaction, beginFailure);
+            if (beginFailure != null || !OFF.get()) {
+                return;
+            }
+            EntityManagerFactory factory = factories.getIfUnique();
+            if (factory != null
+                    && TransactionSynchronizationManager.getResource(factory) instanceof EntityManagerHolder holder) {
+                holder.getEntityManager().unwrap(Session.class).disableFilter(DepartmentFilter.NAME);
+                SWITCHED_OFF.incrementAndGet();
+            }
+        }
     }
 
     // ---- the export (erratum F1: the export's sealed rule is M3.6's) ----

@@ -179,6 +179,10 @@ describe('words for the table', () => {
     }
     expect(actionText('EXPORT_CREATED')).toBe('Export created')
     expect(actionText('AUDIT_PURGED')).toBe('Old audit records removed')
+    // Main-application plan M3.10: the session store's two actions.
+    expect(actionText('SIGNED_IN')).toBe('Signed in')
+    expect(actionText('SIGNED_OUT')).toBe('Session ended')
+    expect(AUDIT_ACTIONS).toEqual(expect.arrayContaining(['SIGNED_IN', 'SIGNED_OUT']))
     expect(actionText('USER_DISABLED')).toBe('User disabled')
   })
 
@@ -205,6 +209,7 @@ describe('words for the table', () => {
     expect(entityText('AUDIT_LOG')).toBe('Audit log')
     expect(entityText('QC_MEASUREMENT')).toBe('QC reading')
     expect(entityText('NOTIFICATION')).toBe('Alert')
+    expect(entityText('USER_SESSION')).toBe('Session')
     expect(entityText('SEED_BATCH')).toBe('Seed batch')
   })
 })

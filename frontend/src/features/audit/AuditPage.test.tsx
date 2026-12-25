@@ -1005,6 +1005,9 @@ describe('/admin/audit audit log', () => {
         'Corrective action recorded',
         'Alert acknowledged',
         'Export created',
+        // Main-application plan M3.10: the session store's two actions.
+        'Signed in',
+        'Session ended',
         'Sample viewed',
         'Sample looked up',
         'Results listed',

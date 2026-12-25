@@ -20,6 +20,9 @@ import gy.gov.moh.nphrl.labplatform.alerts.NotificationAcknowledged;
 import gy.gov.moh.nphrl.labplatform.audit.internal.AuditLogProbe;
 import gy.gov.moh.nphrl.labplatform.exports.ExportGenerated;
 import gy.gov.moh.nphrl.labplatform.identity.ReadAudited;
+import gy.gov.moh.nphrl.labplatform.identity.SessionEnded;
+import gy.gov.moh.nphrl.labplatform.identity.SessionReaped;
+import gy.gov.moh.nphrl.labplatform.identity.SessionStarted;
 import gy.gov.moh.nphrl.labplatform.results.ResultRecorded;
 import gy.gov.moh.nphrl.labplatform.shared.AuditedEvent;
 import gy.gov.moh.nphrl.labplatform.shared.EventCodes;
@@ -70,9 +73,14 @@ class AuditActorRuleTest {
     /**
      * The reviewed list of system events: every event type whose {@code systemAllowed()} is true, each with its reason (no
      * person asked for it). Empty in M4.5. M4.16a adds {@code shared.RetentionPurged}; stage 5 adds
-     * {@code imports.ImportBatchSwept} and stage 6 {@code config.ReferenceReleaseLoaded}, each in its own step.
+     * {@code imports.ImportBatchSwept} and stage 6 {@code config.ReferenceReleaseLoaded}, each in its own step. Stage M3's
+     * M3.10 adds {@code identity.SessionReaped} (Amendment 27 (h)).
      */
-    static final Map<Class<? extends AuditedEvent>, String> SYSTEM_EVENT_TYPES = Map.ofEntries();
+    static final Map<Class<? extends AuditedEvent>, String> SYSTEM_EVENT_TYPES = Map.ofEntries(Map.entry(
+            SessionReaped.class,
+            "a session the reaper found past a deadline and ended, on its schedule or at startup after downtime: no"
+                    + " person asked for that end (Amendment 27 (h)); source session-reaper. Every other end of a"
+                    + " session is SessionEnded, with the session's user as its actor"));
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
@@ -93,7 +101,10 @@ class AuditActorRuleTest {
                         ResultRecorded.class,
                         NotificationAcknowledged.class,
                         ExportGenerated.class,
-                        ReadAudited.class);
+                        ReadAudited.class,
+                        SessionStarted.class,
+                        SessionEnded.class,
+                        SessionReaped.class);
     }
 
     @Test
@@ -160,7 +171,8 @@ class AuditActorRuleTest {
 
     @Test
     void everyListedSystemEventsSourceIsACode() {
-        // Vacuous while the list is empty (M4.5); M4.16a's RetentionPurged is the first listed type.
+        // Vacuous while the list was empty (M4.5); M3.10's SessionReaped is a listed type, so it is not any more.
+        assertThat(SYSTEM_EVENT_TYPES).isNotEmpty();
         assertThat(sourceFindings(List.copyOf(SYSTEM_EVENT_TYPES.keySet()), PublishedEventsArchitectureTest.fixtures()))
                 .isEmpty();
     }

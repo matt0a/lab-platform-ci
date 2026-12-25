@@ -17,6 +17,11 @@ import gy.gov.moh.nphrl.labplatform.exports.ExportGenerated;
 import gy.gov.moh.nphrl.labplatform.identity.ReadAudited;
 import gy.gov.moh.nphrl.labplatform.identity.ReadKind;
 import gy.gov.moh.nphrl.labplatform.identity.ReadPage;
+import gy.gov.moh.nphrl.labplatform.identity.SessionEndReason;
+import gy.gov.moh.nphrl.labplatform.identity.SessionEnded;
+import gy.gov.moh.nphrl.labplatform.identity.SessionMethod;
+import gy.gov.moh.nphrl.labplatform.identity.SessionReaped;
+import gy.gov.moh.nphrl.labplatform.identity.SessionStarted;
 import gy.gov.moh.nphrl.labplatform.qc.QcCorrectiveActionRecorded;
 import gy.gov.moh.nphrl.labplatform.qc.QcEventOrigin;
 import gy.gov.moh.nphrl.labplatform.qc.QcMeasurementRecorded;
@@ -191,7 +196,11 @@ class PublishedEventsArchitectureTest {
             ResultRecorded.class,
             BulkDataLoaded.class,
             // Main-application plan M4.5.
-            ReadAudited.class);
+            ReadAudited.class,
+            // Main-application plan M3.10: the session store's events (ids, enums and a time; no String component).
+            SessionStarted.class,
+            SessionEnded.class,
+            SessionReaped.class);
 
     /** Every class of the main output folder, in every package (round 2). */
     private static final JavaClasses PRODUCTION = MainOutput.importAll();
@@ -220,7 +229,7 @@ class PublishedEventsArchitectureTest {
     }
 
     @Test
-    void thePublisherScanFindsTodaysFifteenCalls() {
+    void thePublisherScanFindsTodaysEighteenCalls() {
         Published published = publishedTypes(PRODUCTION, mainSourceRoot());
 
         assertThat(published.references())
@@ -246,6 +255,8 @@ class PublishedEventsArchitectureTest {
                         application + "exports/internal/ExportService.java", 4,
                         // Main-application plan M4.5: one audit row per patient-level read.
                         application + "identity/ReadAudit.java", 1,
+                        // M3.10: SessionStarted in start; SessionReaped and SessionEnded in endLocked.
+                        application + "identity/internal/SessionService.java", 3,
                         application + "qc/internal/QcEvaluationService.java", 5,
                         application + "results/internal/ResultService.java", 2,
                         application + "seed/internal/SyntheticSeeder.java", 1));
@@ -566,7 +577,11 @@ class PublishedEventsArchitectureTest {
                                     listener(AUDIT + "AuditLog", "on", NotificationAcknowledged.class),
                                     listener(AUDIT + "AuditLog", "on", ExportGenerated.class),
                                     // Main-application plan M4.5.
-                                    listener(AUDIT + "AuditLog", "on", ReadAudited.class)))
+                                    listener(AUDIT + "AuditLog", "on", ReadAudited.class),
+                                    // M3.10: the session store's audit rows.
+                                    listener(AUDIT + "AuditLog", "on", SessionStarted.class),
+                                    listener(AUDIT + "AuditLog", "on", SessionEnded.class),
+                                    listener(AUDIT + "AuditLog", "on", SessionReaped.class)))
                     .collect(Collectors.toUnmodifiableSet()));
 
     @Test
@@ -1293,6 +1308,11 @@ class PublishedEventsArchitectureTest {
             LocalDate.of(2026, 11, 30),
             ReadPage.FIRST
         });
+        // Main-application plan M3.10: the session store's audited events (no String component). SessionStarted and
+        // SessionEnded are a person's events; SessionReaped is a system event (AuditActorRuleTest's reviewed list).
+        fixtures.put(SessionStarted.class, new Object[] {id(), id(), id(), SessionMethod.LOCAL, Instant.EPOCH});
+        fixtures.put(SessionEnded.class, new Object[] {id(), id(), id(), SessionEndReason.SIGNED_OUT, Instant.EPOCH});
+        fixtures.put(SessionReaped.class, new Object[] {id(), id(), id(), SessionEndReason.IDLE, Instant.EPOCH});
         return fixtures;
     }
 

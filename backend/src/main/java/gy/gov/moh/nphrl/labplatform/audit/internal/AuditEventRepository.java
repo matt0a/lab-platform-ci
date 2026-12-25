@@ -50,8 +50,13 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
      * The rows of every visible department and the rows of none (main-application plan M3.7, erratum F2): a row of a
      * department not in {@code visible} (a sealed department, or one the reader's catalog does not know) is neither
      * listed nor counted. {@code visible} is never empty (it always holds {@code DepartmentFilter.NO_DEPARTMENT}).
-     * Spring Data derives the page's count from this query, so the total counts exactly the rows a reader can page
-     * through. Runs on {@code audit_event_occurred_at_id_idx} (V28), the department predicate applied as a filter;
+     * A row of no department whose actor is in {@code withheld} (a user whose login the reader is not shown: one
+     * granted only in sealed departments; unit M3-U3, review 1, finding 1) is neither listed nor counted either; rows
+     * with a visible department and rows with no actor are untouched by it. {@code withheld} is never empty (it always
+     * holds {@code AuditEventService.NO_USER}). The eight queries without a department filter (this one, the one
+     * below, the four keyset reads and the two counts) carry both predicates in the same text. Spring Data derives the
+     * page's count from this query, so the total counts exactly the rows a reader can page through. Runs on
+     * {@code audit_event_occurred_at_id_idx} (V28), the department predicate applied as a filter;
      * under a generic plan, as before M3.7, the range is read backward on {@code audit_event_occurred_at_idx} with an
      * incremental sort (M3.7's first task recorded both, and the plans of every query M3.7 changed, against the queries
      * before it).
@@ -61,11 +66,13 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
              where e.occurredAt >= :from
                and e.occurredAt < :to
                and (e.departmentId is null or e.departmentId in :visible)
+               and (e.departmentId is not null or e.actorId is null or e.actorId not in :withheld)
             """)
     Page<AuditEvent> findPage(
             @Param("from") Instant from,
             @Param("to") Instant to,
             @Param("visible") Collection<UUID> visible,
+            @Param("withheld") Collection<UUID> withheld,
             Pageable pageable);
 
     /** {@link #findPage} of one action. Runs on {@code audit_event_action_occurred_at_id_idx} (V28). */
@@ -75,12 +82,14 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
                and e.occurredAt >= :from
                and e.occurredAt < :to
                and (e.departmentId is null or e.departmentId in :visible)
+               and (e.departmentId is not null or e.actorId is null or e.actorId not in :withheld)
             """)
     Page<AuditEvent> findPageWithAction(
             @Param("action") String action,
             @Param("from") Instant from,
             @Param("to") Instant to,
             @Param("visible") Collection<UUID> visible,
+            @Param("withheld") Collection<UUID> withheld,
             Pageable pageable);
 
     /** The rows of one department. Runs on {@code audit_event_department_occurred_at_idx} (V5). */
@@ -133,6 +142,7 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
              where e.occurredAt >= :from
                and e.occurredAt < :to
                and (e.departmentId is null or e.departmentId in :visible)
+               and (e.departmentId is not null or e.actorId is null or e.actorId not in :withheld)
                and (e.occurredAt < :at or (e.occurredAt = :at and e.id < :id))
              order by e.occurredAt desc, e.id desc
             """)
@@ -140,6 +150,7 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
             @Param("from") Instant from,
             @Param("to") Instant to,
             @Param("visible") Collection<UUID> visible,
+            @Param("withheld") Collection<UUID> withheld,
             @Param("at") Instant at,
             @Param("id") UUID id,
             Pageable pageable);
@@ -150,6 +161,7 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
              where e.occurredAt >= :from
                and e.occurredAt < :to
                and (e.departmentId is null or e.departmentId in :visible)
+               and (e.departmentId is not null or e.actorId is null or e.actorId not in :withheld)
                and (e.occurredAt > :at or (e.occurredAt = :at and e.id > :id))
              order by e.occurredAt asc, e.id asc
             """)
@@ -157,6 +169,7 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
             @Param("from") Instant from,
             @Param("to") Instant to,
             @Param("visible") Collection<UUID> visible,
+            @Param("withheld") Collection<UUID> withheld,
             @Param("at") Instant at,
             @Param("id") UUID id,
             Pageable pageable);
@@ -168,6 +181,7 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
                and e.occurredAt >= :from
                and e.occurredAt < :to
                and (e.departmentId is null or e.departmentId in :visible)
+               and (e.departmentId is not null or e.actorId is null or e.actorId not in :withheld)
                and (e.occurredAt < :at or (e.occurredAt = :at and e.id < :id))
              order by e.occurredAt desc, e.id desc
             """)
@@ -176,6 +190,7 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
             @Param("from") Instant from,
             @Param("to") Instant to,
             @Param("visible") Collection<UUID> visible,
+            @Param("withheld") Collection<UUID> withheld,
             @Param("at") Instant at,
             @Param("id") UUID id,
             Pageable pageable);
@@ -187,6 +202,7 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
                and e.occurredAt >= :from
                and e.occurredAt < :to
                and (e.departmentId is null or e.departmentId in :visible)
+               and (e.departmentId is not null or e.actorId is null or e.actorId not in :withheld)
                and (e.occurredAt > :at or (e.occurredAt = :at and e.id > :id))
              order by e.occurredAt asc, e.id asc
             """)
@@ -195,6 +211,7 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
             @Param("from") Instant from,
             @Param("to") Instant to,
             @Param("visible") Collection<UUID> visible,
+            @Param("withheld") Collection<UUID> withheld,
             @Param("at") Instant at,
             @Param("id") UUID id,
             Pageable pageable);
@@ -208,8 +225,13 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
              where e.occurredAt >= :from
                and e.occurredAt < :to
                and (e.departmentId is null or e.departmentId in :visible)
+               and (e.departmentId is not null or e.actorId is null or e.actorId not in :withheld)
             """)
-    long countPage(@Param("from") Instant from, @Param("to") Instant to, @Param("visible") Collection<UUID> visible);
+    long countPage(
+            @Param("from") Instant from,
+            @Param("to") Instant to,
+            @Param("visible") Collection<UUID> visible,
+            @Param("withheld") Collection<UUID> withheld);
 
     /** The count of {@link #findPageWithAction}'s rows. */
     @Query("""
@@ -218,12 +240,14 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID> {
                and e.occurredAt >= :from
                and e.occurredAt < :to
                and (e.departmentId is null or e.departmentId in :visible)
+               and (e.departmentId is not null or e.actorId is null or e.actorId not in :withheld)
             """)
     long countPageWithAction(
             @Param("action") String action,
             @Param("from") Instant from,
             @Param("to") Instant to,
-            @Param("visible") Collection<UUID> visible);
+            @Param("visible") Collection<UUID> visible,
+            @Param("withheld") Collection<UUID> withheld);
 
     /*
      * Keyset pages of one department (M1.12), unchanged by M3.7: derived queries, because Spring Data's scrolling API

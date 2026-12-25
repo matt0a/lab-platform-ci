@@ -11,10 +11,14 @@ import com.tngtech.archunit.core.domain.JavaAnnotation;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaCodeUnitAccess;
+import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.domain.JavaMethodCall;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
+import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ArchRule;
+import com.tngtech.archunit.lang.ConditionEvents;
+import com.tngtech.archunit.lang.SimpleConditionEvent;
 import com.tngtech.archunit.lang.conditions.ArchConditions;
 import gy.gov.moh.nphrl.labplatform.identity.Permission;
 import gy.gov.moh.nphrl.labplatform.jobs.JobHandler;
@@ -43,6 +47,8 @@ import org.springframework.core.ResolvableType;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.NativeQuery;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.security.access.prepost.PostAuthorize;
+import org.springframework.security.access.prepost.PreAuthorize;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -329,6 +335,16 @@ class DataAccessArchitectureTest {
             "gy.gov.moh.nphrl.labplatform.imports.internal.SyntheticLoadsJdbc";
 
     /**
+     * The session store (main-application plan M3.10, a stated addition, section 5a's inventory row): the only class
+     * that reads or writes {@code user_session} ({@code ScopingArchitectureTest} pins that), and it reads
+     * {@code app_user}'s enabled flag. Neither table is department-owned and neither holds lab data, so there is no
+     * department to filter by: it reads one session by its token hash or id, a user's own live sessions, or the live
+     * sessions past a deadline (the reaper), ends them, and deletes ended rows past their retention; it never lists
+     * sessions for anyone. Proven by {@code SessionServiceIT}.
+     */
+    private static final String SESSION_SERVICE = "gy.gov.moh.nphrl.labplatform.identity.internal.SessionService";
+
+    /**
      * Classes allowed to run native SQL. Additions (analytics metrics, exports) must filter by
      * {@code department_id = ANY(:allowed)} and be proven against mixed-department fixtures, or (like the S1.8
      * entries above) read no department data at all, with the reason written next to the entry. The one other
@@ -363,7 +379,8 @@ class DataAccessArchitectureTest {
             JOB_MAINTENANCE,
             IMPORT_BATCH_JDBC,
             IMPORT_ROW_JDBC,
-            SYNTHETIC_LOADS_JDBC);
+            SYNTHETIC_LOADS_JDBC,
+            SESSION_SERVICE);
 
     private static final Set<String> JDBC_TYPES = Set.of(
             "org.springframework.jdbc.core.simple.JdbcClient",
@@ -722,6 +739,115 @@ class DataAccessArchitectureTest {
                 .as("the gate really asks the access context")
                 .anyMatch(call -> call.getTargetOwner().getName().equals(ACCESS_CONTEXT)
                         && call.getName().equals("canSeeIdentified"));
+    }
+
+    /**
+     * The identified view cannot be asked around its gate (unit M3-U3, review 1, finding 3): outside the identity module
+     * no production class reads the constant {@code Permission.IDENTIFIED_VIEW}, so nobody writes
+     * {@code hasPermission(dept, IDENTIFIED_VIEW)} or {@code permissionsIn(dept).contains(IDENTIFIED_VIEW)} (a system
+     * scope holds it in every department; a user's authorities are the union of the user's departments). An enum
+     * {@code switch} naming it compiles to a synthetic class of the caller's package that reads it, so it is caught too.
+     */
+    static final ArchRule IDENTIFIED_VIEW_CONSTANT_ONLY_IN_IDENTITY = noClasses()
+            .that()
+            .resideOutsideOfPackage("gy.gov.moh.nphrl.labplatform.identity..")
+            .should()
+            .accessField(Permission.class, Permission.IDENTIFIED_VIEW.name())
+            .because("the identified view is asked only through IdentifiedViewGate (D139, main-application plan M3.8)");
+
+    /**
+     * No {@code @PreAuthorize} or {@code @PostAuthorize} expression in production code names {@code IDENTIFIED_VIEW}
+     * (unit M3-U3, review 1, finding 3): {@code hasAuthority('IDENTIFIED_VIEW')} would pass in every department for a
+     * user who holds the view in one, since a user's authorities are the union over the user's departments.
+     */
+    static final ArchRule NO_AUTHORIZATION_EXPRESSION_NAMES_THE_IDENTIFIED_VIEW = classes()
+            .should(notNameInAnAuthorizationExpression(Permission.IDENTIFIED_VIEW.name()))
+            .because("an authority check is user-wide; the identified view is per department, through the gate");
+
+    @Test
+    void theIdentifiedViewConstantIsReadOnlyInTheIdentityModule() {
+        IDENTIFIED_VIEW_CONSTANT_ONLY_IN_IDENTITY.check(PRODUCTION);
+        assertFailsOnce(
+                IDENTIFIED_VIEW_CONSTANT_ONLY_IN_IDENTITY,
+                ArchitectureViolationFixtures.IdentifiedViewPermissionReader.class);
+        assertPasses(
+                IDENTIFIED_VIEW_CONSTANT_ONLY_IN_IDENTITY,
+                ArchitectureViolationFixtures.IdentifiedViewAuthorityCheck.class);
+        assertThat(PRODUCTION.get(ACCESS_CONTEXT).getFieldAccessesFromSelf())
+                .as("positive control: the identity module itself reads it (canSeeIdentified)")
+                .anyMatch(access -> access.getTarget().getName().equals(Permission.IDENTIFIED_VIEW.name()));
+    }
+
+    @Test
+    void noAuthorizationExpressionNamesTheIdentifiedView() {
+        NO_AUTHORIZATION_EXPRESSION_NAMES_THE_IDENTIFIED_VIEW.check(PRODUCTION);
+        assertFailsOnce(
+                NO_AUTHORIZATION_EXPRESSION_NAMES_THE_IDENTIFIED_VIEW,
+                ArchitectureViolationFixtures.IdentifiedViewAuthorityCheck.class);
+        assertPasses(
+                NO_AUTHORIZATION_EXPRESSION_NAMES_THE_IDENTIFIED_VIEW,
+                ArchitectureViolationFixtures.IdentifiedViewPermissionReader.class);
+        assertThat(PRODUCTION.stream()
+                        .flatMap(javaClass -> javaClass.getMethods().stream())
+                        .anyMatch(method -> method.isAnnotatedWith(PreAuthorize.class)))
+                .as("positive control: production code has @PreAuthorize expressions for the rule to read")
+                .isTrue();
+    }
+
+    /**
+     * Violated by a class, or a method of it, annotated with an authorization expression ({@code @PreAuthorize},
+     * {@code @PostAuthorize}) whose text contains {@code text}: one violation per annotated element.
+     */
+    private static ArchCondition<JavaClass> notNameInAnAuthorizationExpression(String text) {
+        return new ArchCondition<>("not name " + text + " in a @PreAuthorize or @PostAuthorize expression") {
+            @Override
+            public void check(JavaClass javaClass, ConditionEvents events) {
+                List<String> elements = new ArrayList<>();
+                if (expressionNames(
+                                javaClass
+                                        .tryGetAnnotationOfType(PreAuthorize.class)
+                                        .map(PreAuthorize::value),
+                                text)
+                        || expressionNames(
+                                javaClass
+                                        .tryGetAnnotationOfType(PostAuthorize.class)
+                                        .map(PostAuthorize::value),
+                                text)) {
+                    elements.add(javaClass.getName());
+                }
+                for (JavaMethod method : javaClass.getMethods()) {
+                    if (expressionNames(
+                                    method.tryGetAnnotationOfType(PreAuthorize.class)
+                                            .map(PreAuthorize::value),
+                                    text)
+                            || expressionNames(
+                                    method.tryGetAnnotationOfType(PostAuthorize.class)
+                                            .map(PostAuthorize::value),
+                                    text)) {
+                        elements.add(method.getFullName());
+                    }
+                }
+                for (String element : elements) {
+                    events.add(SimpleConditionEvent.violated(
+                            javaClass, element + " names " + text + " in an authorization expression"));
+                }
+            }
+        };
+    }
+
+    private static boolean expressionNames(java.util.Optional<String> expression, String text) {
+        return expression.filter(value -> value.contains(text)).isPresent();
+    }
+
+    /** Exactly one finding, naming the fixture (a rule that fails for a reason of its own would show more). */
+    private static void assertFailsOnce(ArchRule rule, Class<?> fixture) {
+        List<String> details = rule.evaluate(new ClassFileImporter().importClasses(fixture))
+                .getFailureReport()
+                .getDetails();
+        assertThat(details)
+                .as("%s must be caught exactly once by: %s", fixture.getSimpleName(), rule.getDescription())
+                .hasSize(1)
+                .allMatch(line -> line.contains(fixture.getName()));
     }
 
     @Test

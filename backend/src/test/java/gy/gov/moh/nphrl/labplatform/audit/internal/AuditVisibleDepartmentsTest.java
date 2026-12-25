@@ -72,6 +72,20 @@ class AuditVisibleDepartmentsTest {
         assertThat(readerAndSealedHead.catalogDepartmentsNotSealed()).containsExactlyInAnyOrder(HAEM_CHEM, RESTRICTED);
     }
 
+    /**
+     * The withheld actors (unit M3-U3, review 1, finding 1): the users given, plus the sentinel {@code NO_USER}, so the
+     * set is never empty and no query binds an empty {@code NOT IN ()}; the sentinel is an id no user has.
+     */
+    @Test
+    void theWithheldActorsAreTheGivenUsersAndTheSentinelNeverEmpty() {
+        UUID sealedOnly = UUID.fromString("01900000-0000-7000-8000-0000000002a1");
+
+        assertThat(AuditEventService.withheldActors(Set.of(sealedOnly)))
+                .containsExactlyInAnyOrder(sealedOnly, AuditEventService.NO_USER);
+        assertThat(AuditEventService.withheldActors(Set.of())).containsExactly(AuditEventService.NO_USER);
+        assertThat(AuditEventService.NO_USER).isEqualTo(new UUID(0L, 0L));
+    }
+
     private static AccessContext reader(DepartmentCatalog catalog) {
         return AccessContext.forUser(UUID.randomUUID(), List.of(AccessContext.Grant.allDepartments(AUDITOR)), catalog);
     }

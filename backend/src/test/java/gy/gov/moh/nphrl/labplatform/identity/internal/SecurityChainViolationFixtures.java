@@ -197,6 +197,17 @@ public final class SecurityChainViolationFixtures {
     }
 
     /**
+     * Wrong (main-application plan M3.10, Errata G9): a second, unlisted {@code AuthenticationException}, of the kind
+     * {@code SessionStartRefusedException} is reviewed for; a refusal type outside the list could carry a principal or a
+     * value into the failure handler unreviewed.
+     */
+    public static class RogueSessionRefusal extends AuthenticationException {
+        RogueSessionRefusal() {
+            super("synthetic");
+        }
+    }
+
+    /**
      * The separate top-level class {@code AccessScopeConfiguration$Rogue} (declared at the end of this file; Java allows
      * {@code $} in a name, and a second top-level class needs no file of its own): code review of A27-U0, round 6.
      */

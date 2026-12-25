@@ -33,8 +33,11 @@ enum AuditCategory {
     EXPORT(AuditAction.EXPORT_CREATED),
     /** Done by the system, not by a person: purges (later also loads and sweeps of other stages). */
     SYSTEM(AuditAction.AUDIT_PURGED),
-    /** Signing in and out, sessions (stage M3's actions; empty until they arrive). */
-    ACCESS,
+    /**
+     * Signing in and out, sessions (stage M3's actions): from M3.10 a session's start and end, whoever ended it (the
+     * reaper's end is a system event, but its row is about a person's session, so it is kept with the access rows).
+     */
+    ACCESS(AuditAction.SIGNED_IN, AuditAction.SIGNED_OUT),
     /** Administration of users and roles (stage M3's actions; empty until they arrive). */
     ADMINISTRATION;
 

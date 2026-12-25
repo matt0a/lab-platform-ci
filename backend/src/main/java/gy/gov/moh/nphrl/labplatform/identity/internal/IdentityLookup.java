@@ -28,8 +28,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>This is the <strong>one deliberately unscoped read</strong> in the system: a read-only {@link JdbcClient}
  * query (no JPA entities, so the department filter does not apply) that takes only the validated JWT subject
  * and returns only that user's enabled flag, role grants and permissions ({@code WHERE u.id = :userId}). It
- * accepts no other parameter and is not a general user service; its one other read, {@link #grantScopesOf}, is
- * described below.
+ * accepts no other parameter and is not a general user service; its two other reads, {@link #grantScopesOf} and
+ * {@link #usersGrantedOnlyOutside}, are described below.
  *
  * <p>Results are cached per user id for {@value #CACHE_TTL_SECONDS} s (Caffeine, at most
  * {@value #MAX_CACHED_USERS} users): disabling a user or changing grants takes effect at the latest after that
@@ -40,6 +40,11 @@ import org.springframework.transaction.support.TransactionTemplate;
  * {@code UserLoginLookup} only, which has already required a global {@code AUDIT_READ}. It answers where the given
  * users hold grants (all departments, or which departments), never their roles or permissions, so the audit page can
  * leave out the logins of users granted only in sealed departments. One SQL, not cached.
+ *
+ * <p><b>And its pair</b> (unit M3-U3, review 1, finding 1): {@link #usersGrantedOnlyOutside}, package-private, for the
+ * same caller after the same check: the ids of the users whose every grant is a department grant outside the given
+ * departments, so the audit page can leave out, in SQL, the rows of no department whose actor's login is withheld. It
+ * answers user ids only, never a department, role or permission. One SQL, not cached.
  */
 @Component
 public class IdentityLookup {
@@ -51,6 +56,17 @@ public class IdentityLookup {
             SELECT g.user_id, g.department_id
               FROM user_department_role g
              WHERE g.user_id = ANY(:userIds)
+            """;
+
+    /**
+     * The users with at least one grant, none of them an all-departments one ({@code department_id} null) and none in
+     * {@code :departments}: exactly the users {@link GrantScopes#onlyIn} accepts for "not one of the departments".
+     */
+    private static final String GRANTED_ONLY_OUTSIDE_SQL = """
+            SELECT g.user_id
+              FROM user_department_role g
+             GROUP BY g.user_id
+            HAVING bool_and(g.department_id IS NOT NULL AND g.department_id <> ALL(:departments))
             """;
 
     private static final String GRANTS_SQL = """
@@ -138,6 +154,25 @@ public class IdentityLookup {
     }
 
     private record GrantRow(UUID userId, UUID departmentId) {}
+
+    /**
+     * The ids of the users whose every grant is a department grant in a department not in {@code departments}, with at
+     * least one grant (unit M3-U3, review 1, finding 1): the users {@link GrantScopes#onlyIn} accepts for the predicate
+     * "not one of {@code departments}". A user with an all-departments grant, with any grant in one of
+     * {@code departments}, or with no grant at all is not in the answer. Only for {@code UserLoginLookup}, after its
+     * {@code AUDIT_READ} check; read fresh, not from the cache.
+     *
+     * @param departments the departments a grant in which keeps a user named (the catalog's unsealed departments)
+     */
+    Set<UUID> usersGrantedOnlyOutside(Collection<UUID> departments) {
+        Objects.requireNonNull(departments, "departments");
+        UUID[] shown = departments.toArray(UUID[]::new);
+        List<UUID> ids = readOnly.execute(status -> jdbc.sql(GRANTED_ONLY_OUTSIDE_SQL)
+                .param("departments", shown)
+                .query(UUID.class)
+                .list());
+        return ids == null ? Set.of() : Set.copyOf(ids);
+    }
 
     /**
      * Where one user holds grants.

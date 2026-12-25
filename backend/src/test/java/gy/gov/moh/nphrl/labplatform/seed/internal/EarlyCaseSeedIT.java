@@ -120,7 +120,8 @@ abstract class EarlyCaseSeedIT extends DepartmentIsolationIT {
     /**
      * Live entry only: their tables stay empty after the seed and the backfill. The job queue (V36, plan M2.4) too: the
      * seed and the backfill enqueue nothing. Loads of results from files (main-application plan 5c (d), S5.3) too: the
-     * seed's imports component seeds nothing.
+     * seed's imports component seeds nothing. Sessions (main-application plan 5a, M3.10) too: a session starts at a
+     * sign-in, and the seed signs nobody in.
      */
     static final List<String> LIVE_ENTRY_ONLY = List.of(
             "operation.issued_at",
@@ -140,7 +141,12 @@ abstract class EarlyCaseSeedIT extends DepartmentIsolationIT {
             "import_batch.operation_started_at",
             "import_batch.finished_at",
             "import_batch.accepted_at",
-            "import_batch.reversed_at");
+            "import_batch.reversed_at",
+            "user_session.created_at",
+            "user_session.last_activity_at",
+            "user_session.idle_deadline",
+            "user_session.absolute_deadline",
+            "user_session.ended_at");
 
     /** The logger of {@code QcBackfill} (package-private in another module). */
     static final String QC_BACKFILL_LOGGER = "gy.gov.moh.nphrl.labplatform.qc.internal.QcBackfill";
@@ -301,7 +307,7 @@ abstract class EarlyCaseSeedIT extends DepartmentIsolationIT {
         List<String> listed = Stream.of(EVENT_TIME, PROCESSING_TIME, START_UP_BOOKKEEPING, LIVE_ENTRY_ONLY)
                 .flatMap(List::stream)
                 .toList();
-        assertThat(listed).as("no column on two lists").doesNotHaveDuplicates().hasSize(43);
+        assertThat(listed).as("no column on two lists").doesNotHaveDuplicates().hasSize(48);
 
         List<String> columns = jdbc.sql("""
                         SELECT table_name || '.' || column_name FROM information_schema.columns
@@ -383,7 +389,8 @@ abstract class EarlyCaseSeedIT extends DepartmentIsolationIT {
                         "job",
                         "notification",
                         "operation",
-                        "operation_lease");
+                        "operation_lease",
+                        "user_session");
         for (String table : tables) {
             assertThat(count("SELECT count(*) FROM " + table)).as(table).isZero();
         }

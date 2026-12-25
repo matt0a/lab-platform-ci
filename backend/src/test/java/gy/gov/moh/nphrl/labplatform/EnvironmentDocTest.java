@@ -107,7 +107,8 @@ class EnvironmentDocTest {
                         "EntryProperties",
                         "FilesProperties",
                         "DatabaseAccountsProperties",
-                        "IdentityProperties");
+                        "IdentityProperties",
+                        "SessionProperties");
         assertThat(propertiesTypes)
                 .as("properties types are records, so their settings can be read from their components")
                 .allMatch(Class::isRecord);

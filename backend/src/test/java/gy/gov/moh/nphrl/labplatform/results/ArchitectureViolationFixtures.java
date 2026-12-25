@@ -309,6 +309,31 @@ public final class ArchitectureViolationFixtures {
         }
     }
 
+    /**
+     * Wrong (unit M3-U3, review 1, finding 3): reads the constant around the gate, as
+     * {@code hasPermission(dept, IDENTIFIED_VIEW)} would.
+     */
+    public static class IdentifiedViewPermissionReader {
+        boolean run(UUID departmentId) {
+            return AccessContextHolder.require().hasPermission(departmentId, Permission.IDENTIFIED_VIEW);
+        }
+    }
+
+    /** Wrong too: a user-wide authority check that names the identified view. */
+    public static class IdentifiedViewAuthorityCheck {
+        @org.springframework.security.access.prepost.PreAuthorize("hasAuthority('IDENTIFIED_VIEW')")
+        void run() {}
+    }
+
+    /** Wrong: names the session table (main-application plan M3.10); only the session service may. */
+    public static class SessionTableReader {
+        static final String SQL = "SELECT id FROM user_session WHERE ended_at IS NULL";
+
+        String sql() {
+            return SQL;
+        }
+    }
+
     /** Wrong too: merely holding the lookup (a field or constructor parameter) is a dependency. */
     public static class LoginHolder {
         private final UserLogins logins;

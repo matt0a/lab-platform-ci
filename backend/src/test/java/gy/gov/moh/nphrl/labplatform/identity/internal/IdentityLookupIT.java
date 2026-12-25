@@ -257,6 +257,66 @@ class IdentityLookupIT {
                         none.getId(), new IdentityLookup.GrantScopes(false, Set.of(SeededDepartments.SEROLOGY_ID))));
     }
 
+    /**
+     * {@link IdentityLookup#usersGrantedOnlyOutside} (unit M3-U3, review 1, finding 1): the users whose every grant is a
+     * department grant outside the given departments, exactly those {@link IdentityLookup.GrantScopes#onlyIn} accepts
+     * for "not one of them", checked user by user on the same fixtures: the sealed-only user is in it; the user who also
+     * holds a grant in a shown department, the all-departments user and the user with no grant are not. With no
+     * department shown, every user with only department grants is in it, never the all-departments one. Read fresh.
+     */
+    @Test
+    void usersGrantedOnlyOutsideAnswersExactlyTheUsersTheGrantScopesSayAreOnlyThere() {
+        UUID sealed = UUID.randomUUID();
+        jdbc.sql("""
+                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed, identified_view)
+                        VALUES (:id, :code, 'Sealed outside fixture (test only)', 'SENSITIVE', true, true, false)
+                        """)
+                .param("id", sealed)
+                .param("code", "sealed-outside-" + Long.toString(System.nanoTime(), 36))
+                .update();
+        AppUser sealedOnly = user("probe.outside.sealed.only");
+        grant(UserDepartmentRole.inDepartment(
+                sealedOnly, roles.findById(SeededRoles.LAB_HEAD_ID).orElseThrow(), sealed));
+        AppUser sealedAndShown = user("probe.outside.mixed");
+        grant(UserDepartmentRole.inDepartment(
+                sealedAndShown, roles.findById(SeededRoles.LAB_HEAD_ID).orElseThrow(), sealed));
+        grant(UserDepartmentRole.inDepartment(
+                sealedAndShown,
+                roles.findById(SeededRoles.DATA_ENTRY_ID).orElseThrow(),
+                SeededDepartments.HAEM_CHEM_ID));
+        AppUser director = user("probe.outside.director");
+        grant(UserDepartmentRole.allDepartments(
+                director, roles.findById(SeededRoles.DIRECTOR_ID).orElseThrow()));
+        AppUser none = user("probe.outside.none");
+        Set<UUID> shown =
+                Set.of(SeededDepartments.HAEM_CHEM_ID, SeededDepartments.SEROLOGY_ID, SeededDepartments.MICRO_ID);
+        List<UUID> fixtures = List.of(sealedOnly.getId(), sealedAndShown.getId(), director.getId(), none.getId());
+
+        Set<UUID> outside = lookup.usersGrantedOnlyOutside(shown);
+
+        assertThat(outside)
+                .contains(sealedOnly.getId())
+                .doesNotContain(sealedAndShown.getId(), director.getId(), none.getId());
+        Map<UUID, IdentityLookup.GrantScopes> scopes = lookup.grantScopesOf(fixtures);
+        for (UUID user : fixtures) {
+            IdentityLookup.GrantScopes held = scopes.get(user);
+            boolean onlyOutside = held != null && held.onlyIn(department -> !shown.contains(department));
+            assertThat(outside.contains(user))
+                    .as("the same rule as the grant scopes, %s", user)
+                    .isEqualTo(onlyOutside);
+        }
+        assertThat(lookup.usersGrantedOnlyOutside(Set.of()))
+                .as("no department shown: every user with only department grants")
+                .contains(sealedOnly.getId(), sealedAndShown.getId())
+                .doesNotContain(director.getId(), none.getId());
+
+        grant(UserDepartmentRole.inDepartment(
+                none, roles.findById(SeededRoles.VIEWER_ID).orElseThrow(), sealed));
+        assertThat(lookup.usersGrantedOnlyOutside(shown))
+                .as("read fresh, not cached")
+                .contains(none.getId());
+    }
+
     private AppUser user(String username) {
         return users.saveAndFlush(new AppUser(username, HASH, "Probe user", Instant.parse("2026-11-17T12:00:00Z")));
     }

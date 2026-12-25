@@ -111,12 +111,20 @@ class AuditEventRepositoryIT {
      * S3.5: the four audit page queries; each applies its filters only, the range is half-open {@code [from, to)}.
      * Main-application plan M3.7 (erratum F2): the two queries without a department filter list only the rows of the
      * visible departments and the rows of no department; a row of a department not in {@code visible} (here
-     * Microbiology, seeded) is absent, while the row of no department stays.
+     * Microbiology, seeded) is absent, while the row of no department stays. Unit M3-U3, review 1, finding 1: the same
+     * eight queries leave out a row of no department whose actor is in {@code withheld} (here a fixture user, the row a
+     * {@code RESULT_RECORDED} between the others so every listing, keyset read and count below would show it), while
+     * the system row of no department stays; with only the sentinel in {@code withheld} the row is listed (the
+     * positive control: the predicate, not the range, hides it).
      */
     @Test
     void pageQueriesApplyOnlyTheGivenFilters() {
         UUID haemChem = SeededDepartments.HAEM_CHEM_ID;
         Set<UUID> visible = Set.of(haemChem, SEROLOGY, DepartmentFilter.NO_DEPARTMENT);
+        UUID withheldActor = new SqlFixtures(jdbc).user("sealed.only.fixture");
+        Set<UUID> withheld = AuditEventService.withheldActors(Set.of(withheldActor));
+        AuditEvent withheldRow = auditEvents.save(new AuditEvent(
+                UUID.randomUUID(), AT.minusSeconds(150), withheldActor, "RESULT_RECORDED", "SAMPLE", null, null, DIFF));
         AuditEvent serologyResult = auditEvents.save(audit(AT));
         AuditEvent haemChemResult = auditEvents.save(new AuditEvent(
                 UUID.randomUUID(), AT.minusSeconds(60), actor, "RESULT_RECORDED", "RESULT", null, haemChem, DIFF));
@@ -142,21 +150,22 @@ class AuditEventRepositoryIT {
                         org.springframework.data.domain.Sort.Order.desc("occurredAt"),
                         org.springframework.data.domain.Sort.Order.desc("id")));
 
-        assertThat(auditEvents.findPage(OPEN_FROM, OPEN_TO, visible, newestFirst))
+        assertThat(auditEvents.findPage(OPEN_FROM, OPEN_TO, visible, withheld, newestFirst))
                 .extracting(AuditEvent::getId)
                 .containsExactly(
                         serologyResult.getId(), haemChemResult.getId(), serologyExport.getId(), noDepartment.getId())
                 .doesNotContain(notVisible.getId());
         // A page smaller than the rows, so Spring Data runs the count query derived from findPage's @Query.
         assertThat(auditEvents
-                        .findPage(OPEN_FROM, OPEN_TO, visible, PageRequest.of(0, 2, newestFirst.getSort()))
+                        .findPage(OPEN_FROM, OPEN_TO, visible, withheld, PageRequest.of(0, 2, newestFirst.getSort()))
                         .getTotalElements())
                 .as("the count follows the same predicate")
                 .isEqualTo(4);
-        assertThat(auditEvents.findPageWithAction("RESULT_RECORDED", OPEN_FROM, OPEN_TO, visible, newestFirst))
+        assertThat(auditEvents.findPageWithAction(
+                        "RESULT_RECORDED", OPEN_FROM, OPEN_TO, visible, withheld, newestFirst))
                 .extracting(AuditEvent::getId)
                 .containsExactly(serologyResult.getId(), haemChemResult.getId());
-        assertThat(auditEvents.findPage(AT.minusSeconds(120), AT, visible, newestFirst))
+        assertThat(auditEvents.findPage(AT.minusSeconds(120), AT, visible, withheld, newestFirst))
                 .as("from inclusive, to exclusive")
                 .extracting(AuditEvent::getId)
                 .containsExactly(haemChemResult.getId(), serologyExport.getId());
@@ -169,12 +178,12 @@ class AuditEventRepositoryIT {
         // newest first, "before" oldest first (nearest the position first).
         PageRequest firstRows = PageRequest.of(0, 10);
         assertThat(auditEvents.findPageAfter(
-                        OPEN_FROM, OPEN_TO, visible, AT.plusSeconds(1), UUID.randomUUID(), firstRows))
+                        OPEN_FROM, OPEN_TO, visible, withheld, AT.plusSeconds(1), UUID.randomUUID(), firstRows))
                 .extracting(AuditEvent::getId)
                 .containsExactly(
                         serologyResult.getId(), haemChemResult.getId(), serologyExport.getId(), noDepartment.getId());
         assertThat(auditEvents.findPageBefore(
-                        OPEN_FROM, OPEN_TO, visible, AT.minusSeconds(181), UUID.randomUUID(), firstRows))
+                        OPEN_FROM, OPEN_TO, visible, withheld, AT.minusSeconds(181), UUID.randomUUID(), firstRows))
                 .extracting(AuditEvent::getId)
                 .containsExactly(
                         noDepartment.getId(), serologyExport.getId(), haemChemResult.getId(), serologyResult.getId());
@@ -183,6 +192,7 @@ class AuditEventRepositoryIT {
                         OPEN_FROM,
                         OPEN_TO,
                         visible,
+                        withheld,
                         AT.plusSeconds(1),
                         UUID.randomUUID(),
                         firstRows))
@@ -193,13 +203,27 @@ class AuditEventRepositoryIT {
                         OPEN_FROM,
                         OPEN_TO,
                         visible,
+                        withheld,
                         AT.minusSeconds(181),
                         UUID.randomUUID(),
                         firstRows))
                 .extracting(AuditEvent::getId)
                 .containsExactly(haemChemResult.getId(), serologyResult.getId());
-        assertThat(auditEvents.countPage(OPEN_FROM, OPEN_TO, visible)).isEqualTo(4);
-        assertThat(auditEvents.countPageWithAction("RESULT_RECORDED", OPEN_FROM, OPEN_TO, visible))
+        // The positive control of the withheld-actor predicate: with only the sentinel withheld, the row is listed
+        // (between the export and the seed row) and counted, with and without the action filter.
+        Set<UUID> noneWithheld = AuditEventService.withheldActors(Set.of());
+        assertThat(auditEvents.findPage(OPEN_FROM, OPEN_TO, visible, noneWithheld, newestFirst))
+                .extracting(AuditEvent::getId)
+                .containsExactly(
+                        serologyResult.getId(),
+                        haemChemResult.getId(),
+                        serologyExport.getId(),
+                        withheldRow.getId(),
+                        noDepartment.getId());
+        assertThat(auditEvents.countPageWithAction("RESULT_RECORDED", OPEN_FROM, OPEN_TO, visible, noneWithheld))
+                .isEqualTo(3);
+        assertThat(auditEvents.countPage(OPEN_FROM, OPEN_TO, visible, withheld)).isEqualTo(4);
+        assertThat(auditEvents.countPageWithAction("RESULT_RECORDED", OPEN_FROM, OPEN_TO, visible, withheld))
                 .isEqualTo(2);
         assertThat(auditEvents.findPageInDepartment(SEROLOGY, OPEN_FROM, OPEN_TO, newestFirst))
                 .extracting(AuditEvent::getId)

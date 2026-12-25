@@ -124,6 +124,10 @@ class ScopingArchitectureTest {
     private static final String LOCAL_SIGN_IN_CONFIGURATION =
             "gy.gov.moh.nphrl.labplatform.identity.internal.LocalSignInConfiguration";
 
+    /** The session service's refusal to start a session (main-application plan M3.10, Amendment 23). */
+    private static final String SESSION_START_REFUSED =
+            "gy.gov.moh.nphrl.labplatform.identity.internal.SessionStartRefusedException";
+
     private static final JavaClasses PRODUCTION = new ClassFileImporter()
             .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
             .importPackages("gy.gov.moh.nphrl.labplatform");
@@ -750,6 +754,10 @@ class ScopingArchitectureTest {
                     "writes the fixed 401 body (AuthenticationEntryPoint)"),
             Map.entry(SECURITY_CONFIGURATION, "builds the security filter chains"),
             Map.entry(
+                    SESSION_START_REFUSED,
+                    "the session service's refusal to start a session (an AuthenticationException, so the sign-in"
+                            + " paths' failure handler answers it; M3.10, Amendment 23); a fixed message, no principal"),
+            Map.entry(
                     "gy.gov.moh.nphrl.labplatform.identity.internal.TokenConfiguration",
                     "the JWT encoder and decoder beans and the token validators"));
 
@@ -1018,6 +1026,34 @@ class ScopingArchitectureTest {
     }
 
     /**
+     * Main-application plan M3.10 (Errata G9): {@code SessionStartRefusedException} extends Spring Security's
+     * {@code AuthenticationException} (Amendment 23) and is reviewed for exactly that. The positive control: the class
+     * inherits from it and uses no other guarded type. The planted unlisted exception of the same kind is reported.
+     */
+    @Test
+    void theSessionStartRefusalIsTheReviewedAuthenticationException() {
+        JavaClass refused = PRODUCTION.get(SESSION_START_REFUSED);
+        assertThat(refused.isAssignableTo("org.springframework.security.core.AuthenticationException"))
+                .as("the positive control: it is an AuthenticationException")
+                .isTrue();
+        assertThat(refused.getDirectDependenciesFromSelf())
+                .extracting(dependency -> dependency.getTargetClass())
+                .filteredOn(ScopingArchitectureTest::isGuardedSecurityType)
+                .extracting(JavaClass::getName)
+                .as("and no other guarded type")
+                .containsOnly("org.springframework.security.core.AuthenticationException");
+        assertThat(REVIEWED_SECURITY_USERS).containsKey(SESSION_START_REFUSED);
+
+        assertThat(USES_SPRING_SECURITY
+                        .evaluate(new ClassFileImporter()
+                                .importClasses(SecurityChainViolationFixtures.RogueSessionRefusal.class))
+                        .getFailureReport()
+                        .getDetails())
+                .as("an unlisted AuthenticationException of the same kind")
+                .anyMatch(line -> line.contains("$RogueSessionRefusal"));
+    }
+
+    /**
      * Code review of A27-U0, round 6: a {@code $} in a top-level class name inherits no reviewed exemption, in either
      * view. The planted {@code AccessScopeConfiguration$Rogue} is a separate top-level class in {@code identity.internal}
      * (declared at the end of {@code SecurityChainViolationFixtures.java}) that runs the saved-context sequence. Positive
@@ -1232,6 +1268,32 @@ class ScopingArchitectureTest {
         }
 
         assertThat(mentioning).containsExactlyInAnyOrder(IDENTITY_LOOKUP, ALERT_RECIPIENT_LOOKUP, GRANT_ENTITY);
+    }
+
+    private static final String SESSION_SERVICE = "gy.gov.moh.nphrl.labplatform.identity.internal.SessionService";
+
+    /**
+     * Main-application plan M3.10, section 5a (c): "Nothing else in the code reads or writes {@code user_session}". Only
+     * the session service names the table among its constants (its SQL); a planted class that names it is found by the
+     * same scan, so the rule can fail.
+     */
+    @Test
+    void onlyTheSessionServiceMentionsTheSessionTableInBytecode() throws IOException {
+        assertThat(mentioning(PRODUCTION, "user_session")).containsExactly(SESSION_SERVICE);
+        assertThat(mentioning(
+                        new ClassFileImporter().importClasses(ArchitectureViolationFixtures.SessionTableReader.class),
+                        "user_session"))
+                .containsExactly(ArchitectureViolationFixtures.SessionTableReader.class.getName());
+    }
+
+    private static Set<String> mentioning(JavaClasses classes, String text) throws IOException {
+        Set<String> mentioning = new TreeSet<>();
+        for (JavaClass javaClass : classes) {
+            if (bytecodeContains(javaClass, text)) {
+                mentioning.add(javaClass.getName());
+            }
+        }
+        return mentioning;
     }
 
     private static boolean bytecodeContains(JavaClass javaClass, String text) throws IOException {

@@ -7,6 +7,9 @@ import gy.gov.moh.nphrl.labplatform.identity.AccessContext;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
 import gy.gov.moh.nphrl.labplatform.identity.ExecutionScope;
 import gy.gov.moh.nphrl.labplatform.identity.ReadAudited;
+import gy.gov.moh.nphrl.labplatform.identity.SessionEnded;
+import gy.gov.moh.nphrl.labplatform.identity.SessionReaped;
+import gy.gov.moh.nphrl.labplatform.identity.SessionStarted;
 import gy.gov.moh.nphrl.labplatform.qc.QcCorrectiveActionRecorded;
 import gy.gov.moh.nphrl.labplatform.qc.QcMeasurementRecorded;
 import gy.gov.moh.nphrl.labplatform.qc.QcRunRejectRulesAdded;
@@ -41,7 +44,8 @@ import tools.jackson.databind.node.ObjectNode;
  * and times only: never a patient code, an accession number or a result value.
  *
  * <p>Every event that implements {@link AuditedEvent} (today {@code SampleRegistered}, {@code ResultRecorded},
- * {@code NotificationAcknowledged}, {@code ExportGenerated} and {@code ReadAudited}) is written through
+ * {@code NotificationAcknowledged}, {@code ExportGenerated}, {@code ReadAudited}, and the session store's
+ * {@code SessionStarted}, {@code SessionEnded} and {@code SessionReaped}) is written through
  * {@link #insertAudited}, which applies the actor rule of the main-application plan (section 5d, part (a); M4.5): the
  * event's own actor, or for a system event none and its {@code source()} in the {@code diff}.
  *
@@ -55,6 +59,9 @@ class AuditLog {
 
     /** Runs before any other synchronous listener, so later listeners see the audit row in the transaction. */
     static final int ORDER = 0;
+
+    /** The entity type of the session rows (main-application plan M3.10, section 5a (g)). */
+    static final String USER_SESSION = "USER_SESSION";
 
     private final JdbcClient jdbc;
     private final JsonMapper json;
@@ -295,6 +302,75 @@ class AuditLog {
                 entityType,
                 event.entityId(),
                 event.departmentId(),
+                diff);
+    }
+
+    /**
+     * Main-application plan M3.10, section 5a (g): a session lifetime started. Entity {@code USER_SESSION} (the
+     * lifetime's id), no department, {@code {"method": …}}. The actor is the user who signed in, from the event (the
+     * actor rule): a sign-in runs before any access scope exists, and none is read.
+     */
+    @EventListener
+    @Order(ORDER)
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void on(SessionStarted event) {
+        ObjectNode diff = json.createObjectNode();
+        diff.put("method", event.method().name());
+        insertAudited(
+                event,
+                event.eventId(),
+                event.occurredAt().truncatedTo(ChronoUnit.MICROS),
+                AuditAction.SIGNED_IN,
+                USER_SESSION,
+                event.sessionId(),
+                null,
+                diff);
+    }
+
+    /**
+     * Main-application plan M3.10, section 5a (g): a session lifetime ended by anything but the reaper (a sign-out, a
+     * newer sign-in in the same browser, an expiry found by the user's own request, a disable, a sign-in refused after
+     * its session started). {@code {"reason": …}}; the actor is the session's user. Exactly once per lifetime: the
+     * session service publishes it only when its row was ended under the lock, with an event id derived from the
+     * session.
+     */
+    @EventListener
+    @Order(ORDER)
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void on(SessionEnded event) {
+        ObjectNode diff = json.createObjectNode();
+        diff.put("reason", event.reason().name());
+        insertAudited(
+                event,
+                event.eventId(),
+                event.occurredAt().truncatedTo(ChronoUnit.MICROS),
+                AuditAction.SIGNED_OUT,
+                USER_SESSION,
+                event.sessionId(),
+                null,
+                diff);
+    }
+
+    /**
+     * Main-application plan M3.10, with Amendment 27 (h): a session lifetime ended by the reaper (on its schedule or at
+     * startup after downtime), a system event. The same action, entity and {@code {"reason": …}} as
+     * {@link #on(SessionEnded)}; no actor, and the event's fixed source {@code "session-reaper"} beside the reason
+     * (the actor rule).
+     */
+    @EventListener
+    @Order(ORDER)
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void on(SessionReaped event) {
+        ObjectNode diff = json.createObjectNode();
+        diff.put("reason", event.reason().name());
+        insertAudited(
+                event,
+                event.eventId(),
+                event.occurredAt().truncatedTo(ChronoUnit.MICROS),
+                AuditAction.SIGNED_OUT,
+                USER_SESSION,
+                event.sessionId(),
+                null,
                 diff);
     }
 

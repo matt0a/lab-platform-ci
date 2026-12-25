@@ -21,6 +21,8 @@ export const ACTION_LABELS: Readonly<Record<AuditAction, string>> = {
   QC_CORRECTIVE_ACTION_RECORDED: 'Corrective action recorded',
   NOTIFICATION_ACKNOWLEDGED: 'Alert acknowledged',
   EXPORT_CREATED: 'Export created',
+  SIGNED_IN: 'Signed in',
+  SIGNED_OUT: 'Session ended',
   SAMPLE_VIEWED: 'Sample viewed',
   SAMPLE_LOOKED_UP: 'Sample looked up',
   RESULTS_LISTED: 'Results listed',
@@ -37,6 +39,7 @@ const ENTITY_LABELS: Readonly<Record<string, string>> = {
   NOTIFICATION: 'Alert',
   EXPORT: 'Export',
   AUDIT_LOG: 'Audit log',
+  USER_SESSION: 'Session',
 }
 
 /** `UPPER_SNAKE_CASE` in sentence case, for a code this screen does not know yet. */

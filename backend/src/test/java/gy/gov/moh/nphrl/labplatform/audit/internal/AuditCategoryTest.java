@@ -104,8 +104,12 @@ class AuditCategoryTest {
                         AuditAction.QC_RUN_REJECTION_CLEARED,
                         AuditAction.QC_CORRECTIVE_ACTION_RECORDED,
                         AuditAction.NOTIFICATION_ACKNOWLEDGED);
-        // ACCESS and ADMINISTRATION exist for stage M3's actions and are empty until they arrive; the two tests above
-        // hold with empty categories.
+        // Main-application plan M3.10: the session store's start and end (the reaper's end included).
+        assertThat(AuditCategory.ACCESS.actions())
+                .containsExactlyInAnyOrder(AuditAction.SIGNED_IN, AuditAction.SIGNED_OUT);
+        assertThat(AuditCategory.of(AuditAction.SIGNED_OUT)).isEqualTo(AuditCategory.ACCESS);
+        // ADMINISTRATION exists for stage M3's later actions and is empty until they arrive; the two tests above hold
+        // with an empty category.
         assertThat(Arrays.stream(AuditCategory.values()).map(Enum::name))
                 .containsExactly("CHANGE", "READ", "EXPORT", "SYSTEM", "ACCESS", "ADMINISTRATION");
     }
