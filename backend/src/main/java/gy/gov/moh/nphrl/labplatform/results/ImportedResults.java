@@ -32,9 +32,15 @@ public interface ImportedResults {
      *       {@code released_at}).
      * </ul>
      *
-     * @param rows the rows that name a sample of the department (each with its sample's id), in any order
-     * @return one classification per row, in the order of {@code rows}
-     * @throws org.springframework.security.access.AccessDeniedException when the current scope cannot see the department
+     * <p><b>The caller passes every row whose sample was found in the department, whatever its problems</b> (valid
+     * and invalid alike), so that a duplicated identity marks every row that has it: a valid row and an invalid row for
+     * the same sample are both {@code DUPLICATE_IN_FILE}, and neither is loaded as {@code NEW}. Passing only the valid
+     * rows would leave the valid one {@code NEW}.
+     *
+     * @param rows every row that names a sample of the department (each with its sample's id), in any order
+     * @return one classification per row, in the order of {@code rows}, each with its row's number unchanged
+     * @throws org.springframework.security.access.AccessDeniedException when the current scope does not hold
+     *     {@code RESULT_READ} in the department (seeing it is not enough: a Viewer sees it), before any statement
      * @throws org.springframework.web.ErrorResponseException for a test the department does not offer (404, or 409 when
      *     retired), as typed entry answers
      * @throws org.springframework.transaction.IllegalTransactionStateException outside a transaction
@@ -52,19 +58,20 @@ public interface ImportedResults {
      *     their row numbers are not used
      * @return the ids of the inserted results, in the order of {@code rows}
      * @throws org.springframework.security.access.AccessDeniedException outside a department task scope of exactly the
-     *     context's department, before any statement
+     *     context's department, or in one without {@code RESULT_ENTER}, before any statement
      * @throws org.springframework.transaction.IllegalTransactionStateException outside a transaction
      */
     List<UUID> insertNew(ImportBatchContext context, List<Row> rows);
 
     /**
      * Deletes the results the load inserted, all or nothing (plan 5c (g), S5.9b). If every one still exists at the
-     * version the load wrote and no {@code alert_event} or {@code result_isolate} row refers to it, they are deleted
-     * with their components and one {@code DELETED} manifest row per result is written (the {@code INSERTED} rows stay:
-     * the manifest is only added to). Otherwise nothing is written, and the answer counts why.
+     * version the load wrote, still looks like a result the load wrote (the load's test, no {@code recorded_event_id},
+     * the load's flag) and no {@code alert_event} or {@code result_isolate} row refers to it, they are deleted with
+     * their components and one {@code DELETED} manifest row per result is written (the {@code INSERTED} rows stay: the
+     * manifest is only added to). Otherwise nothing is written, and the answer counts why.
      *
      * @throws org.springframework.security.access.AccessDeniedException outside a department task scope of exactly the
-     *     context's department, before any statement
+     *     context's department, or in one without {@code RESULT_ENTER}, before any statement
      * @throws org.springframework.transaction.IllegalTransactionStateException outside a transaction
      * @throws IllegalStateException when the load inserted no result
      */
@@ -74,7 +81,8 @@ public interface ImportedResults {
      * What a reverse found and did.
      *
      * @param deleted the results deleted (0 when refused)
-     * @param changed results whose version moved since the load wrote them (a verification included)
+     * @param changed results whose version moved since the load wrote them (a verification included), or that no
+     *     longer look like a result the load wrote (another test, an event, another flag)
      * @param missing results the load inserted that no longer exist
      * @param referenced results an {@code alert_event} or {@code result_isolate} row refers to
      */
@@ -98,13 +106,19 @@ public interface ImportedResults {
      * One row of a file as validated (S5.7).
      *
      * @param rowNo the row a spreadsheet shows for the record (D292: the header is row 1, so a data row is 2 or later),
-     *     as the reader gives it; carried through to the answer, never computed here
+     *     as the reader gives it; carried through to the answer, never computed here; below 2 refused
      * @param attributes the row's values of the form's fields (without {@code released_at})
      * @param releasedAt the release time the file gives, or null; never compared
      */
     record Row(int rowNo, UUID sampleId, JsonNode attributes, Instant releasedAt) {
 
+        /** The refusal of a row number below 2 (row 1 is the header, D292). */
+        public static final String NOT_A_DATA_ROW = "A data row is row 2 or later: row 1 is the header.";
+
         public Row {
+            if (rowNo < 2) {
+                throw new IllegalArgumentException(NOT_A_DATA_ROW);
+            }
             Objects.requireNonNull(sampleId, "sampleId");
             Objects.requireNonNull(attributes, "attributes");
             if (!attributes.isObject()) {

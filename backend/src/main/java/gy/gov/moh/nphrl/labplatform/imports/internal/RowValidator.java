@@ -35,11 +35,11 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <ol>
  *   <li><b>Without a database</b> (phase 2, {@link #read} and {@link #candidate}): the accession number's format; each
- *       enum cell matched to a code by its code or its label (case and spaces normalised), {@link
- *       RowCode#CHANGED_TO_A_TIME} for a cell in clock-time form that is neither, {@link RowCode#NOT_AN_ALLOWED_VALUE}
- *       for any other; each typed cell turned into the JSON value typed entry would send (an integral number for an
- *       integer field); the release time required and not after the upload's time. The reader's own grammars and the
- *       number bounds of item 51 ran before ({@link CellGrammar}).
+ *       enum cell matched to a code by its code or its label (case and spaces normalised); a cell that is neither gets
+ *       {@link RowCode#CHANGED_TO_A_TIME} when it is in clock-time form in an enum of integer codes (the titre), and
+ *       {@link RowCode#NOT_AN_ALLOWED_VALUE} otherwise; each typed cell turned into the JSON value typed entry would
+ *       send (an integral number for an integer field); the release time required and not after the upload's time.
+ *       The reader's own grammars and the number bounds of item 51 ran before ({@link CellGrammar}).
  *   <li><b>In phase 3's transaction</b> ({@link #validate}): the file's samples looked up in <b>one</b> statement
  *       ({@link SampleLookup#findAllInDepartment}); {@link RowCode#SAMPLE_NOT_FOUND} for an unknown number and for
  *       another department's alike; the release time not before the sample's receipt; and the attributes validated
@@ -177,7 +177,9 @@ class RowValidator {
                 return new Typed(node, null);
             }
         }
-        if (CLOCK_TIME.matcher(cell).matches()) {
+        // Only an enum of integer codes (the titre) is what Excel turns into a time; CHANGED_TO_A_TIME's sentence names
+        // the titre column, so a clock time in any other enum is just a value not allowed (code review of S5-U3, 7a).
+        if (column.integer() && CLOCK_TIME.matcher(cell).matches()) {
             return new Typed(null, RowCode.CHANGED_TO_A_TIME);
         }
         return new Typed(null, RowCode.NOT_AN_ALLOWED_VALUE);
@@ -244,7 +246,11 @@ class RowValidator {
         for (AttributeError error : forms.validate(form, attributes)) {
             String field = fieldOf(error.pointer());
             if (field != null && settled.contains(field)) {
-                continue; // the cell already has its problem (a reader's or an enum's): not reported twice
+                // The cell already has its problem (a reader's, an enum's or the sample's): not reported twice, but
+                // still taken out of the attributes, so that nothing the form refuses can stay (code review of S5-U3,
+                // 7b; the planted fault P1 showed a leaked key surviving this skip).
+                invalid.add(field);
+                continue;
             }
             RowProblem problem = new RowProblem(field, RowCode.ofKeyword(error.keyword()));
             if (!problems.contains(problem)) {

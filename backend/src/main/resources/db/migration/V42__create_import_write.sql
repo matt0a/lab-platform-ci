@@ -33,6 +33,11 @@ CREATE TABLE import_write (
     -- The person who loaded the file (E43; accounts are never deleted, D258).
     CONSTRAINT import_write_loaded_by_fk
         FOREIGN KEY (loaded_by) REFERENCES app_user (id) ON DELETE RESTRICT ON UPDATE RESTRICT,
+    -- One row per load, result and action: a manifest written twice would list a result twice, and the reverse of
+    -- that load would then be refused on every attempt (privacy review of unit S5-U3, note 5). Its index, led by
+    -- batch_id, also serves import_write_batch_fk's check when a load row is deleted (every row of a load has the
+    -- load's department) and the reverse's read of a load's INSERTED rows in result_id order.
+    CONSTRAINT import_write_batch_result_action_key UNIQUE (batch_id, result_id, action),
     CONSTRAINT import_write_action_check CHECK (action IN ('INSERTED', 'DELETED')),
     CONSTRAINT import_write_operation_generation_check CHECK (operation_generation >= 0),
     CONSTRAINT import_write_result_version_check CHECK (result_version >= 0)
@@ -60,9 +65,11 @@ COMMENT ON COLUMN import_write.is_synthetic IS
 CREATE INDEX import_write_department_result_idx ON import_write (department_id, result_id);
 COMMENT ON INDEX import_write_department_result_idx IS 'Serves results.ResultEnteredBy: the rows of one result.';
 
--- The referencing side of the load key; the reverse reads a load's rows through it.
-CREATE INDEX import_write_batch_idx ON import_write (batch_id, department_id);
-COMMENT ON INDEX import_write_batch_idx IS 'Supports import_write_batch_fk and the reverse''s read of a load''s rows.';
+-- The referencing side of the load key and the reverse's read of a load's rows go through the unique constraint's
+-- index (batch_id first); a separate index on (batch_id, department_id) would serve nothing more.
+COMMENT ON INDEX import_write_batch_result_action_key IS
+    'One manifest row per load, result and action; supports import_write_batch_fk and the reverse''s read of a load''s '
+    'rows.';
 
 -- The runtime group role keeps exactly SELECT, INSERT and MAINTAIN (skipped with one account).
 DO $$

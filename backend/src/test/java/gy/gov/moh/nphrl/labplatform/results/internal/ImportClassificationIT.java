@@ -7,7 +7,10 @@ import gy.gov.moh.nphrl.labplatform.SqlFixtures;
 import gy.gov.moh.nphrl.labplatform.TestcontainersConfiguration;
 import gy.gov.moh.nphrl.labplatform.config.ResultForms;
 import gy.gov.moh.nphrl.labplatform.config.ResultForms.ResultForm;
+import gy.gov.moh.nphrl.labplatform.identity.AccessContext;
+import gy.gov.moh.nphrl.labplatform.identity.AccessContext.Grant;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
+import gy.gov.moh.nphrl.labplatform.identity.DepartmentCatalog;
 import gy.gov.moh.nphrl.labplatform.identity.Permission;
 import gy.gov.moh.nphrl.labplatform.results.ImportedResults;
 import gy.gov.moh.nphrl.labplatform.results.ImportedResults.Classified;
@@ -17,6 +20,7 @@ import gy.gov.moh.nphrl.labplatform.shared.ExactJson;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -99,24 +103,26 @@ class ImportClassificationIT {
                     .param("id", different)
                     .update();
 
-            // Rows numbered as a spreadsheet shows them (D292, E74): the header is row 1, the first data row is 2.
+            // Rows numbered as a spreadsheet shows them (D292, E74): the header is row 1, a data row 2 or later. The
+            // numbers have gaps and are out of order (blank records and rows the caller left out), so an answer
+            // numbered by list position (index + 2: 2, 3, 4, 5, 6) cannot pass for one that carries each row's own.
             List<Classified> classified = imported.classify(
                     haemChem,
                     "glucose",
                     List.of(
-                            row(2, newSample, "{\"value\": 5.4}"),
+                            row(9, newSample, "{\"value\": 5.4}"),
                             row(3, sameSample, "{\"value\": 5.40}"),
-                            row(4, differentSample, "{\"value\": 6.8}"),
-                            row(5, twiceSample, "{\"value\": 5.4}"),
-                            row(6, twiceSample, "{\"value\": 5.4}")));
+                            row(14, differentSample, "{\"value\": 6.8}"),
+                            row(4, twiceSample, "{\"value\": 5.4}"),
+                            row(27, twiceSample, "{\"value\": 5.4}")));
 
             assertThat(classified)
                     .containsExactly(
-                            new Classified(2, RowClass.NEW, null, null, List.of()),
+                            new Classified(9, RowClass.NEW, null, null, List.of()),
                             new Classified(3, RowClass.SAME, same, 0L, List.of()),
-                            new Classified(4, RowClass.DIFFERENT, different, 3L, List.of("value")),
-                            new Classified(5, RowClass.DUPLICATE_IN_FILE, null, null, List.of()),
-                            new Classified(6, RowClass.DUPLICATE_IN_FILE, null, null, List.of()));
+                            new Classified(14, RowClass.DIFFERENT, different, 3L, List.of("value")),
+                            new Classified(4, RowClass.DUPLICATE_IN_FILE, null, null, List.of()),
+                            new Classified(27, RowClass.DUPLICATE_IN_FILE, null, null, List.of()));
             return null;
         });
     }
@@ -171,7 +177,7 @@ class ImportClassificationIT {
                             serology,
                             "syphilis_rpr",
                             List.of(new Row(
-                                    1,
+                                    2,
                                     sample,
                                     json("{\"result\": \"REACTIVE\", \"titre\": 16, \"kit_lot\": \"RPR-2611\"}"),
                                     FILE_RELEASE)))
@@ -247,6 +253,81 @@ class ImportClassificationIT {
         });
     }
 
+    /**
+     * Seeing the department is not reading its results (Errata 2 to section 5a, H1; code review of unit S5-U3,
+     * finding 1): a user scope that sees Haem/Chem through {@code DASHBOARD_READ} only (M3.4's Viewer, as a fixture
+     * grant) is refused, with the module's fixed text, before the test is resolved or the live results read: an unknown
+     * test code, which would answer 404 after the check, still gets the refusal. The positive control holds
+     * {@code RESULT_READ} in the same department and classifies the same row.
+     */
+    @Test
+    void aViewerWhoSeesTheDepartmentWithoutResultReadIsRefusedBeforeAnyStatement() {
+        AccessContext viewer = userWith(Permission.DASHBOARD_READ);
+        assertThat(viewer.canSeeDepartment(haemChem))
+                .as("the Viewer sees the department: the old visibility check would admit it")
+                .isTrue();
+        inRolledBack(() -> AccessContextHolder.openUserScope(viewer), () -> {
+            Fixture f = new Fixture(haemChem, "glucose");
+            UUID sample = f.sample(1);
+            f.result(sample, "{\"value\": 5.4}", "{}");
+
+            assertThatThrownBy(
+                            () -> imported.classify(haemChem, "glucose", List.of(row(2, sample, "{\"value\": 5.4}"))))
+                    .isInstanceOf(AccessDeniedException.class)
+                    .hasMessage(ResultService.NOT_PERMITTED);
+            assertThatThrownBy(() -> imported.classify(haemChem, "no_such_test", List.of()))
+                    .as("refused before the test is resolved")
+                    .isInstanceOf(AccessDeniedException.class)
+                    .hasMessage(ResultService.NOT_PERMITTED);
+            return null;
+        });
+        inRolledBack(() -> AccessContextHolder.openUserScope(userWith(Permission.RESULT_READ)), () -> {
+            Fixture f = new Fixture(haemChem, "glucose");
+            UUID sample = f.sample(2);
+            f.result(sample, "{\"value\": 5.4}", "{}");
+
+            assertThat(imported.classify(haemChem, "glucose", List.of(row(2, sample, "{\"value\": 5.4}")))
+                            .getFirst()
+                            .rowClass())
+                    .as("positive control: RESULT_READ in the department classifies the row")
+                    .isEqualTo(RowClass.SAME);
+            return null;
+        });
+    }
+
+    /**
+     * The contract of {@link ImportedResults#classify} for duplicates (code review of unit S5-U3, suggestion 5): the
+     * caller passes every row whose sample was found, valid or invalid, so a valid row and an invalid row (no value: the
+     * form would refuse it) for the same sample are both {@code DUPLICATE_IN_FILE}, even with a live result, and neither
+     * is {@code NEW}.
+     */
+    @Test
+    void aValidAndAnInvalidRowForTheSameSampleAreBothDuplicatesInTheFile() {
+        inRolledBack(system(), () -> {
+            Fixture f = new Fixture(haemChem, "glucose");
+            UUID fresh = f.sample(1);
+            UUID recorded = f.sample(2);
+            f.result(recorded, "{\"value\": 5.4}", "{}");
+
+            List<Classified> classified = imported.classify(
+                    haemChem,
+                    "glucose",
+                    List.of(
+                            row(5, fresh, "{\"value\": 5.4}"),
+                            row(8, fresh, "{}"),
+                            row(11, recorded, "{}"),
+                            row(12, recorded, "{\"value\": 5.4}")));
+
+            assertThat(classified)
+                    .containsExactly(
+                            new Classified(5, RowClass.DUPLICATE_IN_FILE, null, null, List.of()),
+                            new Classified(8, RowClass.DUPLICATE_IN_FILE, null, null, List.of()),
+                            new Classified(11, RowClass.DUPLICATE_IN_FILE, null, null, List.of()),
+                            new Classified(12, RowClass.DUPLICATE_IN_FILE, null, null, List.of()));
+            return null;
+        });
+    }
+
     @Test
     void theTestIsResolvedByTypedEntrysRule() {
         inRolledBack(system(), () -> {
@@ -280,6 +361,20 @@ class ImportClassificationIT {
         assertThat(row.attributes()).isEqualTo(attributes).isNotSameAs(row.attributes());
         assertThatThrownBy(() -> new Row(2, UUID.randomUUID(), json("[1]"), null))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /** Row 1 is the header (D292): a row number below 2 is refused with a fixed text; row 2 is the first data row. */
+    @Test
+    void aRowNumberBelowTwoIsRefused() {
+        for (int rowNo : List.of(1, 0, -3)) {
+            assertThatThrownBy(() -> new Row(rowNo, UUID.randomUUID(), json("{\"value\": 5.4}"), FILE_RELEASE))
+                    .as("row %d", rowNo)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage(Row.NOT_A_DATA_ROW);
+        }
+        assertThat(new Row(2, UUID.randomUUID(), json("{\"value\": 5.4}"), FILE_RELEASE).rowNo())
+                .as("positive control")
+                .isEqualTo(2);
     }
 
     /**
@@ -319,6 +414,14 @@ class ImportClassificationIT {
 
     private static Supplier<AccessContextHolder.OpenScope> system() {
         return () -> AccessContextHolder.openSystemScope("s5-8-test");
+    }
+
+    /** A user who holds exactly {@code permission} in Haem/Chem, through a department grant (a fixture grant). */
+    private AccessContext userWith(Permission permission) {
+        return AccessContext.forUser(
+                UUID.randomUUID(),
+                List.of(Grant.inDepartment(haemChem, EnumSet.of(permission))),
+                DepartmentCatalog.unrestricted(List.of(haemChem, serology)));
     }
 
     private static Supplier<AccessContextHolder.OpenScope> task(UUID department) {

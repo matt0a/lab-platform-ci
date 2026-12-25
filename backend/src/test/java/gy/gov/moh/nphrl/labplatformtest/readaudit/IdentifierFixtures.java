@@ -12,9 +12,12 @@ import gy.gov.moh.nphrl.labplatformtest.readaudit.ReadAuditFixtures.Identified;
 import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Field;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.util.ReflectionUtils;
+import tools.jackson.databind.JsonNode;
 
 /**
  * Planted classes for rules 1 and 4 of {@code ReadAuditArchitectureTest} and for {@code ReadAuditFactsIT}
@@ -202,6 +205,28 @@ public class IdentifierFixtures {
         @Override
         public List<Identified> auditedItems() {
             return List.copyOf(items);
+        }
+    }
+
+    // ==== Rule 1's toString check for net-caught components that are not text (unit S5-U3, privacy note 2) ====
+
+    /** A net-caught JSON object with the generated {@code toString()}, which prints what it holds. */
+    public record NetCaughtJson(JsonNode patientDetails) {}
+
+    /** A net-caught list with the generated {@code toString()}. */
+    public record NetCaughtList(List<String> patientCodes) {}
+
+    /** A net-caught map with the generated {@code toString()}. */
+    public record NetCaughtMap(Map<String, String> accessionNumbers) {}
+
+    /** A net-caught component of a type that cannot carry a marker: the build fails closed. */
+    public record NetCaughtOptional(Optional<String> accessionNo) {}
+
+    /** The accepted control: a net-caught list whose {@code toString()} prints nothing of it. */
+    public record NetCaughtListHidden(List<String> patientCodes) {
+        @Override
+        public String toString() {
+            return "NetCaughtListHidden[codes=" + patientCodes.size() + "]";
         }
     }
 

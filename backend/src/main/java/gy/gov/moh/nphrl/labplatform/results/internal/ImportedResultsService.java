@@ -7,9 +7,11 @@ import gy.gov.moh.nphrl.labplatform.config.ResultForms;
 import gy.gov.moh.nphrl.labplatform.config.ResultForms.ResultForm;
 import gy.gov.moh.nphrl.labplatform.config.ResultForms.TestLabel;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
+import gy.gov.moh.nphrl.labplatform.identity.Permission;
 import gy.gov.moh.nphrl.labplatform.results.ImportBatchContext;
 import gy.gov.moh.nphrl.labplatform.results.ImportedResults;
 import gy.gov.moh.nphrl.labplatform.results.internal.ImportWriteJdbc.Action;
+import gy.gov.moh.nphrl.labplatform.results.internal.ImportWriteJdbc.Locked;
 import gy.gov.moh.nphrl.labplatform.results.internal.ImportWriteJdbc.Written;
 import gy.gov.moh.nphrl.labplatform.shared.CanonicalJson;
 import java.time.Clock;
@@ -23,7 +25,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,13 +46,16 @@ import tools.jackson.databind.JsonNode;
  *       is published) and {@code is_synthetic} (the context's, never the entity's default) differ; one
  *       {@code INSERTED} manifest row per result ({@link ImportWriteJdbc}).
  *   <li><b>Delete</b> (S5.9b, plan 5c (g)): all or nothing. Every result the load inserted must still exist at the
- *       version written, and no {@code alert_event} or {@code result_isolate} row may refer to it; otherwise nothing is
- *       written and the counts say why. Then the results go with their components, and one {@code DELETED} manifest row
- *       per result is written.
+ *       version written and still look like a result the load wrote (the load's test, no {@code recorded_event_id},
+ *       the load's flag: the manifest is not trusted alone), and no {@code alert_event} or {@code result_isolate} row
+ *       may refer to it; otherwise nothing is written and the counts say why (a result that no longer looks loaded
+ *       counts as changed). Then the results go with their components, and one {@code DELETED} manifest row per
+ *       result is written.
  * </ul>
  *
- * Insert and delete run only inside the caller's transaction ({@code MANDATORY}) and in a department task scope of
- * exactly the context's department, checked before any statement ({@link ImportWriteJdbc#requireJobScope}). Nothing
+ * Classify requires {@code RESULT_READ} in the department. Insert and delete run only inside the caller's transaction
+ * ({@code MANDATORY}) and in a department task scope of exactly the context's department holding {@code RESULT_ENTER},
+ * checked before any statement ({@link ImportWriteJdbc#requireJobScope}). Nothing
  * here logs; every refusal has a fixed text naming no sample, value, row or person.
  */
 @Service
@@ -97,9 +101,9 @@ class ImportedResultsService implements ImportedResults {
     @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
     public List<Classified> classify(UUID departmentId, String testCode, List<Row> rows) {
         Objects.requireNonNull(departmentId, "departmentId");
-        if (!AccessContextHolder.require().canSeeDepartment(departmentId)) {
-            throw new AccessDeniedException(ResultService.NOT_PERMITTED);
-        }
+        // RESULT_READ in the department, as the module's other reads (ResultService); seeing the department is not
+        // enough since M3.4 (a Viewer sees it with DASHBOARD_READ only; Errata 2 to section 5a, H1).
+        AccessContextHolder.require().requireDepartment(departmentId, Permission.RESULT_READ);
         ResultForm form = building.offeredForm(departmentId, testCode);
         List<String> fields = new ArrayList<>();
         for (Field field : forms.importProjection(form).fields()) {
@@ -189,22 +193,24 @@ class ImportedResultsService implements ImportedResults {
             throw new IllegalStateException(NOTHING_INSERTED);
         }
         List<UUID> ids = inserted.stream().map(Written::resultId).toList();
-        Map<UUID, Long> live = new HashMap<>();
-        for (Written found : writes.lockLive(departmentId, ids)) {
-            live.put(found.resultId(), found.version());
+        Map<UUID, Locked> live = new HashMap<>();
+        for (Locked locked : writes.lockLive(context, ids)) {
+            live.put(locked.resultId(), locked);
         }
         int missing = 0;
         int changed = 0;
         List<Written> found = new ArrayList<>(inserted.size());
         for (Written written : inserted) {
-            Long now = live.get(written.resultId());
+            Locked now = live.get(written.resultId());
             if (now == null) {
                 missing++;
             } else {
-                if (now != written.version()) {
+                // Moved since the load wrote it, or not a result the load could have written (another test, an
+                // event, another flag): the manifest is not trusted alone (privacy review of unit S5-U3, note 4).
+                if (now.version() != written.version() || !now.loaded()) {
                     changed++;
                 }
-                found.add(new Written(written.resultId(), now));
+                found.add(new Written(written.resultId(), now.version()));
             }
         }
         int referenced = writes.referenced(departmentId, ids).size();

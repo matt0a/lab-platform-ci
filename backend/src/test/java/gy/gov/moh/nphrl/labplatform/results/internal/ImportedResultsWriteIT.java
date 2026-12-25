@@ -49,9 +49,14 @@ import tools.jackson.databind.JsonNode;
  *   <li>both flag values reach the result and the manifest rows;
  *   <li>delete is all or nothing: refused, writing nothing, when one result's version moved, one is missing, or an
  *       {@code alert_event} or a {@code result_isolate} row refers to one; delete removes the components;
- *   <li>the door (E73): each method runs in a department task scope of exactly the context's department and is
- *       refused before any statement in a lab head's user scope of that department, in another department's task
- *       scope, in a system scope and without a transaction.
+ *   <li>delete does not trust the manifest alone: a forged {@code INSERTED} row naming a typed result that differs from
+ *       a loaded one in one way (test, event, flag) refuses the reverse; the manifest holds one row per load, result
+ *       and action (the unique constraint);
+ *   <li>insert's own refusals, each with its fixed text and nothing written;
+ *   <li>the door (E73): each method runs in a department task scope of exactly the context's department holding
+ *       {@code RESULT_ENTER} and is refused before any statement in a lab head's user scope of that department, in
+ *       another department's task scope, in a task scope of the department with {@code RESULT_READ} only, in a system
+ *       scope and without a transaction.
  * </ul>
  *
  * Every case but the typed twin's entry runs in a transaction that is rolled back, so no non-synthetic row and no
@@ -76,6 +81,10 @@ class ImportedResultsWriteIT extends SamplesAndResultsApiSupport {
     private ResultForm glucose;
 
     private ResultForm dengueIgm;
+
+    private ResultForm creatinine;
+
+    private ResultForm culture;
 
     // ==== a loaded row equals a typed one ====
 
@@ -305,11 +314,218 @@ class ImportedResultsWriteIT extends SamplesAndResultsApiSupport {
         });
     }
 
+    // ==== delete: the manifest is not trusted alone (privacy review of unit S5-U3, note 4) ====
+
+    /** How a forged manifest row's result differs from one the load could have written: one condition each. */
+    enum Forged {
+        ANOTHER_TEST,
+        AN_EVENT,
+        ANOTHER_FLAG
+    }
+
+    /**
+     * An {@code INSERTED} row naming a result the load did not write, written by the test as the owner (the
+     * application writes manifest rows only through {@code insertNew}): a typed result of the same department, at
+     * version 0, unreferenced, which differs from a loaded one in exactly one way (another test; a
+     * {@code recorded_event_id}, which typed entry sets and a load never does; the other flag). The reverse is refused
+     * as changed and deletes nothing: the typed result and the loaded one are both still there.
+     */
+    @ParameterizedTest(name = "{0}")
+    @org.junit.jupiter.params.provider.EnumSource(Forged.class)
+    void aForgedManifestRowNamingATypedResultRefusesTheReverse(Forged forged) {
+        inRolledBack(task(HAEM_CHEM), () -> {
+            UUID batch = batch(HAEM_CHEM, true);
+            ImportBatchContext context =
+                    context(batch, glucose, 1, userId(HAEM_CHEM_HEAD), userId(HAEM_CHEM_ENTRY), true);
+            List<UUID> loaded = imported.insertNew(context, rows(List.of(sample(HAEM_CHEM, 1))));
+            UUID typed = switch (forged) {
+                case ANOTHER_TEST -> typedResult(sample(HAEM_CHEM, 2), creatinine, "{\"value\": 1.1}", null, true);
+                case AN_EVENT -> typedResult(sample(HAEM_CHEM, 2), glucose, "{\"value\": 5.4}", UuidV7.next(), true);
+                case ANOTHER_FLAG -> typedResult(sample(HAEM_CHEM, 2), glucose, "{\"value\": 5.4}", null, false);
+            };
+            forgeInsertedRow(batch, typed);
+
+            Reversal reversal = imported.deleteInserted(context);
+
+            assertThat(reversal).isEqualTo(new Reversal(0, 1, 0, 0));
+            assertThat(liveResults(List.of(typed)))
+                    .as("the typed result is still there")
+                    .isEqualTo(1);
+            assertThat(liveResults(loaded))
+                    .as("nothing deleted: all or nothing")
+                    .isEqualTo(1);
+            assertThat(manifest(batch, "DELETED")).as("nothing written").isEmpty();
+            return null;
+        });
+    }
+
+    /**
+     * The control of the case above: a forged row naming a result that looks loaded in all three ways (the load's
+     * test, no event, the load's flag) is deleted with the load's own. The check is those three conditions and nothing
+     * else, so the case above is refused for the condition it changes, not by its set-up.
+     */
+    @Test
+    void aForgedRowNamingAResultThatLooksLoadedInEveryWayIsDeletedWithTheLoad() {
+        inRolledBack(task(HAEM_CHEM), () -> {
+            UUID batch = batch(HAEM_CHEM, true);
+            ImportBatchContext context =
+                    context(batch, glucose, 1, userId(HAEM_CHEM_HEAD), userId(HAEM_CHEM_ENTRY), true);
+            List<UUID> loaded = imported.insertNew(context, rows(List.of(sample(HAEM_CHEM, 1))));
+            UUID lookalike = typedResult(sample(HAEM_CHEM, 2), glucose, "{\"value\": 5.4}", null, true);
+            forgeInsertedRow(batch, lookalike);
+
+            assertThat(imported.deleteInserted(context)).isEqualTo(new Reversal(2, 0, 0, 0));
+            assertThat(liveResults(List.of(lookalike, loaded.getFirst()))).isZero();
+            return null;
+        });
+    }
+
+    /**
+     * A second {@code INSERTED} row for the same load and result is refused by the database, by the constraint's name
+     * (privacy review of unit S5-U3, note 5): a manifest written twice would list the result twice, and every reverse
+     * of the load would then be refused.
+     */
+    @Test
+    void aSecondInsertedRowForTheSameLoadAndResultIsRefusedByTheConstraint() {
+        inRolledBack(task(HAEM_CHEM), () -> {
+            UUID batch = batch(HAEM_CHEM, true);
+            ImportBatchContext context =
+                    context(batch, glucose, 1, userId(HAEM_CHEM_HEAD), userId(HAEM_CHEM_ENTRY), true);
+            UUID result = imported.insertNew(context, rows(List.of(sample(HAEM_CHEM, 1))))
+                    .getFirst();
+
+            assertThatThrownBy(() -> forgeInsertedRow(batch, result))
+                    .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class)
+                    .hasMessageContaining("import_write_batch_result_action_key");
+            return null;
+        });
+    }
+
+    // ==== insert: its own refusals (code review of unit S5-U3, suggestion 3) ====
+
+    /** Each refusal of {@code insertNew}, with its fixed text; no result and no manifest row is written. */
+    @Test
+    void aSampleOfAnotherDepartmentIsRefused() {
+        refusedInsert(IllegalStateException.class, ImportedResultsService.SAMPLE_NOT_IN_DEPARTMENT, (batch, sample) -> {
+            UUID serologySample = sample(SEROLOGY, 1);
+            return new Insert(
+                    context(batch, glucose, 1, userId(HAEM_CHEM_HEAD), userId(HAEM_CHEM_ENTRY), true),
+                    List.of(row(2, serologySample, "{\"value\": 5.4}")),
+                    serologySample);
+        });
+    }
+
+    @Test
+    void valuesThatFailTheFormAreRefused() {
+        refusedInsert(
+                IllegalArgumentException.class,
+                ImportedResultsService.VALUES_NOT_VALID,
+                (batch, sample) -> new Insert(
+                        context(batch, glucose, 1, userId(HAEM_CHEM_HEAD), userId(HAEM_CHEM_ENTRY), true),
+                        List.of(row(2, sample, "{\"value\": \"high\"}")),
+                        sample));
+    }
+
+    @Test
+    void aRowWithoutAReleaseTimeIsRefused() {
+        refusedInsert(
+                IllegalArgumentException.class,
+                ImportedResultsService.NO_RELEASE_TIME,
+                (batch, sample) -> new Insert(
+                        context(batch, glucose, 1, userId(HAEM_CHEM_HEAD), userId(HAEM_CHEM_ENTRY), true),
+                        List.of(new Row(2, sample, json("{\"value\": 5.4}"), null)),
+                        sample));
+    }
+
+    /** A context whose test is another department's (Serology's dengue IgM) or no test at all. */
+    @Test
+    void aContextWhoseTestIsNotTheDepartmentsIsRefused() {
+        for (UUID test : List.of(dengueIgm.testDefinitionId(), UUID.randomUUID())) {
+            refusedInsert(
+                    IllegalStateException.class,
+                    ImportedResultsService.NOT_THE_LOADS_TEST,
+                    (batch, sample) -> new Insert(
+                            new ImportBatchContext(
+                                    batch, HAEM_CHEM, test, 1, userId(HAEM_CHEM_HEAD), userId(HAEM_CHEM_ENTRY), true),
+                            List.of(row(2, sample, "{\"value\": 5.4}")),
+                            sample));
+        }
+    }
+
+    @Test
+    void anEmptyListIsRefused() {
+        refusedInsert(
+                IllegalArgumentException.class,
+                ImportedResultsService.NO_ROWS,
+                (batch, sample) -> new Insert(
+                        context(batch, glucose, 1, userId(HAEM_CHEM_HEAD), userId(HAEM_CHEM_ENTRY), true),
+                        List.of(),
+                        sample));
+    }
+
+    /**
+     * A test whose form has isolates (Microbiology's culture) is refused before any sample is looked up: its rows would
+     * need {@code result_isolate} rows, which no profile column gives and which would refuse every reverse.
+     */
+    @Test
+    void aTestWithIsolatesIsRefused() {
+        UUID micro = gy.gov.moh.nphrl.labplatform.config.SeededDepartments.MICRO_ID;
+        assertThat(culture.isolatesField()).as("the culture form has isolates").isNotNull();
+        inRolledBack(task(micro), () -> {
+            UUID batch = batch(micro, true);
+            UUID sample = UUID.randomUUID();
+            ImportBatchContext context = new ImportBatchContext(
+                    batch, micro, culture.testDefinitionId(), 1, userId(HAEM_CHEM_HEAD), userId(HAEM_CHEM_ENTRY), true);
+
+            assertThatThrownBy(() -> imported.insertNew(context, List.of(row(2, sample, "{}"))))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage(ImportedResultsService.ISOLATES_NOT_LOADED);
+            assertThat(manifestCount(batch)).isZero();
+            assertThat(count("SELECT count(*) FROM result WHERE sample_id = :id", sample))
+                    .isZero();
+            return null;
+        });
+    }
+
+    /** One refused insert: its context, its rows and the sample whose result must not exist. */
+    private record Insert(ImportBatchContext context, List<Row> rows, UUID sample) {}
+
+    @FunctionalInterface
+    private interface InsertOf {
+        Insert of(UUID batch, UUID sample);
+    }
+
+    /** In the department's task scope: the insert built by {@code insert} is refused with {@code message}, nothing written. */
+    private void refusedInsert(Class<? extends Exception> type, String message, InsertOf insert) {
+        inRolledBack(task(HAEM_CHEM), () -> {
+            UUID batch = batch(HAEM_CHEM, true);
+            Insert refused = insert.of(batch, sample(HAEM_CHEM, 1));
+
+            assertThatThrownBy(() -> imported.insertNew(refused.context(), refused.rows()))
+                    .isInstanceOf(type)
+                    .hasMessage(message);
+            assertThat(manifestCount(batch)).as("no manifest row").isZero();
+            assertThat(count("SELECT count(*) FROM result WHERE sample_id = :id", refused.sample()))
+                    .as("no result")
+                    .isZero();
+            return null;
+        });
+    }
+
     // ==== the door (E73) ====
+
+    /**
+     * Each scope the door refuses: a lab head's user scope of the department, another department's task scope, a
+     * system scope, and (code review of unit S5-U3, suggestion 4) a task scope of the department itself that holds
+     * {@code RESULT_READ} only, as one opened for another reason would (the jobs declare {@code RESULT_ENTER} too).
+     */
+    private List<Supplier<AccessContextHolder.OpenScope>> refusedScopes() {
+        return List.of(head(), task(SEROLOGY), system(), readOnlyTask(HAEM_CHEM));
+    }
 
     @Test
     void insertIsRefusedBeforeAnyStatementOutsideTheDepartmentsTaskScope() {
-        for (Supplier<AccessContextHolder.OpenScope> scope : List.of(head(), task(SEROLOGY), system())) {
+        for (Supplier<AccessContextHolder.OpenScope> scope : refusedScopes()) {
             inRolledBack(scope, () -> {
                 UUID batch = batch(HAEM_CHEM, true);
                 UUID sample = sample(HAEM_CHEM, 1);
@@ -333,7 +549,7 @@ class ImportedResultsWriteIT extends SamplesAndResultsApiSupport {
      */
     @Test
     void deleteIsRefusedBeforeAnyStatementOutsideTheDepartmentsTaskScope() {
-        for (Supplier<AccessContextHolder.OpenScope> scope : List.of(head(), task(SEROLOGY), system())) {
+        for (Supplier<AccessContextHolder.OpenScope> scope : refusedScopes()) {
             inRolledBack(scope, () -> {
                 UUID batch = batch(HAEM_CHEM, true);
                 ImportBatchContext context =
@@ -407,7 +623,59 @@ class ImportedResultsWriteIT extends SamplesAndResultsApiSupport {
         try (AccessContextHolder.OpenScope scope = AccessContextHolder.openSystemScope(REASON)) {
             glucose = forms.currentForm(HAEM_CHEM, "glucose").orElseThrow();
             dengueIgm = forms.currentForm(SEROLOGY, "dengue_igm").orElseThrow();
+            creatinine = forms.currentForm(HAEM_CHEM, "creatinine").orElseThrow();
+            culture = forms.currentForm(gy.gov.moh.nphrl.labplatform.config.SeededDepartments.MICRO_ID, "culture")
+                    .orElseThrow();
         }
+    }
+
+    private Row row(int rowNo, UUID sample, String attributes) {
+        return new Row(rowNo, sample, json(attributes), RECEIVED.plus(1, ChronoUnit.HOURS));
+    }
+
+    /**
+     * A released result of Haem/Chem written by plain SQL as typed entry leaves it (the value column from the form's
+     * value field), at version 0, with this {@code recorded_event_id} and flag; returns its id.
+     */
+    private UUID typedResult(UUID sample, ResultForm form, String attributes, UUID recordedEvent, boolean synthetic) {
+        JsonNode node = json(attributes);
+        UUID id = UuidV7.next();
+        jdbc.sql("""
+                        INSERT INTO result (id, sample_id, department_id, test_definition_id, form_schema_id,
+                                            received_at, value_numeric, flags, attributes, status, entered_by,
+                                            entered_at, released_at, recorded_event_id, is_synthetic)
+                        VALUES (:id, :sample, :department, :test, :schema, :receivedAt, :value, CAST('{}' AS text[]),
+                                CAST(:attributes AS jsonb), 'ENTERED', :enteredBy, :at, :at, :event, :synthetic)
+                        """)
+                .param("id", id)
+                .param("sample", sample)
+                .param("department", HAEM_CHEM)
+                .param("test", form.testDefinitionId())
+                .param("schema", form.formSchemaId())
+                .param("receivedAt", SqlFixtures.utc(RECEIVED))
+                .param("value", node.path(form.valueField()).decimalValue())
+                .param("attributes", attributes)
+                .param("enteredBy", userId(HAEM_CHEM_ENTRY))
+                .param("at", SqlFixtures.utc(RECEIVED.plus(2, ChronoUnit.HOURS)))
+                .param("event", recordedEvent)
+                .param("synthetic", synthetic)
+                .update();
+        return id;
+    }
+
+    /** An {@code INSERTED} manifest row naming {@code result} at version 0, written by the test as the owner. */
+    private void forgeInsertedRow(UUID batch, UUID result) {
+        jdbc.sql("""
+                        INSERT INTO import_write (id, department_id, batch_id, operation_generation, result_id, action,
+                                                  result_version, written_at, loaded_by, is_synthetic)
+                        VALUES (:id, :department, :batch, 1, :result, 'INSERTED', 0, now(), :loadedBy, true)
+                        """)
+                .param("id", UuidV7.next())
+                .param("department", HAEM_CHEM)
+                .param("batch", batch)
+                .param("result", result)
+                .param("loadedBy", userId(HAEM_CHEM_ENTRY))
+                .update();
     }
 
     private static ImportBatchContext context(
@@ -510,6 +778,11 @@ class ImportedResultsWriteIT extends SamplesAndResultsApiSupport {
     private static Supplier<AccessContextHolder.OpenScope> task(UUID department) {
         return () -> AccessContextHolder.openDepartmentTaskScope(
                 department, REASON, Set.of(Permission.RESULT_ENTER, Permission.RESULT_READ));
+    }
+
+    /** A task scope of {@code department} holding {@code RESULT_READ} only (as the rollups' scope does). */
+    private static Supplier<AccessContextHolder.OpenScope> readOnlyTask(UUID department) {
+        return () -> AccessContextHolder.openDepartmentTaskScope(department, REASON, Set.of(Permission.RESULT_READ));
     }
 
     private static Supplier<AccessContextHolder.OpenScope> system() {

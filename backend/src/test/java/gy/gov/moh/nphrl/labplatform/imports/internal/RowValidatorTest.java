@@ -21,6 +21,7 @@ import gy.gov.moh.nphrl.labplatform.imports.internal.RowValidator.Candidates;
 import gy.gov.moh.nphrl.labplatform.imports.internal.RowValidator.RowProblem;
 import gy.gov.moh.nphrl.labplatform.imports.internal.RowValidator.ValidatedRow;
 import gy.gov.moh.nphrl.labplatform.shared.CanonicalJson;
+import gy.gov.moh.nphrl.labplatform.shared.logging.IdentifierScrubber;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigInteger;
@@ -265,6 +266,33 @@ class RowValidatorTest {
         assertThat(rows.get(2).attributes().get("result").asString()).isEqualTo("NON_REACTIVE");
     }
 
+    /**
+     * Only an enum of integer codes (the titre) names Excel's clock time: in an enum of text codes, such as Serology's
+     * {@code result}, a cell in clock-time form is a value not allowed, since {@link RowCode#CHANGED_TO_A_TIME}'s
+     * sentence names the titre column (code review of unit S5-U3, suggestion 7a).
+     */
+    @Test
+    void aClockTimeInAnEnumOfTextCodesIsAValueNotAllowed() {
+        ImportProfile profile = profile("syphilis_rpr");
+        CorpusSamples.Sample sample = CorpusSamples.SEROLOGY.get(0);
+        assertThat(profile.columns())
+                .filteredOn(column -> column.field().equals("result"))
+                .singleElement()
+                .satisfies(column -> assertThat(column.integer()).isFalse());
+
+        List<ValidatedRow> rows = validate(
+                        profile,
+                        List.of(
+                                List.of(sample.accessionNo(), "10:30", "", "RPR-2611", released(sample)),
+                                List.of(sample.accessionNo(), "01:08:00", "", "RPR-2611", released(sample))))
+                .rows();
+
+        for (ValidatedRow row : rows) {
+            assertThat(row.problems()).containsExactly(new RowProblem("result", RowCode.NOT_AN_ALLOWED_VALUE));
+            assertThat(row.attributes().has("result")).isFalse();
+        }
+    }
+
     // ==== the release time ====
 
     @Test
@@ -355,11 +383,16 @@ class RowValidatorTest {
      * offered test, whose accession column is filled. This is the validator's own rule, held without a database; the
      * check behind it ({@code import_row_values_without_accession_no_check}, unit S5-U2) refuses only at insert.
      *
-     * <p>The corpus half is the one that holds the rule. For a row whose sample is the department's, a leaked
-     * {@code accession_no} key would also be removed by the form's schema ({@code additionalProperties: false}: the
-     * validator drops a field that fails it). For a row whose number names no sample of the department, that field
-     * already has its {@code SAMPLE_NOT_FOUND} problem, so the schema's error on it is skipped as settled and a leaked
-     * key would stay; such rows are in the corpus (planted fault P1, unit S5-U3's evidence).
+     * <p>The corpus half holds the rule over both kinds of row. Where a leaked {@code accession_no} key would go was
+     * shown by planted fault P1 (the number also put into the attributes; unit S5-U3's evidence,
+     * {@code review-1-fixes.md}). For a row whose sample is the department's, the form's schema refuses the key
+     * ({@code additionalProperties: false}): the row gets {@code accession_no: NOT_VALID} and the field is dropped.
+     * For a row whose number names no sample of the department, that field already has its {@code SAMPLE_NOT_FOUND}
+     * problem, so the schema's error on it is not reported twice, but since the code review of unit S5-U3 (suggestion
+     * 7b) the field is still taken out of the attributes. So with P1 planted this test stays green (run on 25 Dec
+     * 2026), and 67 of the class's 118 cases go red instead: every one that expects a row whose sample is found to
+     * have no problem. Before suggestion 7b, the rows whose sample was not found kept the key, and this test was the
+     * one that went red.
      */
     @Test
     void aValidatedRowsStoredValuesNeverHoldTheAccessionNumber() {
@@ -705,6 +738,12 @@ class RowValidatorTest {
      * prints an object argument as its type and identity only ({@code row UnmodifiableMap@…}), so logging the value map
      * as an argument leaks nothing and this test stays green; turning it into text first ({@code String.valueOf}) does
      * leak, and turns it red (step 3's faults V1 and V1b). Do not "fix" this test by logging the map.
+     *
+     * <p>The capture reads the console after the scrubbing encoder ({@code FirstLoggingConfigurator} installs it before
+     * any Spring context), which turns an accession number or a patient code into {@link
+     * IdentifierScrubber#ACCESSION_NUMBER} or {@link IdentifierScrubber#PATIENT_CODE}: a logged number never reaches
+     * the capture as {@code NPHRL-…}, so the replacement texts are asserted absent too (privacy review of unit S5-U3,
+     * note 1; planted fault L1, a {@code log.info} of a candidate's number, is red on the replacement text).
      */
     @Test
     void validatingTheWholeCorpusLogsNoCellOrHeaderText(CapturedOutput output) {
@@ -712,6 +751,8 @@ class RowValidatorTest {
 
         assertThat(output.getAll())
                 .doesNotContainPattern(HostileFiles.MARKERS)
+                .doesNotContain(IdentifierScrubber.ACCESSION_NUMBER)
+                .doesNotContain(IdentifierScrubber.PATIENT_CODE)
                 .doesNotContain("NPHRL-")
                 .doesNotContain("glucose.value")
                 .doesNotContain("released_at")

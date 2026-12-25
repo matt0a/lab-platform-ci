@@ -1,7 +1,9 @@
 package gy.gov.moh.nphrl.labplatform.results.internal;
 
+import gy.gov.moh.nphrl.labplatform.identity.AccessContext;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
 import gy.gov.moh.nphrl.labplatform.identity.ExecutionScope;
+import gy.gov.moh.nphrl.labplatform.identity.Permission;
 import gy.gov.moh.nphrl.labplatform.results.ImportBatchContext;
 import gy.gov.moh.nphrl.labplatform.shared.UuidV7;
 import java.time.Instant;
@@ -21,9 +23,15 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * and (g), S5.9b; Errata 2 E43, E47, E63 and E73). Allow-listed for native SQL in {@code DataAccessArchitectureTest}.
  *
  * <p><b>The door</b> (E63's table, E73): every method first calls {@link #requireJobScope}: a transaction, and a
- * department task scope of exactly the load's department (the accept and reverse jobs' scope). A user scope, even a
- * lab head's of that department, another department's task scope and any system scope are refused before any
- * statement. Every statement then carries {@code department_id = :department AND department_id = ANY(:allowed)}.
+ * department task scope of exactly the load's department holding {@code RESULT_ENTER} there (the accept and reverse
+ * jobs' scope). A user scope, even a lab head's of that department, another department's task scope, a task scope of
+ * the department without {@code RESULT_ENTER} and any system scope are refused before any statement. Every statement
+ * then carries {@code department_id = :department AND department_id = ANY(:allowed)}, {@code :allowed} built from the
+ * scope's department.
+ *
+ * <p><b>A reverse does not trust the manifest alone</b> (privacy review of unit S5-U3, note 4): {@link #lockLive}
+ * also reads whether each result still looks like one the load wrote (the load's test, no {@code recorded_event_id},
+ * the load's flag); one that does not counts as changed, so the reverse is refused.
  *
  * <p>The manifest is class B (append-only by grants, section 5d (d)): this class only inserts into it and reads it.
  * It holds ids, versions, a time and the flag; never a value, an accession number or a row number.
@@ -47,11 +55,17 @@ class ImportWriteJdbc {
         DELETED
     }
 
+    /**
+     * All of one operation's manifest rows in one statement: the ids, result ids and versions as three arrays of the
+     * same length, unnested in step (code review of unit S5-U3, suggestion 6: one round trip, not one per row).
+     */
     private static final String INSERT = """
             INSERT INTO import_write (id, department_id, batch_id, operation_generation, result_id, action,
                                       result_version, written_at, loaded_by, is_synthetic)
-            SELECT :id, :department, :batch, :generation, :result, :action, :version, :writtenAt, :loadedBy,
-                   :synthetic
+            SELECT w.id, :department, :batch, :generation, w.result_id, :action, w.result_version, :writtenAt,
+                   :loadedBy, :synthetic
+              FROM unnest(CAST(:ids AS uuid[]), CAST(:results AS uuid[]), CAST(:versions AS bigint[]))
+                   AS w (id, result_id, result_version)
              WHERE CAST(:department AS uuid) = ANY(:allowed)
             """;
 
@@ -64,9 +78,14 @@ class ImportWriteJdbc {
              ORDER BY result_id
             """;
 
-    /** The live results among them, locked until the end of the transaction, with their versions. */
+    /**
+     * The live results among them, locked until the end of the transaction, with their versions and whether each
+     * still looks like a result the load wrote: the load's test, no event (a loaded result publishes none) and the
+     * load's flag.
+     */
     private static final String LOCK_LIVE = """
-            SELECT id, version
+            SELECT id, version,
+                   (test_definition_id = :test AND recorded_event_id IS NULL AND is_synthetic = :synthetic) AS loaded
               FROM result
              WHERE id = ANY(:ids) AND department_id = :department AND department_id = ANY(:allowed)
              ORDER BY id
@@ -103,48 +122,66 @@ class ImportWriteJdbc {
 
     /**
      * The door of every write and read of a load's results: fails closed, naming neither the department nor the user.
+     * The scope must be a department task scope of exactly {@code departmentId} that holds {@code RESULT_ENTER} there,
+     * as the accept and reverse jobs declare it (plan 5c (i): both kinds declare exactly {@code {RESULT_ENTER,
+     * RESULT_READ}}); a task scope of the department opened for another reason (the rollups' {@code RESULT_READ}
+     * only) is refused. {@code :allowed} is built from the scope's own department, not from the argument, so the
+     * statements' {@code department_id = ANY(:allowed)} is a second check of its own.
      *
-     * @return the one department the statements may touch, as {@code :allowed}
+     * @return the one department the statements may touch, as {@code :allowed}: the scope's
      * @throws IllegalStateException without a transaction or without a scope
-     * @throws AccessDeniedException outside a department task scope of exactly {@code departmentId}
+     * @throws AccessDeniedException outside a department task scope of exactly {@code departmentId}, or in one without
+     *     {@code RESULT_ENTER}
      */
     static UUID[] requireJobScope(UUID departmentId) {
         Objects.requireNonNull(departmentId, "departmentId");
         if (!TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException(NO_TRANSACTION);
         }
-        boolean covered = switch (AccessContextHolder.require().scope()) {
-            case ExecutionScope.DepartmentTaskScope task -> task.departmentId().equals(departmentId);
-            case ExecutionScope.UserScope user -> false;
-            case ExecutionScope.SystemScope system -> false;
+        AccessContext access = AccessContextHolder.require();
+        UUID scopeDepartment = switch (access.scope()) {
+            case ExecutionScope.DepartmentTaskScope task -> task.departmentId();
+            case ExecutionScope.UserScope user -> null;
+            case ExecutionScope.SystemScope system -> null;
         };
-        if (!covered) {
+        if (scopeDepartment == null
+                || !scopeDepartment.equals(departmentId)
+                || !access.hasPermission(scopeDepartment, Permission.RESULT_ENTER)) {
             throw new AccessDeniedException(NOT_PERMITTED);
         }
-        return new UUID[] {departmentId};
+        return new UUID[] {scopeDepartment};
     }
 
-    /** One manifest row per result: {@code action}, the version written or found, the context's load and flag. */
+    /**
+     * One manifest row per result, all in one statement: {@code action}, the version written or found, the context's
+     * load and flag. Every row must be written (the count is checked).
+     */
     void write(ImportBatchContext context, Action action, List<Written> results, Instant writtenAt) {
         UUID[] allowed = requireJobScope(context.departmentId());
         OffsetDateTime at = writtenAt.atOffset(ZoneOffset.UTC);
-        for (Written result : results) {
-            int inserted = jdbc.sql(INSERT)
-                    .param("id", UuidV7.next())
-                    .param("department", context.departmentId())
-                    .param("batch", context.batchId())
-                    .param("generation", context.operationGeneration())
-                    .param("result", result.resultId())
-                    .param("action", action.name())
-                    .param("version", result.version())
-                    .param("writtenAt", at)
-                    .param("loadedBy", context.loadedBy())
-                    .param("synthetic", context.synthetic())
-                    .param("allowed", allowed)
-                    .update();
-            if (inserted != 1) {
-                throw new IllegalStateException("a manifest row was not written");
-            }
+        UUID[] ids = new UUID[results.size()];
+        UUID[] resultIds = new UUID[results.size()];
+        Long[] versions = new Long[results.size()];
+        for (int i = 0; i < results.size(); i++) {
+            ids[i] = UuidV7.next();
+            resultIds[i] = results.get(i).resultId();
+            versions[i] = results.get(i).version();
+        }
+        int inserted = jdbc.sql(INSERT)
+                .param("ids", ids)
+                .param("results", resultIds)
+                .param("versions", versions)
+                .param("department", context.departmentId())
+                .param("batch", context.batchId())
+                .param("generation", context.operationGeneration())
+                .param("action", action.name())
+                .param("writtenAt", at)
+                .param("loadedBy", context.loadedBy())
+                .param("synthetic", context.synthetic())
+                .param("allowed", allowed)
+                .update();
+        if (inserted != results.size()) {
+            throw new IllegalStateException("a manifest row was not written");
         }
     }
 
@@ -159,14 +196,20 @@ class ImportWriteJdbc {
                 .list();
     }
 
-    /** The live results among {@code ids}, locked {@code FOR UPDATE}, with their versions now. */
-    List<Written> lockLive(UUID departmentId, List<UUID> ids) {
-        UUID[] allowed = requireJobScope(departmentId);
+    /**
+     * The live results among {@code ids}, locked {@code FOR UPDATE}, with their versions now and whether each still
+     * looks like a result of {@code context}'s load.
+     */
+    List<Locked> lockLive(ImportBatchContext context, List<UUID> ids) {
+        UUID[] allowed = requireJobScope(context.departmentId());
         return jdbc.sql(LOCK_LIVE)
                 .param("ids", ids.toArray(UUID[]::new))
-                .param("department", departmentId)
+                .param("department", context.departmentId())
                 .param("allowed", allowed)
-                .query((rs, rowNum) -> new Written(rs.getObject("id", UUID.class), rs.getLong("version")))
+                .param("test", context.testDefinitionId())
+                .param("synthetic", context.synthetic())
+                .query((rs, rowNum) ->
+                        new Locked(rs.getObject("id", UUID.class), rs.getLong("version"), rs.getBoolean("loaded")))
                 .list();
     }
 
@@ -201,6 +244,17 @@ class ImportWriteJdbc {
     record Written(UUID resultId, long version) {
 
         Written {
+            Objects.requireNonNull(resultId, "resultId");
+        }
+    }
+
+    /**
+     * A live result locked by a reverse: its version now, and whether it still looks like one the load wrote (the
+     * load's test, no event, the load's flag).
+     */
+    record Locked(UUID resultId, long version, boolean loaded) {
+
+        Locked {
             Objects.requireNonNull(resultId, "resultId");
         }
     }

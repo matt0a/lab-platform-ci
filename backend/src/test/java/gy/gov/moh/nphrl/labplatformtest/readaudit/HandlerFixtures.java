@@ -1,5 +1,6 @@
 package gy.gov.moh.nphrl.labplatformtest.readaudit;
 
+import gy.gov.moh.nphrl.labplatform.accessioning.SampleLookup;
 import gy.gov.moh.nphrl.labplatform.identity.Audited;
 import gy.gov.moh.nphrl.labplatform.identity.ReadAudit;
 import gy.gov.moh.nphrl.labplatform.identity.ReadAuditExempt;
@@ -149,6 +150,24 @@ public class HandlerFixtures {
         @GetMapping("/a")
         public PlantedRow read() {
             return new PlantedRow("x");
+        }
+    }
+
+    /**
+     * A working record that holds accessioning's {@code SampleRef}, as {@code RowValidator$ValidatedRow} does (unit
+     * S5-U3's privacy review, note 3).
+     */
+    public record HoldsASampleRef(SampleLookup.SampleRef sample, int rowNo) {}
+
+    /** A record that holds that record: the walk must reach the accession number two records down. */
+    public record HoldsAHolderOfASampleRef(HoldsASampleRef row) {}
+
+    /** An answer that reaches {@code SampleRef} through two nested records. */
+    @RestController
+    public static class AnswersASampleRefTwoRecordsDown {
+        @GetMapping("/a")
+        public HoldsAHolderOfASampleRef read() {
+            return null;
         }
     }
 
