@@ -30,7 +30,9 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  *       {@code resistance_marker_group}: how many of the membership rows are still there, and a digest of every
  *       column;
  *   <li>{@code screen_test}, {@code expert_phenotype}, {@code expert_confidence} (stage 6, M6.6): as the stable rows
- *       above.
+ *       above;
+ *   <li>{@code ast_card} (stage 6, M6.7): as the stable rows above; {@code ast_card_group}, {@code ast_card_entry},
+ *       {@code ast_card_exclusion}: as {@code resistance_marker_group}.
  * </ul>
  *
  * One small aggregate query per table before and after each class (the tables hold tens of rows), so the suite is not
@@ -54,7 +56,12 @@ final class SharedReferenceRows {
             // Stage 6, M6.6: the screening tests and the expert vocabulary.
             "screen_test",
             "expert_phenotype",
-            "expert_confidence");
+            "expert_confidence",
+            // Stage 6, M6.7: the cards and their memberships.
+            "ast_card",
+            "ast_card_group",
+            "ast_card_entry",
+            "ast_card_exclusion");
 
     /** The rows that existed before a class, by primary key, and their fingerprints per table. */
     record Snapshot(
@@ -72,6 +79,11 @@ final class SharedReferenceRows {
             String[] screenTests,
             String[] expertPhenotypes,
             String[] expertConfidences,
+            // Stage 6, M6.7: the cards by code, their membership rows by id.
+            String[] cards,
+            UUID[] cardGroups,
+            UUID[] cardEntries,
+            UUID[] cardExclusions,
             Map<String, String> fingerprints) {}
 
     private SharedReferenceRows() {}
@@ -98,6 +110,11 @@ final class SharedReferenceRows {
         String[] screenTests = codes(jdbc, "SELECT code FROM screen_test");
         String[] expertPhenotypes = codes(jdbc, "SELECT code FROM expert_phenotype");
         String[] expertConfidences = codes(jdbc, "SELECT code FROM expert_confidence");
+        // Stage 6, M6.7: the cards, stable and membership.
+        String[] cards = codes(jdbc, "SELECT code FROM ast_card");
+        UUID[] cardGroups = ids(jdbc, "SELECT id FROM ast_card_group");
+        UUID[] cardEntries = ids(jdbc, "SELECT id FROM ast_card_entry");
+        UUID[] cardExclusions = ids(jdbc, "SELECT id FROM ast_card_exclusion");
         Snapshot rows = new Snapshot(
                 departments,
                 tests,
@@ -111,6 +128,10 @@ final class SharedReferenceRows {
                 screenTests,
                 expertPhenotypes,
                 expertConfidences,
+                cards,
+                cardGroups,
+                cardEntries,
+                cardExclusions,
                 Map.of());
         return new Snapshot(
                 departments,
@@ -125,6 +146,10 @@ final class SharedReferenceRows {
                 screenTests,
                 expertPhenotypes,
                 expertConfidences,
+                cards,
+                cardGroups,
+                cardEntries,
+                cardExclusions,
                 fingerprints(jdbc, rows));
     }
 
@@ -216,6 +241,32 @@ final class SharedReferenceRows {
                                    ',' ORDER BY code)), '')
                           FROM expert_confidence WHERE code = ANY(:ids)
                         """, before.expertConfidences()));
+        // Stage 6, M6.7: the card's content columns and release_id (never version); every column of the memberships.
+        fingerprints.put("ast_card", fingerprint(jdbc, """
+                        SELECT count(*) || '/' || coalesce(md5(string_agg(
+                                   concat_ws('|', code, name, display_order, active, coalesce(release_id::text, '-')),
+                                   ',' ORDER BY code)), '')
+                          FROM ast_card WHERE code = ANY(:ids)
+                        """, before.cards()));
+        fingerprints.put("ast_card_group", fingerprint(jdbc, """
+                        SELECT count(*) || '/' || coalesce(md5(string_agg(
+                                   concat_ws('|', id, release_id, card_code, group_code), ',' ORDER BY id)), '')
+                          FROM ast_card_group WHERE id = ANY(:ids)
+                        """, before.cardGroups()));
+        fingerprints.put("ast_card_entry", fingerprint(jdbc, """
+                        SELECT count(*) || '/' || coalesce(md5(string_agg(
+                                   concat_ws('|', id, release_id, card_code, position, entry_kind,
+                                             coalesce(antibiotic_code, '-'), coalesce(screen_test_code, '-'),
+                                             urine_only),
+                                   ',' ORDER BY id)), '')
+                          FROM ast_card_entry WHERE id = ANY(:ids)
+                        """, before.cardEntries()));
+        fingerprints.put("ast_card_exclusion", fingerprint(jdbc, """
+                        SELECT count(*) || '/' || coalesce(md5(string_agg(
+                                   concat_ws('|', id, release_id, card_code, antibiotic_code, organism_code),
+                                   ',' ORDER BY id)), '')
+                          FROM ast_card_exclusion WHERE id = ANY(:ids)
+                        """, before.cardExclusions()));
         return fingerprints;
     }
 

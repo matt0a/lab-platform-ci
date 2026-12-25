@@ -177,6 +177,9 @@ class ReferenceReleaseMessagesTest {
                         2))
                 .isEqualTo("Expert confidence code TST_CONFIDENCE is in the database but missing from release 2 of"
                         + " expert-vocabulary.");
+        // M6.7: the cards.
+        assertThat(ReferenceReleaseLoader.missingFromRelease(CardProjection.LABEL, "TST_CARD", ReferenceKind.CARDS, 2))
+                .isEqualTo("Card code TST_CARD is in the database but missing from release 2 of cards.");
     }
 
     @Test

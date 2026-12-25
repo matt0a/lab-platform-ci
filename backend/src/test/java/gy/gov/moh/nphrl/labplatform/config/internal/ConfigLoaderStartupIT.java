@@ -78,6 +78,14 @@ class ConfigLoaderStartupIT {
                   IF to_regclass('public.antibiotic') IS NOT NULL THEN
                     DELETE FROM antibiotic;
                   END IF;
+                  -- Stage 6, M6.7: the cards' memberships, then the cards (before the screening tests their entries
+                  -- name, though no key joins them).
+                  IF to_regclass('public.ast_card') IS NOT NULL THEN
+                    DELETE FROM ast_card_exclusion;
+                    DELETE FROM ast_card_entry;
+                    DELETE FROM ast_card_group;
+                    DELETE FROM ast_card;
+                  END IF;
                   -- Stage 6, M6.6: the screening tests and the expert vocabulary (stable rows only).
                   IF to_regclass('public.screen_test') IS NOT NULL THEN
                     DELETE FROM screen_test;
@@ -569,6 +577,37 @@ class ConfigLoaderStartupIT {
         assertThat(query("SELECT code FROM expert_confidence")).containsExactly("TEST_CONFIDENCE_LOW");
     }
 
+    /**
+     * M6.7, with Erratum 2 to 5e, E32 New (5) (owed by each step that builds a kind): with no release stored and two
+     * cards release files (the fixture cards, then a release adding the test-only TEST_GN2; no card release ships), a
+     * stored card whose code is in release 2 only is checked against release 1 and refused naming release 1, on a
+     * database cleared as above. The tree also holds the test-only screening tests the fixture cards' screen entries
+     * name. Nothing is written.
+     */
+    @Test
+    void aCardInRelease2OnlyIsRefusedNamingRelease1WhenNoReleaseIsStored() throws SQLException {
+        start(null).close();
+        removeConfigRows();
+        ConfigTree cards = ConfigTree.copyOfRealConfig(temp.resolve("cards"))
+                .addRelease("screening-tests", ScreeningTestsFixture.ensured())
+                .addRelease("cards", CardsFixture.ensured())
+                .addRelease("cards", CardsFixture.addingGn2());
+        execute("INSERT INTO ast_card (code, name, display_order, active)"
+                + " VALUES ('TEST_GN2', 'Test Gram-negative card 2 (test only)', 2, true)");
+        assertThat(query("SELECT count(*)::text FROM reference_release"))
+                .as("S = 0")
+                .containsExactly("0");
+
+        Throwable failure = catchThrowable(() -> start(cards.location()).close());
+
+        assertThat(causes(failure))
+                .anySatisfy(cause -> assertThat(cause)
+                        .isInstanceOf(ConfigLoadException.class)
+                        .hasMessage("Card code TEST_GN2 is in the database but missing from release 1 of cards."));
+        assertThat(query("SELECT count(*)::text FROM reference_release")).containsExactly("0");
+        assertThat(query("SELECT code FROM ast_card")).containsExactly("TEST_GN2");
+    }
+
     // ---- the upgrade path every existing database takes (unit M6-U1b's review, round 1) ----
 
     /**
@@ -594,6 +633,12 @@ class ConfigLoaderStartupIT {
         execute("DELETE FROM screen_test");
         execute("DELETE FROM expert_phenotype");
         execute("DELETE FROM expert_confidence");
+        // Since M6.7: the cards and their memberships (empty after the shipped start, which holds no card release; the
+        // deletes keep the case right once one ships, and the memberships key to the releases).
+        execute("DELETE FROM ast_card_exclusion");
+        execute("DELETE FROM ast_card_entry");
+        execute("DELETE FROM ast_card_group");
+        execute("DELETE FROM ast_card");
         execute("DELETE FROM reference_release");
         assertThat(query("SELECT count(*)::text FROM reference_release")).containsExactly("0");
         String lastAudit = query("SELECT coalesce(max(occurred_at)::text, '-infinity') FROM audit_event")

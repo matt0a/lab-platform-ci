@@ -35,18 +35,21 @@ import tools.jackson.databind.node.ObjectNode;
  *       field is named in the message, so a fixture that put the code in another declared field could not pass for
  *       this row; and the current release is valid, so a check run on the current release only lets the load through.
  *   <li><b>The target-list case:</b> one release puts in the field a code that exists only in the wrong list (the other
- *       list of the same kind, E22's "wrong list"; for rows 4 and 5, M6.6, a screening test's code, E22's "wrong
- *       kind"), and is refused with the same message.
+ *       list of the same kind, E22's "wrong list"; for rows 4, 5, 7, 8 and 9 a code of a list of another kind, E22's
+ *       "wrong kind"), and is refused with the same message.
  * </ul>
  *
  * <p>Rows 4 and 5 (M6.6) build on the test-only screening tests and vocabulary ({@link ScreeningTestsFixture},
- * {@link ExpertVocabularyFixture}): no screening-tests file ships and the shipped vocabulary is empty.
+ * {@link ExpertVocabularyFixture}): no screening-tests file ships and the shipped vocabulary is empty. Rows 6 to 10
+ * (M6.7) build on the fixture cards ({@link CardsFixture}): no card release ships. Rows 7 and 9 share the field name
+ * {@code antibioticCode} (E22's own table), so their messages read alike; each row's fixture puts its code where only
+ * that row's values are taken from (an entry for row 7, an exclusion for row 9).
  *
  * <p>A row added to the table without its fixture here fails the parameter source by name, so each later step that
  * declares rows (M6.6, M6.7, M6.8) adds their fixtures. Shares the isolation tests' database, where release 1 of each
  * kind is stored: every load runs inside one rolled-back transaction ({@link ReferenceReleaseTx}), and every release
- * number is read from the tree. Plain reference data: organism and group codes and resistance markers only (D51, D73,
- * D75).
+ * number is read from the tree. Plain reference data: organism, group, marker, antibiotic, screening-test and card codes
+ * only; nothing ranks antibiotics or advises (D51, D73, D75).
  */
 class ReferenceFieldsIT extends DepartmentIsolationIT {
 
@@ -71,40 +74,107 @@ class ReferenceFieldsIT extends DepartmentIsolationIT {
         }
     }
 
-    /** One fixture per declared row (rows 1 to 3 from M6.4b, rows 4 and 5 from M6.6). */
-    private static final Map<Row, Fixture> FIXTURES = Map.of(
-            ReferenceFields.ORGANISM_GROUP_CODE,
-            new Fixture(
-                    code -> organismField("MORGANELLA_MORGANII", "groupCode", code),
-                    "ENTEROBACTERALES",
-                    "ESCHERICHIA_COLI"),
-            ReferenceFields.ORGANISM_REPLACED_BY,
-            new Fixture(
-                    code -> organismField("MORGANELLA_MORGANII", "replacedBy", code),
-                    "OTHER_ORGANISM",
-                    "ENTEROBACTERALES"),
-            ReferenceFields.MARKER_ELIGIBLE_GROUPS,
-            new Fixture(code -> eligibleGroupsOf("VRE", code), "E_FAECALIS_FAECIUM", "ENTEROCOCCUS_FAECALIS"),
+    /**
+     * The set-up of row 5 (M6.6) and rows 6 to 10 (M6.7): the test-only screening tests, stored by a screening-tests
+     * release of the same load (that kind loads before the expert vocabulary and the cards, ReferenceKind's order). Row
+     * 5 takes its wrong code from them; the fixture cards' screen entries name them.
+     */
+    private static final java.util.function.Consumer<ConfigTree> WITH_TEST_SCREENS =
+            tree -> tree.addRelease("screening-tests", ScreeningTestsFixture.ensured());
+
+    /** One fixture per declared row (rows 1 to 3 from M6.4b, rows 4 and 5 from M6.6, rows 6 to 10 from M6.7). */
+    private static final Map<Row, Fixture> FIXTURES = Map.ofEntries(
+            Map.entry(
+                    ReferenceFields.ORGANISM_GROUP_CODE,
+                    new Fixture(
+                            code -> organismField("MORGANELLA_MORGANII", "groupCode", code),
+                            "ENTEROBACTERALES",
+                            "ESCHERICHIA_COLI")),
+            Map.entry(
+                    ReferenceFields.ORGANISM_REPLACED_BY,
+                    new Fixture(
+                            code -> organismField("MORGANELLA_MORGANII", "replacedBy", code),
+                            "OTHER_ORGANISM",
+                            "ENTEROBACTERALES")),
+            Map.entry(
+                    ReferenceFields.MARKER_ELIGIBLE_GROUPS,
+                    new Fixture(code -> eligibleGroupsOf("VRE", code), "E_FAECALIS_FAECIUM", "ENTEROCOCCUS_FAECALIS")),
             // Row 4 (M6.6), on the test-only screening tests (no screening-tests file ships): screen A's marker. Wrong
             // kind: screen B's own code, a screening test's code in the same release's list and no marker's.
-            ReferenceFields.SCREEN_TEST_RELATES_TO_MARKER,
-            new Fixture(
-                    code -> ScreeningTestsFixture.ensured()
-                            .andThen(ScreeningTestsFixture.entry(
-                                    ScreeningTestsFixture.SCREEN_A, entry -> entry.put("relatesToMarker", code))),
-                    "ESBL",
-                    ScreeningTestsFixture.SCREEN_B),
+            Map.entry(
+                    ReferenceFields.SCREEN_TEST_RELATES_TO_MARKER,
+                    new Fixture(
+                            code -> ScreeningTestsFixture.ensured()
+                                    .andThen(ScreeningTestsFixture.entry(
+                                            ScreeningTestsFixture.SCREEN_A,
+                                            entry -> entry.put("relatesToMarker", code))),
+                            "ESBL",
+                            ScreeningTestsFixture.SCREEN_B)),
             // Row 5 (M6.6), on the test-only vocabulary (the shipped release is empty): phenotype A's marker. Wrong
             // kind: a screening test's code, stored by a screening-tests release of the same load (that kind loads
             // first, ReferenceKind's order) and no marker's.
-            ReferenceFields.EXPERT_PHENOTYPE_RELATES_TO_MARKER,
-            new Fixture(
-                    code -> ExpertVocabularyFixture.ensured()
-                            .andThen(ExpertVocabularyFixture.phenotype(
-                                    ExpertVocabularyFixture.PHENOTYPE_A, entry -> entry.put("relatesToMarker", code))),
-                    "ESBL",
-                    ScreeningTestsFixture.SCREEN_B,
-                    tree -> tree.addRelease("screening-tests", ScreeningTestsFixture.ensured())));
+            Map.entry(
+                    ReferenceFields.EXPERT_PHENOTYPE_RELATES_TO_MARKER,
+                    new Fixture(
+                            code -> ExpertVocabularyFixture.ensured()
+                                    .andThen(ExpertVocabularyFixture.phenotype(
+                                            ExpertVocabularyFixture.PHENOTYPE_A,
+                                            entry -> entry.put("relatesToMarker", code))),
+                            "ESBL",
+                            ScreeningTestsFixture.SCREEN_B,
+                            WITH_TEST_SCREENS)),
+            // Rows 6 to 10 (M6.7), on the fixture cards (no card release ships), each in one field of TEST_GN1.
+            // Row 6: its groups. Wrong list: an organism's code, of the organisms kind's other list.
+            Map.entry(
+                    ReferenceFields.CARD_GROUPS,
+                    new Fixture(
+                            code -> CardsFixture.ensured()
+                                    .andThen(CardsFixture.card(
+                                            CardsFixture.GN,
+                                            card -> card.putArray("groups").add(code))),
+                            "ENTEROBACTERALES",
+                            "ESCHERICHIA_COLI",
+                            WITH_TEST_SCREENS)),
+            // Row 7: the antibiotic of its entry at position 1. Wrong kind: a screening test's code, no antibiotic's.
+            Map.entry(
+                    ReferenceFields.CARD_ENTRY_ANTIBIOTIC,
+                    new Fixture(
+                            code -> CardsFixture.ensured()
+                                    .andThen(CardsFixture.entryAt(
+                                            CardsFixture.GN, 1, entry -> entry.put("antibioticCode", code))),
+                            "AMP",
+                            ScreeningTestsFixture.SCREEN_B,
+                            WITH_TEST_SCREENS)),
+            // Row 8: the screening test of its entry at position 6. Wrong kind: an antibiotic's code, no screen's.
+            Map.entry(
+                    ReferenceFields.CARD_ENTRY_SCREEN_TEST,
+                    new Fixture(
+                            code -> CardsFixture.ensured()
+                                    .andThen(CardsFixture.entryAt(
+                                            CardsFixture.GN, 6, entry -> entry.put("screenTestCode", code))),
+                            ScreeningTestsFixture.SCREEN_A,
+                            "AMP",
+                            WITH_TEST_SCREENS)),
+            // Row 9: the antibiotic of its exclusion. Wrong kind: a screening test's code, no antibiotic's.
+            Map.entry(
+                    ReferenceFields.CARD_EXCLUSION_ANTIBIOTIC,
+                    new Fixture(
+                            code -> CardsFixture.ensured()
+                                    .andThen(CardsFixture.firstExclusion(
+                                            CardsFixture.GN, exclusion -> exclusion.put("antibioticCode", code))),
+                            "AMP",
+                            ScreeningTestsFixture.SCREEN_B,
+                            WITH_TEST_SCREENS)),
+            // Row 10: the organism of its exclusion. Wrong list: an organism group's code, of the kind's other list.
+            Map.entry(
+                    ReferenceFields.CARD_EXCLUSION_ORGANISM,
+                    new Fixture(
+                            code -> CardsFixture.ensured()
+                                    .andThen(CardsFixture.firstExclusion(
+                                            CardsFixture.GN, exclusion -> exclusion.put("organismCode", code))),
+                            "KLEBSIELLA_PNEUMONIAE",
+                            "ENTEROBACTERALES",
+                            WITH_TEST_SCREENS)));
 
     @Autowired
     private ConfigLoader loader;

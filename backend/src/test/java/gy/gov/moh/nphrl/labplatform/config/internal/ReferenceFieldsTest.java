@@ -12,14 +12,17 @@ import org.junit.jupiter.api.Test;
 /**
  * The declared reference table, pinned exactly against E22's "The references" (main-application plan, stage 6, 5e (a),
  * added by Erratum 1 to 5e; step M6.4b): a missing, extra or retargeted row fails it. M6.4b declared rows 1 to 3, M6.6
- * rows 4 and 5; M6.7 (rows 6 to 10) and M6.8 (rows 11 to 17) each change the expected table as a named change.
- * Whether a declared row's values reach the check is {@code ReferenceFieldsIT}'s question, not this class's.
+ * rows 4 and 5, M6.7 rows 6 to 10; M6.8 (rows 11 to 17) changes the expected table as a named change. Whether a declared
+ * row's values reach the check is {@code ReferenceFieldsIT}'s question, not this class's.
  */
 class ReferenceFieldsTest {
 
-    /** Rows 1 to 3 (M6.4b) and, as M6.6's named change, rows 4 and 5. */
+    /**
+     * Rows 1 to 3 (M6.4b), rows 4 and 5 (M6.6's named change) and, as M6.7's named change, rows 6 to 10. Rows 7 and 9
+     * share the field name {@code antibioticCode} (E22's own table) and differ by the membership that refers.
+     */
     @Test
-    void theDeclaredTableIsRows1To5OfTheReferences() {
+    void theDeclaredTableIsRows1To10OfTheReferences() {
         assertThat(ReferenceFields.ROWS)
                 .containsExactly(
                         new Row(ReferenceKind.ORGANISMS, "organism", "groupCode", TargetList.ORGANISM_GROUP),
@@ -38,7 +41,12 @@ class ReferenceFieldsTest {
                                 ReferenceKind.EXPERT_VOCABULARY,
                                 "expert_phenotype",
                                 "relatesToMarker",
-                                TargetList.RESISTANCE_MARKER));
+                                TargetList.RESISTANCE_MARKER),
+                        new Row(ReferenceKind.CARDS, "ast_card_group", "groups", TargetList.ORGANISM_GROUP),
+                        new Row(ReferenceKind.CARDS, "ast_card_entry", "antibioticCode", TargetList.ANTIBIOTIC),
+                        new Row(ReferenceKind.CARDS, "ast_card_entry", "screenTestCode", TargetList.SCREEN_TEST),
+                        new Row(ReferenceKind.CARDS, "ast_card_exclusion", "antibioticCode", TargetList.ANTIBIOTIC),
+                        new Row(ReferenceKind.CARDS, "ast_card_exclusion", "organismCode", TargetList.ORGANISM));
     }
 
     /**

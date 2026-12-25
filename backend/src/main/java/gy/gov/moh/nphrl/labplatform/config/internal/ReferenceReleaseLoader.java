@@ -148,12 +148,14 @@ class ReferenceReleaseLoader {
             OrganismRepository organismRows,
             ScreeningTestProjection screeningTests,
             ExpertVocabularyProjection expertVocabulary,
-            ResistanceMarkerRepository markerRows) {
+            ResistanceMarkerRepository markerRows,
+            CardProjection cards,
+            ScreenTestRepository screenTestRows) {
         this.releases = releases;
         this.events = events;
         EnumMap<TargetList, Supplier<Set<String>>> lookups = new EnumMap<>(TargetList.class);
         // Grown with ReferenceFields' rows: each target list a row of another kind names (M6.4b organism groups and
-        // organisms, M6.6 markers; M6.7 adds antibiotics and screening tests, M6.8 the rest).
+        // organisms, M6.6 markers, M6.7 antibiotics and screening tests; M6.8 the rest).
         lookups.put(
                 TargetList.ORGANISM_GROUP,
                 () -> organismGroups.findByReleaseIdIsNotNull().stream()
@@ -169,6 +171,17 @@ class ReferenceReleaseLoader {
                 TargetList.RESISTANCE_MARKER,
                 () -> markerRows.findByReleaseIdIsNotNull().stream()
                         .map(ResistanceMarker::getCode)
+                        .collect(Collectors.toSet()));
+        // M6.7: rows 7 and 9, a card entry's and an exclusion's antibiotic; row 8, a card entry's screening test.
+        lookups.put(
+                TargetList.ANTIBIOTIC,
+                () -> antibiotics.findByReleaseIdIsNotNull().stream()
+                        .map(Antibiotic::getCode)
+                        .collect(Collectors.toSet()));
+        lookups.put(
+                TargetList.SCREEN_TEST,
+                () -> screenTestRows.findByReleaseIdIsNotNull().stream()
+                        .map(ScreenTest::getCode)
                         .collect(Collectors.toSet()));
         for (ReferenceFields.Row row : ReferenceFields.ROWS) {
             ReferenceKind target = row.target().kind();
@@ -193,6 +206,8 @@ class ReferenceReleaseLoader {
         // M6.6: the screening tests and the expert vocabulary (its phenotypes and confidence levels).
         byKind.put(ReferenceKind.SCREENING_TESTS, screeningTests);
         byKind.put(ReferenceKind.EXPERT_VOCABULARY, expertVocabulary);
+        // M6.7: the cards (the cards and their groups, entries and exclusions).
+        byKind.put(ReferenceKind.CARDS, cards);
         if (!byKind.keySet().equals(ReferenceReleaseReader.ENABLED.keySet())) {
             throw new IllegalStateException("Every kind read as releases needs a projection, and only those.");
         }

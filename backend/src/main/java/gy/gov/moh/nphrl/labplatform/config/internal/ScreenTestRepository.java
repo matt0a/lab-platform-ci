@@ -11,4 +11,10 @@ interface ScreenTestRepository extends JpaRepository<ScreenTest, String> {
 
     /** Every screening test in the current release's order. */
     List<ScreenTest> findAllByOrderByDisplayOrderAsc();
+
+    /**
+     * Every screening test that came from a release ({@code release_id} not null), active and retired: the target list
+     * of a reference from another kind (the loader's shared reference check; M6.7, row 8: a card's screen entries).
+     */
+    List<ScreenTest> findByReleaseIdIsNotNull();
 }

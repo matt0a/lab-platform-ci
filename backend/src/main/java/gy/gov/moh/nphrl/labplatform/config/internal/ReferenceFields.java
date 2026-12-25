@@ -11,7 +11,7 @@ import java.util.Objects;
  * ({@code ReferenceReleaseLoader}) refuses, on every release file of the referring kind, a value that the target list
  * does not hold; no kind checks its references by itself.
  *
- * <p>M6.4b declared rows 1 to 3 of E22's "The references" and M6.6 rows 4 and 5; M6.7 adds rows 6 to 10, M6.8 rows 11
+ * <p>M6.4b declared rows 1 to 3 of E22's "The references", M6.6 rows 4 and 5 and M6.7 rows 6 to 10; M6.8 adds rows 11
  * to 17. {@code ReferenceFieldsTest} pins the table exactly. Each kind's parser returns, for every release file, the
  * values of exactly its kind's declared fields ({@link ConfigFiles.ReleaseFile#references()}).
  */
@@ -90,13 +90,40 @@ final class ReferenceFields {
     static final Row EXPERT_PHENOTYPE_RELATES_TO_MARKER = new Row(
             ReferenceKind.EXPERT_VOCABULARY, "expert_phenotype", "relatesToMarker", TargetList.RESISTANCE_MARKER);
 
+    /** Row 6: the organism groups a card serves (the membership {@code ast_card_group}; M6.7). */
+    static final Row CARD_GROUPS = new Row(ReferenceKind.CARDS, "ast_card_group", "groups", TargetList.ORGANISM_GROUP);
+
+    /** Row 7: an antibiotic entry's antibiotic (the membership {@code ast_card_entry}; M6.7). */
+    static final Row CARD_ENTRY_ANTIBIOTIC =
+            new Row(ReferenceKind.CARDS, "ast_card_entry", "antibioticCode", TargetList.ANTIBIOTIC);
+
+    /** Row 8: a screen entry's screening test (the membership {@code ast_card_entry}; M6.7). */
+    static final Row CARD_ENTRY_SCREEN_TEST =
+            new Row(ReferenceKind.CARDS, "ast_card_entry", "screenTestCode", TargetList.SCREEN_TEST);
+
+    /**
+     * Row 9: an exclusion's antibiotic (the membership {@code ast_card_exclusion}; M6.7). Its field name is row 7's (E22's
+     * own table); the referring membership tells the two rows apart, and each has its own values.
+     */
+    static final Row CARD_EXCLUSION_ANTIBIOTIC =
+            new Row(ReferenceKind.CARDS, "ast_card_exclusion", "antibioticCode", TargetList.ANTIBIOTIC);
+
+    /** Row 10: an exclusion's organism (the membership {@code ast_card_exclusion}; M6.7). */
+    static final Row CARD_EXCLUSION_ORGANISM =
+            new Row(ReferenceKind.CARDS, "ast_card_exclusion", "organismCode", TargetList.ORGANISM);
+
     /** The declared table, in E22's order. */
     static final List<Row> ROWS = List.of(
             ORGANISM_GROUP_CODE,
             ORGANISM_REPLACED_BY,
             MARKER_ELIGIBLE_GROUPS,
             SCREEN_TEST_RELATES_TO_MARKER,
-            EXPERT_PHENOTYPE_RELATES_TO_MARKER);
+            EXPERT_PHENOTYPE_RELATES_TO_MARKER,
+            CARD_GROUPS,
+            CARD_ENTRY_ANTIBIOTIC,
+            CARD_ENTRY_SCREEN_TEST,
+            CARD_EXCLUSION_ANTIBIOTIC,
+            CARD_EXCLUSION_ORGANISM);
 
     private ReferenceFields() {}
 

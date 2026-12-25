@@ -308,6 +308,67 @@ class SharedDatabaseHygieneIT extends MetricsApiSupport {
         }
     }
 
+    /**
+     * Stage 6, M6.7: a card, or a card's group, entry or exclusion, that existed before the class and is gone after it,
+     * or a card whose content changed, fails the class, naming the table only (the four tables of migration R7). No card
+     * release ships, so the rows are made inside one rolled-back transaction: a test-only cards release row (the
+     * memberships' {@code release_id} is NOT NULL and keyed), a card and one row of each membership table; the snapshot
+     * is taken with all of them. Inside the same transaction each membership row is then deleted in turn, against the
+     * guard's table order (exclusion, entry, group), so after each delete the first differing table is the one just
+     * changed; then the card's name is changed, then the card deleted (the card comes first in the guard's order). After
+     * the rollback the release row is gone too, and it is the first differing table.
+     */
+    @Test
+    void aCardOrACardsMembershipRowGoneOrChangedAfterTheClassFailsIt() {
+        AtomicReference<SharedReferenceRows.Snapshot> withCard = new AtomicReference<>();
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            status.setRollbackOnly();
+            UUID release = UUID.randomUUID();
+            jdbc.sql("""
+                            INSERT INTO reference_release (id, kind, release, checksum, content, approved_by_role,
+                                                           approved_on, confirmed, loaded_at)
+                            VALUES (:id, 'CARDS', 2000001, :checksum, '{}'::jsonb, 'BIOINFORMATICS_OFFICER',
+                                    DATE '2026-12-21', false, now())
+                            """).param("id", release).param("checksum", "0".repeat(64)).update();
+            jdbc.sql("INSERT INTO ast_card (code, name, display_order, active)"
+                            + " VALUES ('TEST_CARD_G', 'Guard fixture card (test only)', 0, true)")
+                    .update();
+            jdbc.sql("INSERT INTO ast_card_group (id, release_id, card_code, group_code)"
+                            + " VALUES (:id, :release, 'TEST_CARD_G', 'TEST_GROUP_G')")
+                    .param("id", UUID.randomUUID())
+                    .param("release", release)
+                    .update();
+            jdbc.sql("INSERT INTO ast_card_entry (id, release_id, card_code, position, entry_kind, antibiotic_code)"
+                            + " VALUES (:id, :release, 'TEST_CARD_G', 1, 'ANTIBIOTIC', 'TEST_DRUG_G')")
+                    .param("id", UUID.randomUUID())
+                    .param("release", release)
+                    .update();
+            jdbc.sql("INSERT INTO ast_card_exclusion (id, release_id, card_code, antibiotic_code, organism_code)"
+                            + " VALUES (:id, :release, 'TEST_CARD_G', 'TEST_DRUG_G', 'TEST_ORGANISM_G')")
+                    .param("id", UUID.randomUUID())
+                    .param("release", release)
+                    .update();
+            SharedReferenceRows.Snapshot snapshot = SharedReferenceRows.take(jdbc);
+            withCard.set(snapshot);
+            for (String table : List.of("ast_card_exclusion", "ast_card_entry", "ast_card_group")) {
+                jdbc.sql("DELETE FROM " + table + " WHERE card_code = 'TEST_CARD_G'")
+                        .update();
+                assertGuardFails(snapshot, SharedReferenceRows.fingerprints(jdbc, snapshot), table, "Guard fixture");
+            }
+            jdbc.sql("UPDATE ast_card SET name = 'Guard fixture card, renamed (test only)' WHERE code = 'TEST_CARD_G'")
+                    .update();
+            assertGuardFails(snapshot, SharedReferenceRows.fingerprints(jdbc, snapshot), "ast_card", "Guard fixture");
+            jdbc.sql("DELETE FROM ast_card WHERE code = 'TEST_CARD_G'").update();
+            assertGuardFails(snapshot, SharedReferenceRows.fingerprints(jdbc, snapshot), "ast_card", "Guard fixture");
+        });
+
+        assertGuardFails(
+                withCard.get(),
+                SharedReferenceRows.fingerprints(jdbc, withCard.get()),
+                "reference_release",
+                "Guard fixture");
+    }
+
     /** The guard fails, its message names the class and the table and holds none of {@code rowContents}. */
     private static void assertGuardFails(
             SharedReferenceRows.Snapshot before, Map<String, String> after, String table, String rowContents) {

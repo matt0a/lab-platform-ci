@@ -371,6 +371,34 @@ class ReferenceTextScanTest {
                         ReferenceKind.SCREENING_TESTS, release, "/screeningTests/1/name", path));
     }
 
+    /**
+     * M6.7: no card release ships (M6-Q7), so the reader's scan of a card's name is proven on the fixture cards: they
+     * pass as written, and "recommended" in a card's name refuses the release, naming the field (5e (h): "it refuses ...
+     * a card name with 'recommended'"; a reader-level read of a tree copy, no database).
+     */
+    @Test
+    void aListedWordInACardNameRefusesTheRelease(@TempDir Path temp) {
+        String path = ReferenceReleaseReader.currentFile(ReferenceKind.CARDS);
+        ConfigTree clean = ConfigTree.copyOfRealConfig(temp.resolve("clean"));
+        clean.addRelease("cards", CardsFixture.ensured());
+        assertThatCode(() ->
+                        new ReferenceReleaseReader(new PathMatchingResourcePatternResolver(), clean.location()).read())
+                .doesNotThrowAnyException();
+
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp.resolve("hit"));
+        tree.addRelease(
+                "cards",
+                CardsFixture.ensured()
+                        .andThen(CardsFixture.card(
+                                CardsFixture.GP, card -> card.put("name", "Test card, recommended (test only)"))));
+        int release = tree.read(path).at("/x-release/number").intValue();
+
+        assertThatThrownBy(() ->
+                        new ReferenceReleaseReader(new PathMatchingResourcePatternResolver(), tree.location()).read())
+                .isInstanceOf(ConfigLoadException.class)
+                .hasMessage(ReferenceTextScan.refused(ReferenceKind.CARDS, release, "/cards/1/name", path));
+    }
+
     // ---- the reader scans history copies too ----
 
     /**

@@ -47,8 +47,9 @@ import tools.jackson.databind.JsonNode;
  * <p><b>Which kinds</b> ({@link #ENABLED}): a kind is read as releases only from the step that brings it, so that no
  * earlier start refuses today's files. M6.1 read {@link ReferenceKind#MARKERS} only, which has no shipped file yet;
  * M6.2 added antibiotics ({@code antibiotics.json}, release 1), M6.3 facilities ({@code facilities.json}, release 1),
- * M6.4 organisms, M6.6 screening tests (no shipped file yet) and the expert vocabulary; M6.7 adds cards, M6.8 code maps. The other kinds'
- * files are read exactly as before (by {@link ConfigFileReader}) or not at all.
+ * M6.4 organisms, M6.6 screening tests (no shipped file yet) and the expert vocabulary, M6.7 cards (no shipped file in
+ * stage 6); M6.8 adds code maps. The other kinds' files are read exactly as before (by {@link ConfigFileReader}) or not
+ * at all.
  *
  * <p>{@link ReferenceTextScan} (M6.1a) runs on every file here, history copies too, after the header and the
  * illustrative note and before the kind's parser. Every problem throws {@link ConfigLoadException} with a fixed message
@@ -231,6 +232,8 @@ final class ReferenceReleaseReader {
         enabled.put(
                 ReferenceKind.EXPERT_VOCABULARY,
                 (root, path) -> ExpertVocabularyReleaseFile.parse(root, path).forReader());
+        // M6.7: the cards (no release ships in stage 6, M6-Q7), with their five declared fields (rows 6 to 10).
+        enabled.put(ReferenceKind.CARDS, (root, path) -> CardReleaseFile.forReader(CardReleaseFile.parse(root, path)));
         return Collections.unmodifiableMap(enabled);
     }
 
