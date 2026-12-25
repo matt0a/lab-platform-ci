@@ -1,0 +1,30 @@
+# Profile "test": always active in Surefire and Failsafe (system property spring.profiles.active=test).
+# Tests never read .env; Testcontainers supplies PostgreSQL 17 and the JWT secret below is a fake,
+# test-only value that is safe to commit.
+spring:
+  docker:
+    compose:
+      enabled: false
+
+labplatform:
+  # Local sign-in in every test (main-application plan M3.9); allowed only in dev, demo, ci and test.
+  identity:
+    mode: local
+  security:
+    jwt-secret: fake-test-only-jwt-secret-not-used-anywhere-real-0000000000
+  events:
+    # Tests run the registry recovery themselves, so a long-lived context never redelivers another test's probes.
+    recovery-cron: "-"
+  jobs:
+    worker:
+      # No background poll races a test (plan M2.7): tests drain the queue themselves (JobDrains). Only JobPollerIT
+      # switches the worker on.
+      enabled: false
+    # No daily purge in the middle of a test (a run may cross 03:30 Guyana time); JobMaintenanceIT calls purge() itself.
+    purge-cron: "-"
+
+# OpenAPI description on, so tests can read and export it (OpenApiSpecIT, OpenApiSpecExportIT). It still needs a
+# token here (public only in dev). Swagger UI stays off: it is enabled in the dev profile only.
+springdoc:
+  api-docs:
+    enabled: true
