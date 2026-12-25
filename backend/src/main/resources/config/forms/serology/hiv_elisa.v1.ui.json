@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "x-illustrative": "Illustrative layout (Decision D12), as for Dengue IgM ELISA; result bands from Serology's HIV Ag/Ab ELISA worksheet (Decision D106).",
+  "layout": [
+    { "type": "section", "title": "Result", "fields": ["result", "od_value"] },
+    { "type": "section", "title": "Run details", "fields": ["kit_lot"] },
+    { "type": "section", "title": "Notes", "fields": ["comment"] }
+  ],
+  "widgets": { "result": "radio", "od_value": "number", "kit_lot": "text", "comment": "textarea" }
+}

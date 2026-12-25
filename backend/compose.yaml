@@ -1,0 +1,34 @@
+# Local development database for the NPHRL Lab Data Platform (profiles dev and demo).
+# Started automatically by Spring Boot's Docker Compose support on ./mvnw spring-boot:run,
+# or by hand from the repo root: docker compose --env-file .env -f backend/compose.yaml up -d
+#
+# POSTGRES_PASSWORD is interpolated from the repo-root .env, passed with --env-file (Spring Boot
+# passes it via spring.docker.compose.arguments in application-dev/demo.yaml). Only the database
+# variables reach the container, not the other secrets in .env. Spring Boot reads POSTGRES_USER /
+# POSTGRES_PASSWORD / POSTGRES_DB from the running container to build the datasource.
+# Host port 5433 (not 5432) so it doesn't clash with a locally installed PostgreSQL service.
+# Data lives in the named volume "pgdata"; never remove it without asking (it holds the dev data).
+name: nphrl-labplatform
+
+services:
+  postgres:
+    # Keep the image name "postgres": Spring Boot's Docker Compose support matches the service by image.
+    image: 'postgres:17'
+    # Terse server error log: no DETAIL lines with row contents (password hashes, usernames, patient codes).
+    command: ['postgres', '-c', 'log_error_verbosity=terse']
+    environment:
+      POSTGRES_DB: labplatform
+      POSTGRES_USER: labplatform
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the repo-root .env (see env.example)}
+    ports:
+      - '127.0.0.1:5433:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U labplatform -d labplatform']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:
