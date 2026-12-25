@@ -19,6 +19,7 @@ import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.lang.ArchRule;
 import gy.gov.moh.nphrl.labplatform.identity.internal.ExemptBuilderViolationFixtures;
 import gy.gov.moh.nphrl.labplatform.identity.internal.SecurityChainViolationFixtures;
+import gy.gov.moh.nphrl.labplatform.identity.internal.SessionCheckArchitectureFixtures;
 import gy.gov.moh.nphrl.labplatform.identity.internal.UserPermissionsViolationFixtures;
 import gy.gov.moh.nphrl.labplatform.results.ArchitectureViolationFixtures;
 import java.io.BufferedInputStream;
@@ -1284,6 +1285,39 @@ class ScopingArchitectureTest {
                         new ClassFileImporter().importClasses(ArchitectureViolationFixtures.SessionTableReader.class),
                         "user_session"))
                 .containsExactly(ArchitectureViolationFixtures.SessionTableReader.class.getName());
+    }
+
+    private static final String SESSION_CHECK_CONNECTIONS =
+            "gy.gov.moh.nphrl.labplatform.identity.internal.SessionCheckConnections";
+
+    /**
+     * Main-application plan M3.10a, section 5a (c), "Where the second pool lives": only the session service depends on
+     * the session-check connections (the private pool), so the check's one read stays the service's. The connections
+     * class and its own nested answer types are left out of the rule's subjects; a planted reader fails it.
+     */
+    static final ArchRule ONLY_THE_SESSION_SERVICE_USES_THE_CHECK_POOL = noClasses()
+            .that()
+            .doNotHaveFullyQualifiedName(SESSION_SERVICE)
+            .and()
+            .haveNameNotMatching(Pattern.quote(SESSION_CHECK_CONNECTIONS) + "(\\$.*)?")
+            .should()
+            .dependOnClassesThat()
+            .haveFullyQualifiedName(SESSION_CHECK_CONNECTIONS)
+            .because("the session check reads on its own pool only for the session service (plan M3.10a)");
+
+    @Test
+    void onlyTheSessionServiceUsesTheSessionCheckConnections() {
+        ONLY_THE_SESSION_SERVICE_USES_THE_CHECK_POOL.check(PRODUCTION);
+        assertThat(ONLY_THE_SESSION_SERVICE_USES_THE_CHECK_POOL
+                        .evaluate(new ClassFileImporter()
+                                .importClasses(SessionCheckArchitectureFixtures.RogueCheckReader.class))
+                        .getFailureReport()
+                        .getDetails())
+                .as("the planted reader is reported")
+                .anyMatch(line -> line.contains("RogueCheckReader"));
+        assertThat(PRODUCTION.get(SESSION_SERVICE).getDirectDependenciesFromSelf())
+                .as("the allowed class really is the user (the rule is not vacuous)")
+                .anyMatch(dependency -> dependency.getTargetClass().getName().equals(SESSION_CHECK_CONNECTIONS));
     }
 
     private static Set<String> mentioning(JavaClasses classes, String text) throws IOException {

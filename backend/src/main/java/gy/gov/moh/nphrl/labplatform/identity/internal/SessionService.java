@@ -34,7 +34,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * The one service that decides everything about a session lifetime (main-application plan M3.10, section 5a (c)): every
  * read that decides "is this session alive", every renewal, every end. Nothing else reads or writes
- * {@code user_session} (an architecture rule in {@code ScopingArchitectureTest}). Native SQL through {@link JdbcClient}
+ * {@code user_session} (an architecture rule in {@code ScopingArchitectureTest}); the one read it does not run on the
+ * main pool, {@link #stillValid}'s (M3.10a), it hands to {@link SessionCheckConnections}, which only this class may use
+ * (also {@code ScopingArchitectureTest}). Native SQL through {@link JdbcClient}
  * (on {@code DataAccessArchitectureTest}'s native-SQL allow-list): the table is not department-owned and holds no lab
  * data. No HTTP in M3.10; the sign-in paths, the filter and the reaper's schedule come in M3.11 to M3.13.
  *
@@ -49,6 +51,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * rechecks, so two requests that both find it expired never deadlock and write one end between them. {@link #end} and
  * {@link #recordActivity}: each its own new transaction. {@link #endAllFor}: the caller's transaction only (a disable's).
  * {@link #reap}: new transactions of at most {@value #REAP_BATCH} rows, then one for the retention delete.
+ * {@link #stillValid}: no transaction of the main pool at all, one auto-commit read on the check pool.
  *
  * <p><b>Audit.</b> Every start publishes {@link SessionStarted} and every end {@link SessionEnded} (the reaper's
  * {@link SessionReaped}), inside the transaction that writes the row, so the audit rows {@code SIGNED_IN} and
@@ -128,11 +131,32 @@ class SessionService {
             DELETE FROM user_session WHERE ended_at IS NOT NULL AND ended_at < :cutoff
             """;
 
+    /** M3.10a: the check's read, run by {@link SessionCheckConnections} on its own pool (no lock, auto-commit). */
+    private static final String STILL_VALID_READ = """
+            SELECT s.binding, s.idle_deadline, s.absolute_deadline, s.ended_at, u.enabled AS user_active
+              FROM user_session s
+              JOIN app_user u ON u.id = s.user_id
+             WHERE s.id = :id
+            """;
+
+    /** What {@link #stillValid} answers (main-application plan M3.10a). */
+    enum Validity {
+        /** Live, the same binding, both deadlines after {@code now}, the user active. */
+        VALID,
+        /** Ended, past a deadline, unknown, or its user not active. */
+        ENDED,
+        /** Live, but the binding differs (another lifetime's tab; M3.11a answers it as an ended session, G4). */
+        CHANGED,
+        /** No connection or no answer within the check pool's limits: never valid (fail closed). */
+        UNAVAILABLE
+    }
+
     private final JdbcClient jdbc;
     private final ApplicationEventPublisher events;
     private final SessionProperties properties;
     private final SessionHooks hooks;
     private final SessionClock clock;
+    private final SessionCheckConnections checkConnections;
     private final TransactionTemplate required;
     private final TransactionTemplate requiresNew;
     private final TransactionTemplate mandatory;
@@ -144,12 +168,14 @@ class SessionService {
             SessionProperties properties,
             SessionHooks hooks,
             SessionClock clock,
+            SessionCheckConnections checkConnections,
             PlatformTransactionManager transactionManager) {
         this.jdbc = jdbc;
         this.events = events;
         this.properties = properties;
         this.hooks = hooks;
         this.clock = clock;
+        this.checkConnections = checkConnections;
         this.required = new TransactionTemplate(transactionManager);
         this.requiresNew = new TransactionTemplate(transactionManager);
         this.requiresNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -382,6 +408,35 @@ class SessionService {
                 .param("cutoff", utc(now.minus(properties.endedRetention())))
                 .update());
         return new Reaped(ended, deleted == null ? 0 : deleted);
+    }
+
+    /**
+     * Whether an admitted session may still commit a write (main-application plan M3.10a; M3.11a's commit guard calls
+     * it before every commit of a request's write): one plain read, no lock, on the session-check connections' own pool
+     * ({@code READ COMMITTED}, auto-commit, read-only), never on the business transaction's connection, so it sees every
+     * sign-out, end and deactivation committed up to that moment, whatever that transaction's snapshot. Writes nothing:
+     * a session past a deadline is answered {@code ENDED} here and ended by the next admission or the reaper.
+     *
+     * @param admittedAt the request's admission time; M3.11a measures the request budget from it (not used before then)
+     */
+    Validity stillValid(UUID sessionId, String binding, Instant admittedAt, Instant now) {
+        Objects.requireNonNull(sessionId, "sessionId");
+        Objects.requireNonNull(admittedAt, "admittedAt");
+        Objects.requireNonNull(now, "now");
+        return switch (checkConnections.read(STILL_VALID_READ, sessionId)) {
+            case SessionCheckConnections.Unavailable unavailable -> Validity.UNAVAILABLE;
+            case SessionCheckConnections.Missing missing -> Validity.ENDED;
+            case SessionCheckConnections.Found found -> {
+                SessionCheckRow row = found.row();
+                if (row.endedAt() != null
+                        || !row.userActive()
+                        || expiredReason(row.idleDeadline(), row.absoluteDeadline(), now)
+                                .isPresent()) {
+                    yield Validity.ENDED;
+                }
+                yield sameBinding(row.binding(), binding) ? Validity.VALID : Validity.CHANGED;
+            }
+        };
     }
 
     // ---- inside a transaction ----

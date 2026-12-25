@@ -345,6 +345,15 @@ class DataAccessArchitectureTest {
     private static final String SESSION_SERVICE = "gy.gov.moh.nphrl.labplatform.identity.internal.SessionService";
 
     /**
+     * The session-check connections (main-application plan M3.10a, a stated addition, section 5a's compatibility row
+     * M3.10a): a private pool that runs the one read {@code SessionService.stillValid} hands it, of {@code user_session}
+     * joined to {@code app_user}, on its own connections (read-only, auto-commit, no lock). No department data. Only
+     * {@code SessionService} may use it ({@code ScopingArchitectureTest}). Proven by {@code SessionCheckConnectionsIT}.
+     */
+    private static final String SESSION_CHECK_CONNECTIONS =
+            "gy.gov.moh.nphrl.labplatform.identity.internal.SessionCheckConnections";
+
+    /**
      * Classes allowed to run native SQL. Additions (analytics metrics, exports) must filter by
      * {@code department_id = ANY(:allowed)} and be proven against mixed-department fixtures, or (like the S1.8
      * entries above) read no department data at all, with the reason written next to the entry. The one other
@@ -380,7 +389,8 @@ class DataAccessArchitectureTest {
             IMPORT_BATCH_JDBC,
             IMPORT_ROW_JDBC,
             SYNTHETIC_LOADS_JDBC,
-            SESSION_SERVICE);
+            SESSION_SERVICE,
+            SESSION_CHECK_CONNECTIONS);
 
     private static final Set<String> JDBC_TYPES = Set.of(
             "org.springframework.jdbc.core.simple.JdbcClient",
