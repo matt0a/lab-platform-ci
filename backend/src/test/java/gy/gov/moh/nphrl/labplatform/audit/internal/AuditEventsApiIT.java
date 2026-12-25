@@ -1042,7 +1042,10 @@ class AuditEventsApiIT extends DepartmentIsolationIT {
      * concatenated in display order, equals the repository's offset listing of the same filter exactly (same rows, same
      * order, no duplicate, no gap); {@code totalItems} is 130 on every page; the same pair of walks with the action
      * filter ({@code RESULT_RECORDED}: the department rows only) equals the action listing; and no cursor names a hidden
-     * row.
+     * row. The hidden rows are of two kinds, alternately (unit M3-U3, review 1, finding 1): the sealed department's
+     * rows, and rows of no department whose actor is the lab head granted only there (withheld from both readers), all
+     * {@code RESULT_RECORDED}, so the walks with and without the action filter, their keyset reads both ways, their
+     * totals and the "is there a page beyond" reads all meet both kinds.
      */
     @Test
     void aCursorPageNeverStopsOnAHiddenRow() throws Exception {
@@ -1059,7 +1062,10 @@ class AuditEventsApiIT extends DepartmentIsolationIT {
             for (int i = 0; i < run[0]; i++) {
                 Instant time = newest.minusSeconds(60L * position++);
                 if (run[1] == 0) {
-                    hiddenIds.add(insertKeyed(time, SEALED_HEAD, "RESULT_RECORDED", SEALED, "H_" + hiddenCount++));
+                    // Alternately a sealed department's row and a withheld actor's row of no department.
+                    UUID hiddenDepartment = hiddenCount % 2 == 0 ? SEALED : null;
+                    hiddenIds.add(
+                            insertKeyed(time, SEALED_HEAD, "RESULT_RECORDED", hiddenDepartment, "H_" + hiddenCount++));
                 } else {
                     int index = visible.size();
                     String type = "V_" + index;
@@ -1080,14 +1086,19 @@ class AuditEventsApiIT extends DepartmentIsolationIT {
         Instant from = day.atStartOfDay(GUYANA).toInstant();
         Instant to = day.plusDays(1).atStartOfDay(GUYANA).toInstant();
 
+        assertThat(rowsWithoutDepartmentBy(SEALED_HEAD, day))
+                .as("positive control: the withheld actor's rows of no department are in the table")
+                .isEqualTo(32);
         for (String reader : List.of(ADMIN, DIRECTOR)) {
             Set<UUID> visibleDepartments =
                     AuditEventService.visibleDepartments(accessContextOf(reader).catalogDepartmentsNotSealed());
             assertThat(visibleDepartments).as("the listing's departments").doesNotContain(SEALED);
+            Set<UUID> withheld = AuditEventService.withheldActors(withheldUsersFor(reader));
+            assertThat(withheld).as("the listing's withheld actors").contains(userId(SEALED_HEAD));
             PageRequest all = PageRequest.of(0, 1000, NEWEST_FIRST);
-            List<String> listing = listingTypes(events.findPage(from, to, visibleDepartments, all));
-            List<String> actionListing =
-                    listingTypes(events.findPageWithAction("RESULT_RECORDED", from, to, visibleDepartments, all));
+            List<String> listing = listingTypes(events.findPage(from, to, visibleDepartments, withheld, all));
+            List<String> actionListing = listingTypes(
+                    events.findPageWithAction("RESULT_RECORDED", from, to, visibleDepartments, withheld, all));
             assertThat(listing).as("the repository's listing, %s", reader).isEqualTo(visible);
             assertThat(actionListing).isEqualTo(visibleResults);
 
@@ -1138,10 +1149,13 @@ class AuditEventsApiIT extends DepartmentIsolationIT {
     }
 
     /**
-     * A user granted only in the sealed department is never named: the login lookup leaves the login out, and an audit
-     * row of no department whose actor is that user is listed as {@code WITHHELD} with no actor (M3.7a; M3.7 asserted
-     * only the null actor), never with the login or the id. A user who also holds a grant outside it keeps the login
-     * ({@code USER}), and a row with no actor is {@code SYSTEM} (the controls).
+     * A user granted only in the sealed department is never named: the login lookup leaves the login out, and the
+     * withheld users are exactly the logins it leaves out (the sealed-only head; not the head who also holds a grant
+     * outside, not a seeded user, never an all-departments reader). Unit M3-U3, review 1, finding 1: an audit row of no
+     * department whose actor is that user is no longer listed or counted at all (M3.7a listed it as {@code WITHHELD});
+     * {@code WITHHELD} stays reachable on a row that carries a visible department, here one the user wrote in Haem/Chem
+     * (as if before the grants moved to the sealed department): no login and no id. A user who also holds a grant
+     * outside keeps the login ({@code USER}), and a row with no actor is {@code SYSTEM} (the controls).
      */
     @Test
     void aUserGrantedOnlyInASealedDepartmentIsNeverNamed() throws Exception {
@@ -1155,21 +1169,219 @@ class AuditEventsApiIT extends DepartmentIsolationIT {
                         .as(reader)
                         .containsOnly(Map.entry(mixed, SEALED_MIXED), Map.entry(entry, HAEM_CHEM_ENTRY));
             }
+            assertThat(withheldUsersFor(reader))
+                    .as("%s: the withheld users are the logins left out", reader)
+                    .contains(sealedOnly)
+                    .doesNotContain(mixed, entry, userId(ADMIN), userId(DIRECTOR));
         }
 
         LocalDate day = nextDay();
         insert(at(day, 8), null, "SEED_LOADED", "SEED_BATCH", null, "{}");
         insert(at(day, 9), SEALED_HEAD, "QC_RUN_REOPENED", "QC_RUN", null, "{}");
         insert(at(day, 10), SEALED_MIXED, "RESULT_RECORDED", "RESULT", HAEM_CHEM, "{}");
+        insert(at(day, 11), SEALED_HEAD, "RESULT_RECORDED", "RESULT", HAEM_CHEM, "{}");
+        assertThat(rowsWithoutDepartmentBy(SEALED_HEAD, day))
+                .as("positive control: the withheld actor's row of no department is in the table")
+                .isOne();
         for (String reader : List.of(ADMIN, DIRECTOR)) {
             JsonNode page = ok(reader, AUDIT + "?from=" + day + "&to=" + day);
             List<JsonNode> items = items(page);
             assertThat(items).hasSize(3);
-            assertRow(items.get(0), at(day, 10), SEALED_MIXED, "USER", "RESULT_RECORDED", "RESULT", "haem-chem", null);
-            assertRow(items.get(1), at(day, 9), null, "WITHHELD", "QC_RUN_REOPENED", "QC_RUN", null, null);
+            assertThat(total(page))
+                    .as("%s: the row of no department is not counted", reader)
+                    .isEqualTo(3);
+            assertRow(items.get(0), at(day, 11), null, "WITHHELD", "RESULT_RECORDED", "RESULT", "haem-chem", null);
+            assertRow(items.get(1), at(day, 10), SEALED_MIXED, "USER", "RESULT_RECORDED", "RESULT", "haem-chem", null);
             assertRow(items.get(2), at(day, 8), null, "SYSTEM", "SEED_LOADED", "SEED_BATCH", null, null);
+            assertThat(total(ok(reader, AUDIT + "?action=QC_RUN_REOPENED&from=" + day + "&to=" + day)))
+                    .as("%s: nor under its action", reader)
+                    .isZero();
             assertThat(page.toString()).doesNotContain(SEALED_HEAD).doesNotContain(sealedOnly.toString());
         }
+    }
+
+    /**
+     * Unit M3-U3, review 1, finding 1, on a real read-audit row (not an inserted one): the lab head granted only in the
+     * sealed department looks up an accession number no sample has, which writes a {@code SAMPLE_LOOKED_UP} row with
+     * {@code found: false}, the head as actor and no department. For the Admin and the Director alike that row is not
+     * listed and not counted: 50 visible lookup rows of no department just after it and 30 just before it put a page
+     * boundary exactly around it, and the forward and the backward walks (action filter {@code SAMPLE_LOOKED_UP}, the
+     * day) show every visible row once, in order, neither the hidden row nor a gap, with the same total on every page,
+     * and no cursor names it; the walk without the action filter does not show it either, and no row is
+     * {@code WITHHELD}; the department filter does not surface it (Haem/Chem lists no refused lookup; the sealed code is
+     * refused as an unknown one). Positive control: the same refused lookup by an unsealed department's lab head is
+     * listed, with the login, and counted.
+     */
+    @Test
+    void aSealedOnlyLabHeadsRefusedLookupIsNeitherListedNorCounted() throws Exception {
+        sealedFixture();
+        UUID sealedOnly = userId(SEALED_HEAD);
+        LocalDate today = LocalDate.now(GUYANA);
+        String day = "from=" + today + "&to=" + today;
+        String lookups = "action=SAMPLE_LOOKED_UP&" + day;
+        long refusalsBefore = lookupRefusalsBy(SEALED_HEAD);
+
+        assertThat(lookup(SEALED_HEAD, UNKNOWN_ACCESSION).getResponse().getStatus())
+                .as("the refused lookup")
+                .isEqualTo(404);
+        assertThat(lookupRefusalsBy(SEALED_HEAD) - refusalsBefore)
+                .as("positive control: the read audit wrote the refusal row (no record, no department)")
+                .isOne();
+        UUID hidden = jdbc.sql("""
+                        SELECT id FROM audit_event
+                         WHERE actor_id = :actor AND action = 'SAMPLE_LOOKED_UP' AND department_id IS NULL
+                         ORDER BY occurred_at DESC, id DESC LIMIT 1
+                        """).param("actor", sealedOnly).query(UUID.class).single();
+        Instant hiddenAt = occurredAt(hidden);
+        for (int i = 1; i <= 50; i++) {
+            insertKeyed(hiddenAt.plus(i, ChronoUnit.MICROS), HAEM_CHEM_HEAD, "SAMPLE_LOOKED_UP", null, "NEWER_" + i);
+        }
+        for (int i = 1; i <= 30; i++) {
+            insertKeyed(hiddenAt.minus(i, ChronoUnit.MICROS), HAEM_CHEM_HEAD, "SAMPLE_LOOKED_UP", null, "OLDER_" + i);
+        }
+        List<Instant> expected = jdbc
+                .sql("""
+                        SELECT occurred_at FROM audit_event
+                         WHERE action = 'SAMPLE_LOOKED_UP' AND occurred_at >= :from AND occurred_at < :to
+                           AND id <> :hidden
+                         ORDER BY occurred_at DESC, id DESC
+                        """)
+                .param("from", today.atStartOfDay(GUYANA).toOffsetDateTime())
+                .param("to", today.plusDays(1).atStartOfDay(GUYANA).toOffsetDateTime())
+                .param("hidden", hidden)
+                .query(java.time.OffsetDateTime.class)
+                .list()
+                .stream()
+                .map(java.time.OffsetDateTime::toInstant)
+                .toList();
+        assertThat(expected).as("every lookup of the day but the hidden one").hasSizeGreaterThanOrEqualTo(80);
+
+        for (String reader : List.of(ADMIN, DIRECTOR)) {
+            List<JsonNode> forward = walkForward(reader, lookups);
+            assertThat(forward.size()).as("%s: at least two pages", reader).isGreaterThanOrEqualTo(2);
+            assertThat(items(forward.getFirst()))
+                    .as("%s: the first page", reader)
+                    .hasSize(50);
+            assertThat(times(forward.getFirst()).getLast())
+                    .as("%s: the first page ends just after the hidden row", reader)
+                    .isEqualTo(hiddenAt.plus(1, ChronoUnit.MICROS));
+            assertThat(times(forward.get(1)).getFirst())
+                    .as("%s: the second page starts just before it", reader)
+                    .isEqualTo(hiddenAt.minus(1, ChronoUnit.MICROS));
+            assertThat(allTimes(forward)).as("forward, %s", reader).isEqualTo(expected);
+            assertEnds(forward);
+            List<JsonNode> backward = walkBackward(reader, lookups, forward.getLast());
+            assertThat(allTimes(backward)).as("backward, %s", reader).isEqualTo(expected);
+            assertEnds(backward);
+            for (JsonNode page : concat(forward, backward)) {
+                assertThat(total(page))
+                        .as("%s: the total on every page", reader)
+                        .isEqualTo(expected.size());
+                for (String field : List.of("nextCursor", "previousCursor")) {
+                    if (!page.get(field).isNull()) {
+                        assertThat(KeysetCursor.decode(page.get(field).asString())
+                                        .id())
+                                .as("%s names a visible row", field)
+                                .isNotEqualTo(hidden);
+                    }
+                }
+                assertThat(items(page))
+                        .extracting(row -> row.get("actorKind").asString())
+                        .doesNotContain("WITHHELD");
+            }
+
+            List<JsonNode> everything = walkForward(reader, day);
+            assertThat(allTimes(everything))
+                    .as("%s: without the action filter", reader)
+                    .doesNotContain(hiddenAt);
+            for (JsonNode page : everything) {
+                assertThat(items(page))
+                        .extracting(row -> row.get("actorKind").asString())
+                        .doesNotContain("WITHHELD");
+            }
+
+            JsonNode haemChem = ok(reader, AUDIT + "?department=haem-chem&" + lookups);
+            assertThat(times(haemChem)).as("%s: the department filter", reader).doesNotContain(hiddenAt);
+            MvcResult sealed = getAs(reader, AUDIT + "?department=" + SEALED_CODE + "&" + lookups);
+            MvcResult unknown = getAs(reader, AUDIT + "?department=no-such-department&" + lookups);
+            assertThat(sealed.getResponse().getStatus()).isEqualTo(400);
+            assertThat(withoutInstance(sealed)).isEqualTo(withoutInstance(unknown));
+        }
+
+        // The positive control: an unsealed department's lab head, the same refused lookup, is listed and counted.
+        long totalBefore = total(ok(ADMIN, AUDIT + "?" + lookups));
+        assertThat(lookup(HAEM_CHEM_HEAD, UNKNOWN_ACCESSION).getResponse().getStatus())
+                .isEqualTo(404);
+        UUID control = jdbc.sql("""
+                        SELECT id FROM audit_event
+                         WHERE actor_id = :actor AND action = 'SAMPLE_LOOKED_UP' AND entity_id IS NULL
+                         ORDER BY occurred_at DESC, id DESC LIMIT 1
+                        """)
+                .param("actor", userId(HAEM_CHEM_HEAD))
+                .query(UUID.class)
+                .single();
+        for (String reader : List.of(ADMIN, DIRECTOR)) {
+            JsonNode page = ok(reader, AUDIT + "?" + lookups);
+            assertThat(total(page)).as("%s: counted", reader).isEqualTo(totalBefore + 1);
+            assertRow(
+                    items(page).getFirst(),
+                    occurredAt(control),
+                    HAEM_CHEM_HEAD,
+                    "USER",
+                    "SAMPLE_LOOKED_UP",
+                    "SAMPLE",
+                    null,
+                    null);
+        }
+    }
+
+    /** An accession number no sample has (synthetic form). */
+    private static final String UNKNOWN_ACCESSION = "NPHRL-991231-9999";
+
+    /** {@code POST /api/v1/samples/lookup} as {@code username}. */
+    private MvcResult lookup(String username, String accessionNo) throws Exception {
+        return mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(
+                                "/api/v1/samples/lookup")
+                        .header(org.springframework.http.HttpHeaders.AUTHORIZATION, "Bearer " + tokenFor(username))
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content(jsonMapper.writeValueAsString(Map.of("accessionNo", accessionNo))))
+                .andReturn();
+    }
+
+    /** The user's refused lookups: rows with no record, no department and {@code found: false}. */
+    private long lookupRefusalsBy(String username) {
+        return jdbc.sql("""
+                        SELECT count(*) FROM audit_event
+                         WHERE actor_id = :actor AND action = 'SAMPLE_LOOKED_UP' AND entity_id IS NULL
+                           AND department_id IS NULL AND diff = '{"found": false}'::jsonb
+                        """).param("actor", userId(username)).query(Long.class).single();
+    }
+
+    /** The rows of no department written by {@code username} on {@code day}. */
+    private long rowsWithoutDepartmentBy(String username, LocalDate day) {
+        return jdbc.sql("""
+                        SELECT count(*) FROM audit_event
+                         WHERE actor_id = :actor AND department_id IS NULL
+                           AND occurred_at >= :from AND occurred_at < :to
+                        """)
+                .param("actor", userId(username))
+                .param("from", day.atStartOfDay(GUYANA).toOffsetDateTime())
+                .param("to", day.plusDays(1).atStartOfDay(GUYANA).toOffsetDateTime())
+                .query(Long.class)
+                .single();
+    }
+
+    /** {@link UserLogins#withheldUsers} as {@code reader} sees it. */
+    private Set<UUID> withheldUsersFor(String reader) {
+        try (AccessContextHolder.OpenScope scope = AccessContextHolder.openUserScope(accessContextOf(reader))) {
+            return logins.withheldUsers();
+        }
+    }
+
+    private static List<Instant> allTimes(List<JsonNode> pages) {
+        List<Instant> all = new ArrayList<>();
+        pages.forEach(page -> all.addAll(times(page)));
+        return all;
     }
 
     /**

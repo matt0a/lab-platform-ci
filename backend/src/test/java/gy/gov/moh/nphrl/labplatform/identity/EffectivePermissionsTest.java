@@ -700,6 +700,31 @@ class EffectivePermissionsTest {
     }
 
     /**
+     * {@code AccessContext.toString()} never names the identified view (unit M3-U3, review 1, finding 6): not for a Lab
+     * head who holds it in Serology (the flag on; the positive control: {@code permissions()} holds it), and not for a
+     * system scope, which holds it everywhere; the other permissions are still printed (the set is not simply empty).
+     */
+    @Test
+    void theContextsTextNeverNamesTheIdentifiedView() {
+        AccessContext labHead = identifiedUser(AccessContext.Grant.inDepartment(SEROLOGY, LAB_HEAD_ROLE));
+        assertThat(labHead.permissions())
+                .as("positive control: it holds the view")
+                .contains(IDENTIFIED_VIEW);
+        assertThat(labHead.toString())
+                .doesNotContain(IDENTIFIED_VIEW.name())
+                .contains(RESULT_READ.name())
+                .contains("departments=1");
+
+        AccessContextHolder.runInSystemScope("scope-test", () -> {
+            AccessContext system = AccessContextHolder.require();
+            assertThat(system.permissions())
+                    .as("positive control: the system scope holds it")
+                    .contains(IDENTIFIED_VIEW);
+            assertThat(system.toString()).doesNotContain(IDENTIFIED_VIEW.name()).contains(RESULT_READ.name());
+        });
+    }
+
+    /**
      * {@code canSeeIdentified} is true only for a department grant holding IDENTIFIED_VIEW (Lab head, Data entry,
      * Senior scientist) in a department with the flag, and there only: the same grant in Haem/Chem (no flag), the
      * restricted department and an unknown department give nothing, and a department grant whose role does not hold
@@ -755,6 +780,14 @@ class EffectivePermissionsTest {
      * A department task never holds it (DEPARTMENT_LEVEL), and a system scope, which holds every department-level
      * permission including IDENTIFIED_VIEW (the positive control: {@code hasPermission} is true), is still refused:
      * it is no person (Amendment 23, decision 7). Neither has a catalog with the flag; the scope decides first.
+     *
+     * <p>Why the positive control is not a way to the view (unit M3-U3, review 1, finding 3): the gate,
+     * {@code IdentifiedViewGate} through {@code canSeeIdentified}, is the only door. {@code DataAccessArchitectureTest}
+     * forbids every production class outside the identity module to read the constant {@code Permission.IDENTIFIED_VIEW}
+     * (so no {@code hasPermission(dept, IDENTIFIED_VIEW)} or {@code permissionsIn(...).contains(IDENTIFIED_VIEW)} can be
+     * written there) and forbids any {@code @PreAuthorize} or {@code @PostAuthorize} expression in production code to
+     * name it, while only allow-listed classes (none yet) may ask the gate. So the system scope's holding is reachable
+     * from no screen; this test may read the constant because tests are outside that rule.
      */
     @Test
     void aTaskScopeAndASystemScopeNeverHaveTheIdentifiedView() {

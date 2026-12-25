@@ -379,10 +379,19 @@ public final class AccessContext {
         }
     }
 
+    /**
+     * The scope's kind, the department count and the permissions, never {@link Permission#IDENTIFIED_VIEW} (unit
+     * M3-U3, review 1, finding 6): as {@code DepartmentCatalog.toString()} (decision 14 of the unit), nothing printed
+     * says whether the identified view is open to anyone. Left out of the set rather than counted, so the number of
+     * permissions printed does not tell it either.
+     */
     @Override
     public String toString() {
+        EnumSet<Permission> shown = EnumSet.noneOf(Permission.class);
+        shown.addAll(union);
+        shown.remove(Permission.IDENTIFIED_VIEW);
         return "AccessContext[scope=" + scope.getClass().getSimpleName() + ", allDepartments=" + allDepartments
-                + ", departments=" + departmentIds.size() + ", permissions=" + union + "]";
+                + ", departments=" + departmentIds.size() + ", permissions=" + shown + "]";
     }
 
     /**

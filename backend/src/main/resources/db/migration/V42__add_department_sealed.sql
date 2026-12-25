@@ -2,9 +2,10 @@
 -- stage M3, step M3.6, section 5a (e)). Owned by the config module.
 --
 -- A sealed department is also restricted (the CHECK below). No all-departments grant covers it, the Director's
--- included: only department grants in it do. Callers outside it get 404, never 403, and lists never name it. The
--- startup config loader keeps the flag in step with the "sealed" field of config/departments/<code>.json, which is
--- required there. No shipped department is sealed until a plan amendment records decision row 15 (the HLA tier).
+-- included: only department grants in it do. Callers outside it are told nothing more than for a department that
+-- does not exist, and lists never name it. The startup config loader keeps the flag in step with the "sealed" field of
+-- config/departments/<code>.json, which is required there. No shipped department is sealed until a plan amendment
+-- records decision row 15 (the HLA tier).
 --
 -- Existing rows (Haematology/Chemistry, Serology, Microbiology) are not sealed. The default only fills them: it is
 -- dropped at once, so every later insert (a migration adding a department, a test fixture) has to state the flag, as

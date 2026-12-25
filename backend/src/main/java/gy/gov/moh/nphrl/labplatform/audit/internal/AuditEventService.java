@@ -35,8 +35,9 @@ import org.springframework.transaction.annotation.Transactional;
  * checked first with {@code AccessContext.requireGlobalPermission}: a department grant never gives it, and it is not
  * narrowed by restricted departments, so holders read every unsealed department's rows, Microbiology and other
  * restricted departments included, and the rows that belong to no department. The audit table has no department
- * filter, by design (S1.6). Every holder sees the same departments: a reading narrowed per department (decision D315's
- * quality assurance role, "perhaps per department") would change {@link #visibleDepartments}'s input, not the queries.
+ * filter, by design (S1.6). Every holder sees the same departments (decision D321: there is no quality assurance role;
+ * quality assurance staff who read the audit log hold the Admin role); a reading ever narrowed per department would
+ * change {@link #visibleDepartments}'s input, not the queries.
  *
  * <p><b>What.</b> Metadata only: time, the actor's role login, action, entity type and department. The {@code diff},
  * entity ids and event ids are never returned, so no value, patient code or accession number can reach the page. A
@@ -51,8 +52,14 @@ import org.springframework.transaction.annotation.Transactional;
  * refused like a code that does not exist (400), and its rows are neither listed nor counted. Without a department
  * filter the queries themselves carry {@code (department_id IS NULL OR department_id IN (:visible))}, the count in the
  * same query, so a total counts exactly the rows a reader can page through and a cursor is made only from a returned,
- * visible row. Rows of no department stay listed. An actor whose login {@link UserLogins} leaves out (a user granted
- * only in sealed departments) is shown as {@code WITHHELD} (M3.7a), with no login and never by id.
+ * visible row. Rows of no department stay listed, except those whose actor's login the reader is not shown (unit
+ * M3-U3, review 1, finding 1): such a row (a sealed department's staff member's refused accession lookup, from M3.10
+ * their sign-ins) would tell every reader that a sealed department exists and when its staff work, so it is neither
+ * listed nor counted, by a second predicate in the same eight queries,
+ * {@code (department_id IS NOT NULL OR actor_id IS NULL OR actor_id NOT IN (:withheld))}, with {@code :withheld} read
+ * once per request from {@link UserLogins#withheldUsers}. An actor whose login {@link UserLogins} leaves out, on a row
+ * that is still listed (one with a visible department, for example written before the user's grants moved to a sealed
+ * department), is shown as {@code WITHHELD} (M3.7a), with no login and never by id.
  */
 @Service
 class AuditEventService {
@@ -106,12 +113,16 @@ class AuditEventService {
             byId.put(each.id(), new AuditEventResponse.Department(each.code(), each.name()));
         }
         AuditEventQuery query = AuditEventQuery.parse(department, action, from, to, page, cursor, byCode);
+        // Unit M3-U3, review 1, finding 1: the users whose login this reader is not shown, read once per request and
+        // bound to every query without a department filter, so their rows of no department are neither listed nor
+        // counted (a row of no department carrying such a user would otherwise say a sealed department has staff).
         Filter filter = new Filter(
                 query.departmentId(),
                 query.action() == null ? null : query.action().name(),
                 query.from() == null ? OPEN_FROM : query.from(),
                 query.to() == null ? OPEN_TO : query.to(),
-                visibleDepartments(byId.keySet()));
+                visibleDepartments(byId.keySet()),
+                query.departmentId() == null ? withheldActors(logins.withheldUsers()) : Set.of(NO_USER));
 
         List<AuditEvent> rows;
         long totalItems;
@@ -180,12 +191,32 @@ class AuditEventService {
      * @param action null for every action
      * @param visible the departments whose rows may be listed when no department is asked for ({@link
      *     #visibleDepartments}); never empty
+     * @param withheld the users whose rows of no department are left out when no department is asked for ({@link
+     *     #withheldActors}); never empty
      */
-    private record Filter(UUID departmentId, String action, Instant from, Instant to, Set<UUID> visible) {
+    private record Filter(
+            UUID departmentId, String action, Instant from, Instant to, Set<UUID> visible, Set<UUID> withheld) {
 
         Filter within(Instant narrowedFrom, Instant narrowedTo) {
-            return new Filter(departmentId, action, narrowedFrom, narrowedTo, visible);
+            return new Filter(departmentId, action, narrowedFrom, narrowedTo, visible, withheld);
         }
+    }
+
+    /**
+     * An id no user has (users get random UUIDv7 ids), so the withheld set is never empty and no query binds an empty
+     * {@code NOT IN ()}.
+     */
+    static final UUID NO_USER = new UUID(0L, 0L);
+
+    /**
+     * The users whose rows of no department the page leaves out (unit M3-U3, review 1, finding 1): {@code withheld}, the
+     * users whose login the reader is not shown ({@link UserLogins#withheldUsers}), plus {@link #NO_USER}, so the set is
+     * never empty. Rows with no actor (system actions) are kept by their own branch ({@code actor_id IS NULL}).
+     */
+    static Set<UUID> withheldActors(Set<UUID> withheld) {
+        Set<UUID> actors = new HashSet<>(withheld);
+        actors.add(NO_USER);
+        return Set.copyOf(actors);
     }
 
     /**
@@ -203,8 +234,9 @@ class AuditEventService {
     private Page<AuditEvent> filterPage(Filter filter, PageRequest request) {
         if (filter.departmentId() == null) {
             return filter.action() == null
-                    ? events.findPage(filter.from(), filter.to(), filter.visible(), request)
-                    : events.findPageWithAction(filter.action(), filter.from(), filter.to(), filter.visible(), request);
+                    ? events.findPage(filter.from(), filter.to(), filter.visible(), filter.withheld(), request)
+                    : events.findPageWithAction(
+                            filter.action(), filter.from(), filter.to(), filter.visible(), filter.withheld(), request);
         }
         return filter.action() == null
                 ? events.findPageInDepartment(filter.departmentId(), filter.from(), filter.to(), request)
@@ -215,8 +247,9 @@ class AuditEventService {
     private long count(Filter filter) {
         if (filter.departmentId() == null) {
             return filter.action() == null
-                    ? events.countPage(filter.from(), filter.to(), filter.visible())
-                    : events.countPageWithAction(filter.action(), filter.from(), filter.to(), filter.visible());
+                    ? events.countPage(filter.from(), filter.to(), filter.visible(), filter.withheld())
+                    : events.countPageWithAction(
+                            filter.action(), filter.from(), filter.to(), filter.visible(), filter.withheld());
         }
         return filter.action() == null
                 ? events.countByDepartmentIdAndOccurredAtGreaterThanEqualAndOccurredAtLessThan(
@@ -294,14 +327,14 @@ class AuditEventService {
         List<AuditEvent> nearestFirst;
         if (forward) {
             nearestFirst = side.action() == null
-                    ? events.findPageAfter(side.from(), side.to(), side.visible(), at, id, firstRows)
+                    ? events.findPageAfter(side.from(), side.to(), side.visible(), side.withheld(), at, id, firstRows)
                     : events.findPageWithActionAfter(
-                            side.action(), side.from(), side.to(), side.visible(), at, id, firstRows);
+                            side.action(), side.from(), side.to(), side.visible(), side.withheld(), at, id, firstRows);
         } else {
             nearestFirst = side.action() == null
-                    ? events.findPageBefore(side.from(), side.to(), side.visible(), at, id, firstRows)
+                    ? events.findPageBefore(side.from(), side.to(), side.visible(), side.withheld(), at, id, firstRows)
                     : events.findPageWithActionBefore(
-                            side.action(), side.from(), side.to(), side.visible(), at, id, firstRows);
+                            side.action(), side.from(), side.to(), side.visible(), side.withheld(), at, id, firstRows);
         }
         boolean more = nearestFirst.size() > limit;
         List<AuditEvent> page = nearestFirst.subList(0, Math.min(limit, nearestFirst.size()));

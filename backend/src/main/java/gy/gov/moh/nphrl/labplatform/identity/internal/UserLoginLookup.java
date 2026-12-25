@@ -6,6 +6,7 @@ import gy.gov.moh.nphrl.labplatform.identity.Permission;
 import gy.gov.moh.nphrl.labplatform.identity.UserLogins;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -55,5 +56,24 @@ class UserLoginLookup implements UserLogins {
             }
         });
         return Map.copyOf(logins);
+    }
+
+    /**
+     * The same rule as {@link #loginsOf}, for every user at once (unit M3-U3, review 1, finding 1): the catalog's
+     * unsealed departments are the ones a grant in which keeps a user named, so {@link IdentityLookup#usersGrantedOnlyOutside}
+     * answers exactly the users {@code GrantScopes.onlyIn(catalog::isSealed)} accepts.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public Set<UUID> withheldUsers() {
+        AccessContextHolder.require().requireGlobalPermission(Permission.AUDIT_READ);
+        DepartmentCatalog catalog = accessContexts.catalog();
+        Set<UUID> unsealed = new HashSet<>();
+        for (UUID department : catalog.departments()) {
+            if (!catalog.isSealed(department)) {
+                unsealed.add(department);
+            }
+        }
+        return identityLookup.usersGrantedOnlyOutside(unsealed);
     }
 }
