@@ -11,10 +11,19 @@ import java.util.regex.Pattern;
  * of append-only table"). {@code AppendOnlyTablesTest} checks the migrated catalogue against these lists.
  *
  * <ul>
- *   <li><b>Class A, the audit tables</b> ({@link #CLASS_A}): held by the trigger {@code labplatform_refuse_change()} for
- *       every account, the owner included; only the purge function's own path opens {@code audit_event}, and nothing
- *       opens {@code audit_read_action}. The seed's reset never touches them.
- *   <li><b>Class B, the domain history tables</b> ({@link #CLASS_B}): held by grants. The runtime account holds exactly
+ *   <li><b>Class A, the audit tables</b> ({@link #CLASS_A}): held by the grants and the trigger
+ *       {@code labplatform_refuse_change()}. With two accounts (required for a deployment from steps M4.4 and M4.4a,
+ *       not yet built), a serving login that holds no grant of the owner's role and owns neither the database nor the
+ *       schema (what M4.4a's start check will require) cannot change or delete their rows, and removes
+ *       {@code audit_event}'s rows only through the purge function, never younger than its floors. The owner (the
+ *       migration account), any login that can become it (a serving login with a grant of the owner's role, such as
+ *       the {@code dev} and {@code ci} reset login and the shared test accounts' runtime login), and a superuser are
+ *       stopped from accidents only (the owner can set the purge setting itself or disable the trigger; a superuser
+ *       can also switch triggers off for its session); an owner of the database or the schema can drop the tables, on
+ *       which no trigger fires; with one account the application is the owner, so there only accidents are stopped.
+ *       The seed's reset never touches them.
+ *   <li><b>Class B, the domain history tables</b> ({@link #CLASS_B}): held by grants, so only with two accounts (with
+ *       one, the application owns them). The runtime account holds exactly
  *       {@code SELECT}, {@code INSERT} and {@code MAINTAIN}: the table's own migration revokes {@code UPDATE},
  *       {@code DELETE}, {@code TRUNCATE}, {@code REFERENCES} and {@code TRIGGER} from the runtime role. Its comment
  *       begins with {@link #MARKER}; every foreign key is {@code RESTRICT} or {@code NO ACTION} for delete and update; a

@@ -59,6 +59,41 @@ class SchemaCommentsIT {
         assertThat(uncommented).as("tables without COMMENT ON TABLE").isEmpty();
     }
 
+    /**
+     * Main-application plan M3.4: the comments that list the roles name all six seeded roles, so a reader of the schema
+     * learns of Senior scientist and Viewer, and the per-department ones are named as per-department. The permission
+     * table's comment names the migration by its description, never by a version number (plan Amendment 27 (b) rule 4:
+     * the number is settled at merge, and a stored comment cannot follow it afterwards).
+     */
+    @Test
+    void theRoleCommentsNameEverySeededRole() {
+        String roleTable = comment("SELECT obj_description('role'::regclass, 'pg_class')");
+        String scope = comment("""
+                SELECT col_description('role'::regclass, a.attnum)
+                  FROM pg_attribute a
+                 WHERE a.attrelid = 'role'::regclass AND a.attname = 'all_departments'
+                """);
+        String grants = comment("SELECT obj_description('user_department_role'::regclass, 'pg_class')");
+        List<String> seededNames = jdbc.sql("""
+                        SELECT name FROM role
+                         WHERE code IN ('ADMIN', 'DIRECTOR', 'LAB_HEAD', 'SENIOR_SCIENTIST', 'DATA_ENTRY', 'VIEWER')
+                        """).query(String.class).list();
+
+        assertThat(seededNames)
+                .containsExactlyInAnyOrder(
+                        "Administrator", "Director", "Lab head", "Senior scientist", "Data entry", "Viewer");
+        assertThat(roleTable).contains("Admin", "Director", "Lab head", "Senior scientist", "Data entry", "Viewer");
+        assertThat(scope).contains("Senior scientist", "Viewer");
+        assertThat(grants).contains("Senior scientist", "Viewer");
+        assertThat(comment("SELECT obj_description('permission'::regclass, 'pg_class')"))
+                .contains("add_permissions_and_roles_for_identity_stage");
+        assertThat(roleTable).contains("add_permissions_and_roles_for_identity_stage");
+    }
+
+    private String comment(String sql) {
+        return jdbc.sql(sql).query(String.class).single();
+    }
+
     @Test
     void everyColumnHasAComment() {
         List<String> uncommented = jdbc.sql("""

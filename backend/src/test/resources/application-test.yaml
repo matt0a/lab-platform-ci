@@ -19,6 +19,9 @@ labplatform:
       enabled: false
     # No daily purge in the middle of a test (a run may cross 03:30 Guyana time); JobMaintenanceIT calls purge() itself.
     purge-cron: "-"
+  retention:
+    # No daily retention run in the middle of a test (plan M4.16a); RetentionJobIT runs the job itself.
+    cron: "-"
 
 # OpenAPI description on, so tests can read and export it (OpenApiSpecIT, OpenApiSpecExportIT). It still needs a
 # token here (public only in dev). Swagger UI stays off: it is enabled in the dev profile only.

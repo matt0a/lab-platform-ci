@@ -26,10 +26,11 @@ import tools.jackson.databind.JsonNode;
  *   <li>Each group has exactly {@code code} ({@link ReferenceReleaseReader#CODE}, each code once),
  *       {@code label} (a non-empty array of runs, each with exactly {@code text}, non-empty text, and {@code italic},
  *       true or false: the shape of the culture form's {@code x-panels}) and {@code active} (true or false).
- *   <li>Each organism has exactly {@code code} (the same format, each code once), {@code name} (non-empty text, each
- *       name once), {@code groupCode} (a code), {@code kind} ({@code SPECIES}, {@code SPECIES_GROUP} or
- *       {@code CATCH_ALL}), {@code gram} ({@code NEGATIVE}, {@code POSITIVE}, {@code YEAST} or {@code OTHER}),
- *       {@code replacedBy} (a code, or null) and {@code active} (true or false).
+ *   <li>Each organism has exactly {@code code} (the same format, each code once), {@code name} (non-empty text, not
+ *       blank, at most {@link ReferenceReleaseReader#TEXT_LIMIT} characters, each name once), {@code groupCode} (a
+ *       code), {@code kind} ({@code SPECIES}, {@code SPECIES_GROUP} or {@code CATCH_ALL}), {@code gram}
+ *       ({@code NEGATIVE}, {@code POSITIVE}, {@code YEAST} or {@code OTHER}), {@code replacedBy} (a code other than
+ *       the organism's own, or null) and {@code active} (true or false).
  *   <li>A code names one item of the kind: no code is both a group's and an organism's, so the "leaves out" check over
  *       the kind's codes cannot take a dropped group for a kept organism.
  * </ul>
@@ -176,6 +177,14 @@ final class OrganismReleaseFile {
     }
 
     /**
+     * An organism that names itself in {@code replacedBy}: meaningless for a taxonomic change, which always gets a new
+     * code (unit M6-U2a's code review, round 1, suggestion 7).
+     */
+    static String replacedBySelf(String code, String path) {
+        return "Organism " + code + " names itself in replacedBy in " + path + ": a code is replaced by another code.";
+    }
+
+    /**
      * Parses and checks one organisms release file.
      *
      * @throws ConfigLoadException with one of the messages above
@@ -214,6 +223,10 @@ final class OrganismReleaseFile {
             }
             OrganismEntry organism = parsed.get();
             ReferenceReleaseReader.refuseBlank(organism.name(), path, "/organisms/" + order + "/name");
+            ReferenceReleaseReader.refuseTooLong(organism.name(), path, "/organisms/" + order + "/name");
+            if (organism.code().equals(organism.replacedBy())) {
+                throw new ConfigLoadException(replacedBySelf(organism.code(), path));
+            }
             if (!organismCodes.add(organism.code())) {
                 throw new ConfigLoadException(organismTwice(organism.code(), path));
             }

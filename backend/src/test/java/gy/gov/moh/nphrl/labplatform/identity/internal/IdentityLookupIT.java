@@ -67,17 +67,25 @@ class IdentityLookupIT {
         assertThat(loaded.allDepartments()).isFalse();
         assertThat(loaded.departmentIds()).containsExactly(SeededDepartments.SEROLOGY_ID);
         assertThat(loaded.roleCodes()).containsExactly("LAB_HEAD");
-        assertThat(loaded.permissions())
+        // The role's permission codes as stored: main-application plan M3.4's migration adds IDENTIFIED_VIEW (off in
+        // the
+        // access context until M3.8) and RESULT_VERIFY.
+        assertThat(loaded.grantedCodesBeforeScoping())
                 .containsExactly(
                         "AI_ASK",
                         "ALERT_READ",
                         "DASHBOARD_READ",
                         "EXPORT",
+                        "IDENTIFIED_VIEW",
+                        // S5.3 (create_import_batch_and_row) grants the Lab head both import permissions (E58).
+                        "IMPORT_ACCEPT",
+                        "IMPORT_LOAD",
                         "QC_CORRECTIVE_ACTION",
                         "QC_ENTER",
                         "QC_READ",
                         "RESULT_ENTER",
                         "RESULT_READ",
+                        "RESULT_VERIFY",
                         "SAMPLE_REGISTER");
     }
 
@@ -91,7 +99,7 @@ class IdentityLookupIT {
 
         assertThat(loaded.allDepartments()).isTrue();
         assertThat(loaded.departmentIds()).isEmpty();
-        assertThat(loaded.permissions())
+        assertThat(loaded.grantedCodesBeforeScoping())
                 .containsExactlyInAnyOrder(
                         "RESULT_READ",
                         "DASHBOARD_READ",
@@ -118,7 +126,7 @@ class IdentityLookupIT {
         assertThat(loaded.grants()).hasSize(1);
         assertThat(loaded.allDepartments()).isFalse();
         assertThat(loaded.departmentIds()).containsExactly(SeededDepartments.HAEM_CHEM_ID);
-        assertThat(loaded.permissions()).doesNotContain("AUDIT_READ", "EXPORT", "HUB_READ");
+        assertThat(loaded.grantedCodesBeforeScoping()).doesNotContain("AUDIT_READ", "EXPORT", "HUB_READ");
     }
 
     @Test
@@ -128,7 +136,7 @@ class IdentityLookupIT {
         UserGrants loaded = lookup.loadGrants(bare.getId()).orElseThrow();
 
         assertThat(loaded.grants()).isEmpty();
-        assertThat(loaded.permissions()).isEmpty();
+        assertThat(loaded.grantedCodesBeforeScoping()).isEmpty();
         assertThat(loaded.allDepartments()).isFalse();
         assertThat(loaded.departmentIds()).isEmpty();
     }
@@ -180,14 +188,17 @@ class IdentityLookupIT {
     @Test
     void grantChangesAreSeenAfterExpiry() {
         AppUser entry = user("probe.granted");
-        assertThat(lookup.loadGrants(entry.getId()).orElseThrow().permissions()).isEmpty();
+        assertThat(lookup.loadGrants(entry.getId()).orElseThrow().grantedCodesBeforeScoping())
+                .isEmpty();
 
         grant(UserDepartmentRole.inDepartment(
                 entry, roles.findById(SeededRoles.DATA_ENTRY_ID).orElseThrow(), SeededDepartments.HAEM_CHEM_ID));
-        assertThat(lookup.loadGrants(entry.getId()).orElseThrow().permissions()).isEmpty();
+        assertThat(lookup.loadGrants(entry.getId()).orElseThrow().grantedCodesBeforeScoping())
+                .isEmpty();
 
         advanceSeconds(60);
-        assertThat(lookup.loadGrants(entry.getId()).orElseThrow().permissions()).contains("RESULT_ENTER");
+        assertThat(lookup.loadGrants(entry.getId()).orElseThrow().grantedCodesBeforeScoping())
+                .contains("RESULT_ENTER");
     }
 
     private AppUser user(String username) {

@@ -36,11 +36,12 @@ import org.springframework.web.ErrorResponseException;
  * {@link QcEvaluationService#recordCorrectiveAction}, which takes the per-test QC lock, refuses a run whose review is not
  * OPEN (409, nothing written), writes the action and closes the review, and publishes
  * {@code QcCorrectiveActionRecorded}, audited in the same transaction. A retry with the same key gets the stored
- * response and writes nothing. Checks: a run the caller cannot see is 404, a visible one without
- * {@code QC_CORRECTIVE_ACTION} 403 (Data Entry, Director, and Admin under D36).
+ * response and writes nothing. Checks: a run of a department where the caller
+ * holds neither {@code QC_READ} nor {@code QC_CORRECTIVE_ACTION} is 404, the same as an unknown run; a readable one
+ * without {@code QC_CORRECTIVE_ACTION} 403 (Data Entry, Director, and Admin under D36).
  *
  * <p><b>Reads</b> ({@code QC_READ}) follow the QC readiness contract (plan S2.5) like S2.6a's: the access check first
- * (404 for a lot or action the caller cannot see, 403 for a visible one without {@code QC_READ}), then 503 with
+ * (404 for a lot or action without {@code QC_READ} in its department, the same as an unknown one), then 503 with
  * {@code Retry-After} unless QC is READY and the read's own snapshot holds no unevaluated reading of the test
  * ({@link QcSnapshotGuard}). Each read is one read-only REPEATABLE READ transaction.
  *
@@ -135,24 +136,36 @@ class QcReviewService {
     }
 
     /**
-     * A run the caller can see, with {@code QC_CORRECTIVE_ACTION} in its department.
+     * A run the caller may read, with {@code QC_CORRECTIVE_ACTION} in its department. Also the idempotency layer's
+     * department lookup, which runs before a key that is not the caller's is refused: so the answer depends only on
+     * the run and the caller, never on the key.
      *
-     * @throws ErrorResponseException 404 for an unknown run or one the caller cannot see (same body)
-     * @throws AccessDeniedException 403 for a visible run without {@code QC_CORRECTIVE_ACTION}
+     * @throws ErrorResponseException 404 for an unknown run or one of a department where the caller holds neither
+     *     {@code QC_READ} nor {@code QC_CORRECTIVE_ACTION} (cannot see it, or sees it as a Viewer does): the same body,
+     *     before any write check (adversarial review of unit M3-U2)
+     * @throws AccessDeniedException 403 for a readable run without {@code QC_CORRECTIVE_ACTION}
      */
     private QcRunKey correctingRun(UUID runId) {
-        QcRunKey key = runs.findKeyById(runId).orElseThrow(() -> Problems.notFound(QcEvaluationService.RUN_NOT_FOUND));
-        AccessContextHolder.require().requireDepartment(key.departmentId(), Permission.QC_CORRECTIVE_ACTION);
+        AccessContext access = AccessContextHolder.require();
+        QcRunKey key = runs.findKeyById(runId)
+                .filter(found -> access.hasPermission(found.departmentId(), Permission.QC_READ)
+                        || access.hasPermission(found.departmentId(), Permission.QC_CORRECTIVE_ACTION))
+                .orElseThrow(() -> Problems.notFound(QcEvaluationService.RUN_NOT_FOUND));
+        access.requireDepartment(key.departmentId(), Permission.QC_CORRECTIVE_ACTION);
         return key;
     }
 
-    /** One corrective action of one of the caller's departments (the record a completed save links to). */
+    /**
+     * One corrective action of one of the caller's departments (the record a completed save links to). One of a
+     * department where the caller may not read QC (a Viewer's) answers the same 404 as an unknown id (privacy review
+     * of unit M3-U2, P1); the {@code requireDepartment} behind the filter stays as a second line.
+     */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public QcCorrectiveActionResponse getCorrectiveAction(String id) {
         AccessContext access = AccessContextHolder.require();
         QcCorrectiveAction action = QcEntryService.parseId(id)
                 .flatMap(actions::findById)
-                .filter(found -> access.canSeeDepartment(found.getDepartmentId()))
+                .filter(found -> access.hasPermission(found.getDepartmentId(), Permission.QC_READ))
                 .orElseThrow(() -> Problems.notFound(ACTION_NOT_FOUND));
         access.requireDepartment(action.getDepartmentId(), Permission.QC_READ);
         beforeReadinessCheck.run();
@@ -170,8 +183,10 @@ class QcReviewService {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public QcLeveyJenningsResponse leveyJennings(QcLeveyJenningsQuery query) {
         AccessContext access = AccessContextHolder.require();
+        // A lot of a department where the caller may not read QC answers the unknown lot's 404 (privacy review of unit
+        // M3-U2, P1); the requireDepartment below stays as a second line.
         QcLot lot = lots.findById(query.lot())
-                .filter(found -> access.canSeeDepartment(found.getDepartmentId()))
+                .filter(found -> access.hasPermission(found.getDepartmentId(), Permission.QC_READ))
                 .orElseThrow(() -> Problems.notFound(LOT_NOT_FOUND));
         access.requireDepartment(lot.getDepartmentId(), Permission.QC_READ);
         switch (lot.getControlType()) {

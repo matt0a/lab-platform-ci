@@ -50,9 +50,12 @@ COMMENT ON COLUMN reference_release.checksum IS
 COMMENT ON COLUMN reference_release.content IS
     'The whole release file as published, header included, so what a list said on any day can be read back.';
 COMMENT ON COLUMN reference_release.approved_by_role IS
-    'The role that approved the content (the header''s approvedByRole): HEAD_OF_MICROBIOLOGY, DIRECTOR or '
-    'BIOINFORMATICS_OFFICER. A role, never a personal name.';
-COMMENT ON COLUMN reference_release.approved_on IS 'The approval date of the release header (approvedOn).';
+    'The role the release header names (approvedByRole) as the list''s source, compiler or approver: '
+    'HEAD_OF_MICROBIOLOGY, DIRECTOR or BIOINFORMATICS_OFFICER. With confirmed false it records no approval: the '
+    'header''s own note, kept in content, says what the role and the date mean. A role, never a personal name.';
+COMMENT ON COLUMN reference_release.approved_on IS
+    'The date the release header carries (approvedOn): the approval''s date when confirmed is true; otherwise the '
+    'day the list was received or compiled, as the header''s own note says.';
 COMMENT ON COLUMN reference_release.confirmed IS
     'true when the list is confirmed; false for a provisional or illustrative list (Decision D12).';
 COMMENT ON COLUMN reference_release.loaded_at IS 'When a start stored the release (UTC).';
@@ -61,15 +64,33 @@ COMMENT ON COLUMN reference_release.loaded_at IS 'When a start stored the releas
 -- (TRUNCATE, REFERENCES, TRIGGER, for the record), leaving exactly SELECT, INSERT and MAINTAIN. An empty app_role means
 -- one account (the Compose and CI set-ups), and the statement is skipped. The placeholder app_role (from
 -- labplatform.db.app-role) and the default privileges that gave the runtime group SELECT, INSERT, UPDATE, DELETE and
--- MAINTAIN on this table are stage 4's migration make_audit_event_append_only (step M4.2). The role name is checked as
--- that migration checks it.
+-- MAINTAIN on this table are stage 4's migration make_audit_event_append_only (step M4.2).
+--
+-- The role name is checked again here exactly as that migration's grant block checks it, with the same two fixed
+-- messages: a name that fails ^[a-z_][a-z0-9_]{0,62}$, or is public (every role, even quoted) or none (reserved), or
+-- starts with pg_ (PostgreSQL's own roles), is refused; so is a name that is the account running this migration, the
+-- owner of the migrated schema, or the owner of audit_event, whose own rights the revoke would take. A second check for
+-- well-formed wrong names only, no defence against injection: the value was pasted into this block's text before
+-- PL/pgSQL parsed it; the setting's own check (DatabaseAccountsProperties) refuses such values before Flyway runs.
 DO $$
+DECLARE
+    v_role   text := '${app_role}';
+    v_schema text := '${flyway:defaultSchema}';
 BEGIN
-    IF '${app_role}' <> '' THEN
-        IF '${app_role}' !~ '^[a-z_][a-z0-9_]{0,62}$' THEN
-            RAISE EXCEPTION USING MESSAGE = 'app_role is not a valid role name';
-        END IF;
-        EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE %I.%I FROM %I',
-                       '${flyway:defaultSchema}', 'reference_release', '${app_role}');
+    IF v_role = '' THEN
+        RETURN; -- one account: it owns everything; nothing to revoke
     END IF;
-END $$;
+    IF v_role !~ '^[a-z_][a-z0-9_]{0,62}$' OR v_role IN ('public', 'none') OR left(v_role, 3) = 'pg_' THEN
+        RAISE EXCEPTION USING MESSAGE = 'app_role is not a valid role name';
+    END IF;
+    IF v_role = current_user
+            OR v_role = (SELECT n.nspowner::regrole::text FROM pg_catalog.pg_namespace n WHERE n.nspname = v_schema)
+            OR v_role = (SELECT c.relowner::regrole::text FROM pg_catalog.pg_class c
+                          WHERE c.oid = pg_catalog.to_regclass(pg_catalog.format('%I.%I', v_schema, 'audit_event'))) THEN
+        RAISE EXCEPTION USING
+            MESSAGE = 'app_role names the account that runs the migration, or owns the schema or the audit tables';
+    END IF;
+    EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE %I.%I FROM %I',
+                   v_schema, 'reference_release', v_role);
+END
+$$;

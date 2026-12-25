@@ -8,6 +8,7 @@ import gy.gov.moh.nphrl.labplatform.identity.AccessContext;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
 import gy.gov.moh.nphrl.labplatform.identity.DepartmentCatalog;
 import gy.gov.moh.nphrl.labplatform.identity.Permission;
+import gy.gov.moh.nphrl.labplatform.identity.SeparationOfDutiesTest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -82,9 +83,30 @@ class RestrictedDepartmentAccessIT extends RestrictedDepartmentSupport {
         }
     }
 
+    /**
+     * Main-application plan M3.5 (D36): the mixed Admin is a separation-of-duties conflict, so both sides are stripped
+     * and the reads kept. Before M3.5 this case pinned Data entry's full permissions in the restricted department; that
+     * point moved to {@link #theMixedReaderHasExactlyDataEntrysPermissionsInTheRestrictedDepartment}.
+     */
     @Test
-    void theMixedAdminHasExactlyDataEntrysPermissionsInTheRestrictedDepartment() {
+    void theMixedAdminKeepsOnlyDataEntrysReadsInTheRestrictedDepartment() {
         AccessContext mixed = accessContextOf(MIXED_ADMIN);
+
+        assertThat(mixed.permissionsIn(RESTRICTED)).isEqualTo(DATA_ENTRY_READS);
+        assertThat(mixed.hasGlobalPermission(Permission.USER_ADMIN)).isFalse();
+        assertThat(mixed.permissions()).doesNotContainAnyElementsOf(SeparationOfDutiesTest.PLANNED_LAB_DATA_WRITES);
+        assertThat(mixed.permissionsIn(HAEM_CHEM)).isEqualTo(ADMIN_IN_DEPARTMENT);
+        assertThat(mixed.allDepartments()).isFalse();
+        assertThat(mixed.departmentIds()).containsExactlyInAnyOrder(HAEM_CHEM, SEROLOGY, RESTRICTED);
+        assertThat(mixed.hasGlobalPermission(Permission.AUDIT_READ))
+                .as("D55: the audit log stays department-independent")
+                .isTrue();
+    }
+
+    /** The S3b.1 mixed grant without a separation conflict (moved here from the mixed Admin in M3.5). */
+    @Test
+    void theMixedReaderHasExactlyDataEntrysPermissionsInTheRestrictedDepartment() {
+        AccessContext mixed = accessContextOf(MIXED_READER);
 
         assertThat(mixed.permissionsIn(RESTRICTED)).isEqualTo(DATA_ENTRY_PERMISSIONS);
         assertThat(mixed.permissionsIn(HAEM_CHEM)).isEqualTo(ADMIN_IN_DEPARTMENT);
@@ -225,9 +247,28 @@ class RestrictedDepartmentAccessIT extends RestrictedDepartmentSupport {
                 .containsExactlyElementsOf(sorted(DIRECTOR_PERMISSIONS));
     }
 
+    /**
+     * Main-application plan M3.5: {@code /me} shows the mixed Admin's conflict as stripped (Data entry's reads in the
+     * restricted department, no USER_ADMIN, no write). Before M3.5 it showed Data entry's full permissions there; that
+     * point moved to {@link #meShowsTheMixedReaderDataEntrysPermissionsInTheRestrictedDepartment}.
+     */
     @Test
-    void meShowsTheMixedAdminDataEntrysPermissionsInTheRestrictedDepartment() throws Exception {
+    void meShowsTheMixedAdminOnlyDataEntrysReadsInTheRestrictedDepartment() throws Exception {
         JsonNode me = json(getAs(MIXED_ADMIN, "/api/v1/me"));
+
+        assertThat(me.get("allDepartments").asBoolean()).isFalse();
+        assertThat(codes(me.get("departments"))).containsExactly("haem-chem", RESTRICTED_CODE, "serology");
+        assertThat(strings(me.get("departments").get(1).get("permissions")))
+                .containsExactlyElementsOf(sorted(DATA_ENTRY_READS));
+        assertThat(strings(me.get("departments").get(0).get("permissions")))
+                .containsExactlyElementsOf(sorted(ADMIN_IN_DEPARTMENT));
+        assertThat(strings(me.get("permissions"))).doesNotContain("USER_ADMIN");
+        assertThat(me.get("role").asString()).isEqualTo("ADMIN");
+    }
+
+    @Test
+    void meShowsTheMixedReaderDataEntrysPermissionsInTheRestrictedDepartment() throws Exception {
+        JsonNode me = json(getAs(MIXED_READER, "/api/v1/me"));
 
         assertThat(me.get("allDepartments").asBoolean()).isFalse();
         assertThat(codes(me.get("departments"))).containsExactly("haem-chem", RESTRICTED_CODE, "serology");
@@ -235,7 +276,6 @@ class RestrictedDepartmentAccessIT extends RestrictedDepartmentSupport {
                 .containsExactlyElementsOf(sorted(DATA_ENTRY_PERMISSIONS));
         assertThat(strings(me.get("departments").get(0).get("permissions")))
                 .containsExactlyElementsOf(sorted(ADMIN_IN_DEPARTMENT));
-        assertThat(me.get("role").asString()).isEqualTo("ADMIN");
     }
 
     @Test
@@ -414,7 +454,13 @@ class RestrictedDepartmentAccessIT extends RestrictedDepartmentSupport {
                 .isEqualTo(403);
         assertThat(status(RESTRICTED_ENTRY, "/api/v1/operations?department=" + RESTRICTED_CODE))
                 .isEqualTo(200);
+        // Main-application plan M3.5: the mixed Admin's Data entry writes are withheld (D36), so the save-key gate,
+        // which needs a create permission, refuses it; the S3b.1 point (through the Data entry grant) is kept by the
+        // mixed reader.
         assertThat(status(MIXED_ADMIN, "/api/v1/operations?department=" + RESTRICTED_CODE))
+                .as("a separation conflict: no create permission")
+                .isEqualTo(403);
+        assertThat(status(MIXED_READER, "/api/v1/operations?department=" + RESTRICTED_CODE))
                 .as("through the Data entry grant")
                 .isEqualTo(200);
     }

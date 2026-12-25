@@ -66,8 +66,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  *       (it stays claimed until its lease lapses), the handler's write is gone, the runner's line holds the job's id, its
  *       kind and a class name, and the next job runs.
  *   <li>(b) A handler throws an {@link AssertionError} with the values and {@code Connection.rollback()} of its
- *       transaction fails: {@code runBatch} throws the same object, no later claimed handler ran, the job's state is
- *       what the claim left, and the runner's one line for the completion's failure is there.
+ *       transaction fails: {@code runBatch} throws the same object, the next job was neither claimed nor run (one
+ *       claim per job, plan S5.J), the job's state is what the claim left, and the runner's one line for the
+ *       completion's failure is there.
  * </ul>
  *
  * <p><b>Every window</b> asserts the harness event of rule (v) (counted, then absent: {@link ReporterWindow#read}),
@@ -406,15 +407,20 @@ class JobRunnerReportersIT {
         assertThat(control.injections(Seam.CONNECTION_ROLLBACK))
                 .as("the handler transaction's rollback")
                 .isOne();
-        assertThat(calls.kinds).as("no later claimed handler ran").containsExactly(ERROR_ROLLBACK_FAILS);
-        for (UUID id : List.of(failing, next)) {
-            Row claimedOnly = row(id);
-            assertThat(claimedOnly.status()).as("as the claim left it").isEqualTo("RUNNING");
-            assertThat(claimedOnly.attempts()).isOne();
-            assertThat(claimedOnly.leaseToken()).isNotNull();
-            assertThat(claimedOnly.lastError()).isNull();
-            assertThat(claimedOnly.finishedAt()).isNull();
-        }
+        assertThat(calls.kinds).as("no later handler ran").containsExactly(ERROR_ROLLBACK_FAILS);
+        Row claimedOnly = row(failing);
+        assertThat(claimedOnly.status()).as("as the claim left it").isEqualTo("RUNNING");
+        assertThat(claimedOnly.attempts()).isOne();
+        assertThat(claimedOnly.leaseToken()).isNotNull();
+        assertThat(claimedOnly.lastError()).isNull();
+        assertThat(claimedOnly.finishedAt()).isNull();
+        // One claim per job (plan S5.J): the batch stopped at the Error before it claimed the next job.
+        Row neverClaimed = row(next);
+        assertThat(neverClaimed.status()).as("the next job was never claimed").isEqualTo("QUEUED");
+        assertThat(neverClaimed.attempts()).isZero();
+        assertThat(neverClaimed.leaseToken()).isNull();
+        assertThat(neverClaimed.lastError()).isNull();
+        assertThat(neverClaimed.finishedAt()).isNull();
         List<ReporterWindow.Event> lines = closed.hasReporterLine(RUNNER, Level.WARN, COULD_NOT_BE_COMPLETED);
         assertThat(lines)
                 .as("the runner's one line for the completion's failure")

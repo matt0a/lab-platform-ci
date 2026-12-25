@@ -560,10 +560,37 @@ class ConfigLoaderStartupIT {
                         SELECT diff->>'kind' || ' ' || (diff->>'release') || ' ' || (diff->>'added') || '/'
                                || (diff->>'changed') || '/' || (diff->>'retired')
                           FROM audit_event WHERE action = 'REFERENCE_RELEASE_LOADED' AND occurred_at > '%s'::timestamptz
-                           AND diff->>'kind' IN ('ANTIBIOTICS', 'FACILITIES')
                          ORDER BY diff->>'kind'""".formatted(lastAudit)))
-                .as("release 1's new audit rows count nothing")
-                .containsExactly("ANTIBIOTICS 1 0/0/0", "FACILITIES 1 0/0/0");
+                .as("every release audit row of the second start: the upgraded kinds count nothing; organisms and"
+                        + " markers, removed above, are a first start of their kinds")
+                .containsExactly("ANTIBIOTICS 1 0/0/0", "FACILITIES 1 0/0/0", "MARKERS 1 6/0/0", "ORGANISMS 1 29/0/0");
+    }
+
+    // ---- the start-up form check without an organism list (unit M6-U2a's code review, round 1, suggestion 3) ----
+
+    /**
+     * A published form version holds isolates (the shipped culture form) and the organism list has no release: no
+     * {@code reference/organisms.json} and no organisms release stored. The start stops with the fixed message of the
+     * form check (not with an unexplained error), and nothing is written. The markers file is removed too, because its
+     * eligible groups name organism groups, which without the organisms file the shared reference check would refuse
+     * first. Only this container can hold "no organisms release stored": on the shared database release 1 is stored, and
+     * a missing file there is refused as a stored release whose file is gone.
+     */
+    @Test
+    void aFormVersionWithIsolatesStopsTheStartWhenTheOrganismListHasNoRelease() throws Exception {
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp);
+        Files.delete(tree.path(ConfigTree.currentReleaseFile("organisms")));
+        Files.delete(tree.path(ConfigTree.currentReleaseFile("markers")));
+
+        Throwable failure = catchThrowable(() -> start(tree.location()).close());
+
+        assertThat(causes(failure))
+                .anySatisfy(cause -> assertThat(cause)
+                        .isInstanceOf(ConfigLoadException.class)
+                        .hasMessage("A published form version holds isolates, but the organisms list has no release:"
+                                + " reference/organisms.json is missing."));
+        assertThat(snapshot()).as("nothing written").isEmpty();
+        assertThat(query("SELECT count(*)::text FROM reference_release")).containsExactly("0");
     }
 
     // ---- the reference text scan at a start (unit M6-U1a's reviews) ----

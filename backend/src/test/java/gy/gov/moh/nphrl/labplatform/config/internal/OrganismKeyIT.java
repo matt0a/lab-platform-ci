@@ -28,8 +28,11 @@ import org.springframework.transaction.support.TransactionTemplate;
  *   <li>A new isolate whose organism code no organism row holds is refused by the database (R5's key), inside a
  *       transaction rolled back, so the shared database keeps nothing; the same isolate with a listed code is accepted,
  *       so the refusal is the key's and not the set-up's.
- *   <li>No isolate of this database names a code with no organism row (the key is {@code NOT VALID}, so existing rows
- *       are covered by this count and by the form check, not by PostgreSQL).
+ *   <li>The key is a foreign key on {@code organism (code)} and is not validated after every migration (the catalogue
+ *       reading pins "never validated by a migration").
+ *   <li>The tests' count of isolates with no organism row (the key is {@code NOT VALID}, so rows written before R5 are
+ *       covered by this count in the tests and by the form check, not by PostgreSQL) sees an isolate written past the
+ *       key, and finds none among isolates written through it.
  *   <li>A published culture form version that lists an organism the current organism release does not hold stops the
  *       load with the fixed message naming the form, the version and the code; nothing is written.
  * </ul>
@@ -75,13 +78,53 @@ class OrganismKeyIT extends DepartmentIsolationIT {
                 .isZero();
     }
 
-    /** No isolate names a code that no organism row holds (the existing rows' cover, besides the form check). */
+    /**
+     * "Never validated by a migration" pinned (unit M6-U2a's code review, round 1, suggestion 2): R5's key is a foreign
+     * key from {@code result_isolate (organism_code)} to {@code organism (code)} and is still not validated after every
+     * migration has run. This shared database was migrated before any isolate existed, so a validated key (R5 without
+     * {@code NOT VALID}, planted fault G1, or a later {@code VALIDATE CONSTRAINT}) would pass every migration here; only
+     * this catalogue reading turns red for it ({@code OrganismKeyMigrationIT} catches G1 on a database with isolates).
+     */
     @Test
-    void noIsolateNamesACodeWithoutAnOrganismRow() {
+    void theOrganismKeyIsAForeignKeyOnTheOrganismCodeThatIsNeverValidated() {
         assertThat(jdbc.sql("""
-                                SELECT count(*) FROM result_isolate i
-                                 WHERE NOT EXISTS (SELECT 1 FROM organism o WHERE o.code = i.organism_code)
-                                """).query(Long.class).single()).isZero();
+                                SELECT c.contype::text || '|' || c.conrelid::regclass::text || '|'
+                                       || c.confrelid::regclass::text || '|' || c.convalidated || '|'
+                                       || pg_get_constraintdef(c.oid)
+                                  FROM pg_constraint c WHERE c.conname = 'result_isolate_organism_fk'
+                                """).query(String.class).list())
+                .containsExactly("f|result_isolate|organism|false|FOREIGN KEY (organism_code) REFERENCES"
+                        + " organism(code) ON DELETE RESTRICT NOT VALID");
+    }
+
+    /**
+     * The count of isolates whose code no organism row holds, the cover the tests give the rows written before R5
+     * (besides the form check). On this shared database every isolate was written after R5, so the key alone keeps the
+     * count at zero and a bare count could not fail here; so the case, inside one rolled-back transaction, first writes
+     * an isolate of a listed organism (the database then holds at least one, whatever ran before) and finds the count
+     * zero, then writes an isolate past the key ({@code session_replication_role = replica}, as an isolate written
+     * before R5 was) and finds exactly that one: the count is shown able to see what it is there to see.
+     */
+    @Test
+    void theCountOfIsolatesWithoutAnOrganismRowSeesOneWrittenPastTheKey() {
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        transaction.executeWithoutResult(status -> {
+            status.setRollbackOnly();
+            UUID result = cultureResult();
+            insertIsolate(result, 1, "KLEBSIELLA_PNEUMONIAE");
+            assertThat(jdbc.sql("SELECT count(*) FROM result_isolate")
+                            .query(Long.class)
+                            .single())
+                    .isPositive();
+            assertThat(isolatesWithoutAnOrganismRow()).isEmpty();
+
+            jdbc.sql("SET LOCAL session_replication_role = replica").update();
+            insertIsolate(result, 2, "NOT_AN_ORGANISM");
+
+            assertThat(isolatesWithoutAnOrganismRow()).containsExactly("NOT_AN_ORGANISM");
+        });
+
+        assertThat(isolatesWithoutAnOrganismRow()).as("rolled back").isEmpty();
     }
 
     /**
@@ -141,6 +184,15 @@ class OrganismKeyIT extends DepartmentIsolationIT {
                 .param("position", position)
                 .param("organism", organism)
                 .update();
+    }
+
+    /** The organism codes of the isolates whose code no organism row holds (the tests' count, as codes). */
+    private java.util.List<String> isolatesWithoutAnOrganismRow() {
+        return jdbc.sql("""
+                        SELECT i.organism_code FROM result_isolate i
+                         WHERE NOT EXISTS (SELECT 1 FROM organism o WHERE o.code = i.organism_code)
+                         ORDER BY i.organism_code
+                        """).query(String.class).list();
     }
 
     private long cultureVersionCount() {

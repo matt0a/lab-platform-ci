@@ -116,7 +116,7 @@ final class ReferenceReleaseReader {
      */
     private static final Pattern HISTORY_NAME = Pattern.compile("([a-z][a-z-]*)\\.r([1-9][0-9]{0,8})\\.json");
 
-    /** The header's approval date: {@code YYYY-MM-DD} exactly. */
+    /** The header's date ({@code approvedOn}): {@code YYYY-MM-DD} exactly. */
     private static final Pattern ISO_DATE = Pattern.compile("[0-9]{4}-[0-9]{2}-[0-9]{2}");
 
     /** A code of a reference list: the format of {@code result_isolate.organism_code} (V29) and the antibiotic codes. */
@@ -456,7 +456,8 @@ final class ReferenceReleaseReader {
     /**
      * The markers parser of M6.1, for the markers file as 5e (c) defines it (Erratum 1, E6): an object with exactly
      * {@code x-illustrative}, {@code x-release} and {@code markers}, an array of entries, each with exactly
-     * {@code code} ({@link #CODE}, each code once in the file), {@code label} and {@code standardName} (non-empty text),
+     * {@code code} ({@link #CODE}, each code once in the file), {@code label} and {@code standardName} (non-empty text,
+     * not blank, at most {@link #TEXT_LIMIT} characters),
      * {@code eligibleGroups} (an array of codes in the same format, each at most once; it may be empty) and
      * {@code active} (true or false). Every entry is checked; the codes are returned in file order for the "leaves out"
      * check. Whether each eligible group exists is a cross-kind existence check against organism groups (M6.4b); the
@@ -475,6 +476,8 @@ final class ReferenceReleaseReader {
             }
             refuseBlank(entry.get("label").asString(), path, "/markers/" + codes.size() + "/label");
             refuseBlank(entry.get("standardName").asString(), path, "/markers/" + codes.size() + "/standardName");
+            refuseTooLong(entry.get("label").asString(), path, "/markers/" + codes.size() + "/label");
+            refuseTooLong(entry.get("standardName").asString(), path, "/markers/" + codes.size() + "/standardName");
             String code = entry.get("code").asString();
             if (!seen.add(code)) {
                 throw new ConfigLoadException(markerTwice(code, path));
@@ -516,6 +519,31 @@ final class ReferenceReleaseReader {
     /** A name or label that is empty or white space only, at {@code field} (a JSON pointer) of {@code path}. */
     static String blankText(String path, String field) {
         return "A name or label is empty or holds only white space in " + path + ": " + field + ".";
+    }
+
+    /**
+     * The longest name or label a stable row of the new kinds may hold, in characters: migration R4's CHECKs
+     * {@code organism_name_check}, {@code resistance_marker_label_check} and
+     * {@code resistance_marker_standard_name_check} ({@code length(...) <= 200}; {@code OrganismReleasesIT} compares
+     * this value with them). An organism group's label (runs of text in {@code jsonb}) has no such limit.
+     */
+    static final int TEXT_LIMIT = 200;
+
+    /**
+     * Refuses a name or label longer than {@link #TEXT_LIMIT} characters, counted as PostgreSQL's {@code length} counts
+     * them in a UTF-8 database (code points, not Java's UTF-16 units), so the file is refused with a fixed message
+     * before the database would refuse the row (unit M6-U2a's code review, round 1, suggestion 6). The message names
+     * the field's pointer, never its text.
+     */
+    static void refuseTooLong(String text, String path, String field) {
+        if (text.codePointCount(0, text.length()) > TEXT_LIMIT) {
+            throw new ConfigLoadException(textTooLong(path, field));
+        }
+    }
+
+    /** A name or label over {@link #TEXT_LIMIT} characters, at {@code field} (a JSON pointer) of {@code path}. */
+    static String textTooLong(String path, String field) {
+        return "A name or label is longer than " + TEXT_LIMIT + " characters in " + path + ": " + field + ".";
     }
 
     private static boolean markerEntryIsWellFormed(JsonNode entry) {

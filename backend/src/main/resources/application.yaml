@@ -33,10 +33,11 @@ spring:
     # or DELETE with RETURNING), which can be record data. Off (main-application plan M2.6c, Amendment 13, correction 4).
     output-query-results: false
     placeholders:
-      # The runtime group role the audit log's migration grants to (main-application plan M4.2, section 5d (d)):
-      # labplatform.db.app-role (DatabaseAccountsProperties; ENVIRONMENT.md, "Database accounts"). Empty means one
-      # account, and the migration's grants are skipped.
-      app_role: ${labplatform.db.app-role:}
+      # The runtime group role the audit log's migration grants to (main-application plan M4.2, section 5d (d)). Set
+      # labplatform.db.app-role, never this key: DatabaseAccountsConfiguration checks that setting and then puts it
+      # here, over this value, before Flyway is built. This literal empty value (one account: the grants are skipped)
+      # is only for the test slices that run the migrations without the application's configuration classes.
+      app_role: ""
   modulith:
     events:
       # Deliver outstanding event publications again when the application starts (plan §2.2, S2.4b).
@@ -174,7 +175,15 @@ labplatform:
   # labplatform.jobs.purge-done-after (P7D), FAILED after labplatform.jobs.purge-failed-after (P30D). The two keeping
   # times are capped at 90 days; rows go at the next successful purge after that. "-" stops the start unless the active
   # profiles are exactly test or exactly ci (Amendment 18). The health contributor "jobs" is DOWN while a job failed
-  # within the last 24 hours; it is deliberately not in the readiness group below the management settings.
+  # within the last 24 hours; it is deliberately not in the readiness group below the management settings. Each purge
+  # also writes two audit rows (RETENTION_PURGED, targets jobs-done and jobs-failed; plan M4.16a).
+  # Retention (retention module, main-application plan M4.16a). The defaults and limits are in RetentionProperties and
+  # ENVIRONMENT.md ("Retention"); nothing is set here. Once a day (labplatform.retention.cron, default 03:45 Guyana
+  # time) every retention target's rows older than its keeping time are purged, and each purge writes one audit row
+  # (RETENTION_PURGED), also when it removed nothing. The keeping times are not decided (the Director's, plan S4-Q1):
+  # labplatform.retention.projection-acks (P7D) and labplatform.retention.import-staging (P30D) are assumptions to
+  # confirm, each from P1D to P90D. "-" stops the start unless the active profiles are exactly test or exactly ci. The
+  # health contributor "retention" is DOWN when no run has succeeded for 48 hours; it is not in the readiness group.
   entry:
     # Longest single wait for a database lock in a sample registration or result entry (S2.13): the operation row,
     # the idempotency claim, the per-day accession counter, a patient or the result's sample. The request is then

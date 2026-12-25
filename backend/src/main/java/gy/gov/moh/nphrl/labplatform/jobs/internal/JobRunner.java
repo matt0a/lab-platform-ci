@@ -33,8 +33,9 @@ import tools.jackson.databind.json.JsonMapper;
  * ({@link Permission#DEPARTMENT_LEVEL}). The set is copied once here and used for every job of the kind: nothing in a
  * job's row or payload can widen it.
  *
- * <p><b>{@link #runBatch(int)}</b> claims up to {@code max} due jobs (M2.5; a committed transaction of its own) and runs
- * each once, in claim order. Per job:
+ * <p><b>{@link #runBatch(int)}</b> runs up to {@code max} due jobs, one at a time: each is claimed alone (M2.5; a
+ * committed transaction of its own) just before it runs, so no job waits under a claim while another runs (plan S5.J).
+ * Per job:
  *
  * <ol>
  *   <li>No handler for its kind: the job fails with {@code NO_HANDLER} (fenced).
@@ -46,15 +47,15 @@ import tools.jackson.databind.json.JsonMapper;
  *       {@link Throwable} of the handler, marks the transaction rollback-only and returns normally, so the transaction
  *       infrastructure never receives, and never logs, a handler's throwable (Amendment 11, Change 6). An
  *       {@link Error} is held outside the callback and, after the completion, thrown (the same object) out of
- *       {@link #runBatch}: the batch stops there, and the jobs it had claimed but not run are claimed again after their
- *       leases. If that completion also failed, its class name is logged first, in one line, and is not attached to
+ *       {@link #runBatch}: the batch stops there; that job is claimed again after its lease, and no later job had been
+ *       claimed. If that completion also failed, its class name is logged first, in one line, and is not attached to
  *       the {@code Error}.
  *   <li>Success: the fenced completion stores the outcome ({@code DONE}, its code or null, {@code last_error}
  *       cleared). Failure: the handler's transaction has rolled back, and a separate fenced transaction records a retry
  *       ({@code QUEUED}, due after 30 s, 2 min, 10 min, then 1 h for every later attempt) or, when the job's
  *       {@code attempts} has reached {@code labplatform.jobs.max-attempts}, {@code FAILED}.
  *   <li>If writing the outcome fails (a database error), the failure is logged with the job's id, kind and the
- *       exception's simple class name, and the batch goes on with the next job; the job stays claimed until its lease
+ *       exception's simple class name, and the batch goes on with its next claim; the job stays claimed until its lease
  *       lapses and is then claimed again (M2-U2 privacy review).
  * </ol>
  *
@@ -122,19 +123,33 @@ class JobRunner {
     }
 
     /**
-     * Claims up to {@code max} due jobs and runs each once.
+     * Runs up to {@code max} due jobs, claiming each one only when it is about to run (plan S5.J): one claim of one job
+     * ({@code queue.claim(1)}), that job run, then the next claim. The batch ends after {@code max} jobs, or at the first
+     * claim that finds no due job (it never polls again within the batch). So a job never waits under a claim behind
+     * other jobs of the same batch: its lease starts when it starts, so jobs before it that ran long can neither let
+     * another worker take it over nor use up one of its attempts.
      *
-     * @return how many jobs were claimed
+     * @return how many jobs were claimed (each claimed job was run, or its run was cut short as described above)
      * @throws IllegalStateException if called while an access scope or a transaction is open on this thread (each job
      *     opens its own scope, and scopes do not nest)
+     * @throws IllegalArgumentException if {@code max} is below 1
      */
     int runBatch(int max) {
         if (AccessContextHolder.current().isPresent()
                 || TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("The job runner runs without an access scope and outside any transaction.");
         }
-        List<ClaimedJob> claimed = queue.claim(max);
-        for (ClaimedJob job : claimed) {
+        if (max < 1) {
+            throw new IllegalArgumentException("max must be at least 1");
+        }
+        int claimed = 0;
+        while (claimed < max) {
+            List<ClaimedJob> next = queue.claim(1);
+            if (next.isEmpty()) {
+                break;
+            }
+            claimed++;
+            ClaimedJob job = next.getFirst();
             try {
                 run(job);
             } catch (RuntimeException failure) {
@@ -148,7 +163,7 @@ class JobRunner {
                         FailureNames.simpleName(failure));
             }
         }
-        return claimed.size();
+        return claimed;
     }
 
     /**
@@ -157,8 +172,8 @@ class JobRunner {
      * infrastructure is never given a handler's throwable to log. An {@link Error} is kept in {@code held}, a local of
      * this method, never in the callback's return value (a completion that throws would lose a returned value), and
      * after the completion it comes first, also when the completion itself throws an {@code Error}: it is thrown, the
-     * same object, out of this method and of {@link #runBatch}, past the per-job catch, so no further claimed handler
-     * runs; the completion's failure is then logged by its class name only and not attached to it.
+     * same object, out of this method and of {@link #runBatch}, past the per-job catch, so no further job is claimed or
+     * run; the completion's failure is then logged by its class name only and not attached to it.
      */
     private void run(ClaimedJob job) {
         Registered<?> handler = handlers.get(job.kind());

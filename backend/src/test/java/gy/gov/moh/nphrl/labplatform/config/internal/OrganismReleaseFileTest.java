@@ -184,6 +184,71 @@ class OrganismReleaseFileTest {
 
     private static final String MARKERS = "reference/markers.json";
 
+    /**
+     * A name or label of a stable row over {@link ReferenceReleaseReader#TEXT_LIMIT} characters (R4's CHECKs) is refused
+     * by the file's parser with the fixed message naming the field's pointer and no text, not later by the database
+     * (unit M6-U2a's code review, round 1, suggestion 6): an organism's name (the organisms parser), a marker's label
+     * and its standard name (the markers parser).
+     */
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("limitedFields")
+    void aNameOrLabelOverTheLimitIsRefusedNamingThePointerOnly(String file, String pointer, @TempDir Path temp) {
+        String tooLong = "q".repeat(ReferenceReleaseReader.TEXT_LIMIT + 1);
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp).edit(file, root -> setText(root, pointer, tooLong));
+
+        assertThatThrownBy(() ->
+                        new ReferenceReleaseReader(new PathMatchingResourcePatternResolver(), tree.location()).read())
+                .isInstanceOf(ConfigLoadException.class)
+                .hasMessage(ReferenceReleaseReader.textTooLong(file, pointer))
+                .hasMessageNotContaining("qqqq");
+    }
+
+    static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> limitedFields() {
+        return java.util.stream.Stream.of(
+                org.junit.jupiter.params.provider.Arguments.of(CURRENT, "/organisms/3/name"),
+                org.junit.jupiter.params.provider.Arguments.of(MARKERS, "/markers/1/label"),
+                org.junit.jupiter.params.provider.Arguments.of(MARKERS, "/markers/4/standardName"));
+    }
+
+    /**
+     * The limit itself is allowed, and characters are counted as PostgreSQL counts them (code points): an organism name
+     * of exactly {@link ReferenceReleaseReader#TEXT_LIMIT} characters, another of 150 characters outside the Basic
+     * Multilingual Plane (300 Java {@code char}s, which a count of {@code String.length()} would refuse), and a marker
+     * label and standard name of exactly the limit are all read.
+     */
+    @Test
+    void aNameOrLabelOfExactlyTheLimitIsReadCountingCodePoints(@TempDir Path temp) {
+        String atTheLimit = "q".repeat(ReferenceReleaseReader.TEXT_LIMIT);
+        String wide = "\uD835\uDC1A".repeat(150);
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp)
+                .edit(CURRENT, root -> {
+                    setText(root, "/organisms/3/name", atTheLimit);
+                    setText(root, "/organisms/4/name", wide);
+                })
+                .edit(MARKERS, root -> {
+                    setText(root, "/markers/1/label", atTheLimit);
+                    setText(root, "/markers/4/standardName", atTheLimit);
+                });
+        assertThat(wide).hasSize(300);
+
+        assertThat(read(tree)).isNotEmpty();
+    }
+
+    /** An organism naming itself in {@code replacedBy} is refused, the message naming its code (suggestion 7). */
+    @Test
+    void anOrganismThatNamesItselfInReplacedByIsRefused(@TempDir Path temp) {
+        String[] code = new String[1];
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp).edit(CURRENT, file -> {
+            ObjectNode organism = (ObjectNode) organisms(file).get(2);
+            code[0] = organism.get("code").asString();
+            organism.put("replacedBy", code[0]);
+        });
+
+        assertThatThrownBy(() -> read(tree))
+                .isInstanceOf(ConfigLoadException.class)
+                .hasMessage(OrganismReleaseFile.replacedBySelf(code[0], CURRENT));
+    }
+
     /** Sets the text at {@code pointer}; a group's label (runs of text) becomes one run holding {@code value}. */
     private static void setText(ObjectNode root, String pointer, String value) {
         String[] parts = pointer.substring(1).split("/");

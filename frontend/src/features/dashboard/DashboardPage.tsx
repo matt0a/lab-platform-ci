@@ -74,7 +74,10 @@ export function DashboardPage({ department, me, search, onSearchChange, now }: D
   const code = department.code
   const period = periodQuery(search)
   const dashboardQuery = useQuery(departmentDashboardQueryOptions(code, period))
-  const testsQuery = useDepartmentTests(code)
+  // RESULT_READ in this department: the results link, the latest results and the
+  // department's tests (their API needs it). A Viewer (M3.4) reads the figures only.
+  const canReadResults = canInDepartment(me, code, 'RESULT_READ')
+  const testsQuery = useDepartmentTests(code, canReadResults)
   const testNames = useMemo(
     () => new Map((testsQuery.data ?? []).map((test) => [test.code, test.name])),
     [testsQuery.data],
@@ -92,14 +95,16 @@ export function DashboardPage({ department, me, search, onSearchChange, now }: D
   const actions = (
     <>
       {canExport ? <ExportDialog department={department} search={search} now={now} /> : null}
-      <Link
-        to="/d/$dept/results"
-        params={{ dept: code }}
-        search={toDashboardSearch(search)}
-        className={buttonVariants({ variant: 'secondary' })}
-      >
-        View results
-      </Link>
+      {canReadResults ? (
+        <Link
+          to="/d/$dept/results"
+          params={{ dept: code }}
+          search={toDashboardSearch(search)}
+          className={buttonVariants({ variant: 'secondary' })}
+        >
+          View results
+        </Link>
+      ) : null}
       {canEnter ? (
         <Link
           to="/d/$dept/results/new"
@@ -119,7 +124,7 @@ export function DashboardPage({ department, me, search, onSearchChange, now }: D
     !error &&
       !!dashboard &&
       !dashboardQuery.isPlaceholderData &&
-      testsQuery.isSuccess &&
+      (testsQuery.isSuccess || !canReadResults) &&
       !hasUnavailableQc(dashboard),
   )
   let body: ReactNode
@@ -160,7 +165,7 @@ export function DashboardPage({ department, me, search, onSearchChange, now }: D
         updatedAt={dashboardQuery.dataUpdatedAt}
         testNames={testNames}
         today={today}
-        canReadResults={canInDepartment(me, code, 'RESULT_READ')}
+        canReadResults={canReadResults}
       />
     )
   }
@@ -223,7 +228,12 @@ function DashboardFigures({
     return (
       <EmptyState
         title={`No dashboard is set up for ${departmentName} yet.`}
-        description="Use View results to see the department's results."
+        // A caller without RESULT_READ has no "View results" (M3-U2): no instruction for a button it lacks.
+        description={
+          canReadResults
+            ? "Use View results to see the department's results."
+            : 'Its figures will appear here once a dashboard is set up.'
+        }
       />
     )
   }

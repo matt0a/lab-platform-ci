@@ -24,13 +24,15 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 
 /**
  * The two classes of append-only table against the migrated catalogue (main-application plan, step M4.2a; section 5d,
- * part (d), "Declaring a class B table", rules 1 to 9 and the valid fixture).
+ * part (d), "Declaring a class B table", rules 1 to 9 and the valid fixture), rule 3's class A half widened to both
+ * enabled triggers, rule 10 on the class A tables' grants (the privacy review of unit M4-C1a, round 3, note 4) and rule
+ * 11 on their foreign keys' referential actions (code review round 2, suggestions 1 and 2; not in the plan's list yet).
  *
  * <p>On a {@link TwoAccountDatabase} container of this class's own, migrated as the owner: the real class A tables,
  * the real derived tables and every real class B table merged by then. First the real catalogue with the real list
  * ({@link AppendOnlyTables#classB()}); then <strong>the valid fixture</strong>: three test-only class B tables created by
  * the owner the way a stage's migration would, the injected list being {@code classB()} followed by them, on which all
- * nine rules pass with both logins in place; then each planted fault, made on that valid state and undone after it, is
+ * eleven rules pass with both logins in place; then each planted fault, made on that valid state and undone after it, is
  * found by exactly the rule it breaks. The logins are named from {@link TwoAccountDatabase}'s constants.
  */
 class AppendOnlyTablesTest {
@@ -41,6 +43,13 @@ class AppendOnlyTablesTest {
     /** Tables the naming net matches that are on neither list, each with its reason (reviewed). */
     static final Map<String, String> NET_EXEMPTIONS =
             Map.of("flyway_schema_history", "Flyway's own record of the migrations, not domain history.");
+
+    /**
+     * The class A tables the group role may insert into, each with its reason (rule 10); every other class A table gives
+     * it SELECT only.
+     */
+    static final Map<String, String> CLASS_A_INSERTABLE =
+            Map.of("audit_event", "The application writes the audit log in the audited change's transaction.");
 
     private static final List<String> FIXTURES = List.of("fixture_b_entry", "fixture_a_entry", "fixture_c_entry");
 
@@ -88,7 +97,7 @@ class AppendOnlyTablesTest {
     }
 
     @Test
-    void theValidFixturePassesAllNineRules() {
+    void theValidFixturePassesEveryRule() {
         ClassBList list = buildTheValidFixture();
 
         // The real entries first, in their order (startsWith refuses an empty prefix, which classB() is today).
@@ -165,7 +174,9 @@ class AppendOnlyTablesTest {
                 .update();
         undo.add("REVOKE " + OWNER + " FROM " + DEPLOY);
 
-        assertOnly(list, "rule 2a");
+        // Rule 10 sees it too since code review round 2: it walks the same reachable roles as rule 2a, and the owner,
+        // reached through the SET membership, holds every right on the class A tables.
+        assertOnly(list, "rule 2a", "rule 10");
     }
 
     @Test
@@ -184,7 +195,9 @@ class AppendOnlyTablesTest {
                 .update();
         undo.add("GRANT " + OWNER + " TO " + RUNTIME + " WITH INHERIT FALSE");
 
-        assertOnly(list, "rule 2b");
+        // Rule 10 sees it too since code review round 2: inheriting the owner gives the reset login every right on the
+        // class A tables.
+        assertOnly(list, "rule 2b", "rule 10");
     }
 
     @Test
@@ -286,6 +299,99 @@ class AppendOnlyTablesTest {
         assertOnly(list, "rule 8");
     }
 
+    /**
+     * A class A table left with the rights the default privileges give a new table (SELECT, INSERT, UPDATE, DELETE,
+     * MAINTAIN), as a later audit table would be if its migration forgot the revokes.
+     */
+    @Test
+    void rule10AClassATableLeftWithTheDefaultGrants() {
+        ClassBList list = buildTheValidFixture();
+        owner.sql("GRANT INSERT, UPDATE, DELETE, MAINTAIN ON audit_read_action TO " + RUNTIME_GROUP)
+                .update();
+        undo.add("REVOKE INSERT, UPDATE, DELETE, MAINTAIN ON audit_read_action FROM " + RUNTIME_GROUP);
+
+        assertOnly(list, "rule 10");
+    }
+
+    /** Code review round 2, suggestion 2: a class A table whose row trigger is disabled. */
+    @Test
+    void rule3AClassATableWithItsRowTriggerDisabled() {
+        ClassBList list = buildTheValidFixture();
+        owner.sql("ALTER TABLE audit_read_action DISABLE TRIGGER audit_read_action_refuse_change")
+                .update();
+        undo.add("ALTER TABLE audit_read_action ENABLE TRIGGER audit_read_action_refuse_change");
+
+        assertOnly(list, "rule 3");
+    }
+
+    /** Code review round 2, suggestion 2: a class A table that keeps only its TRUNCATE trigger. */
+    @Test
+    void rule3AClassATableWithOnlyItsTruncateTrigger() {
+        ClassBList list = buildTheValidFixture();
+        owner.sql("DROP TRIGGER audit_read_action_refuse_change ON audit_read_action")
+                .update();
+        undo.add("CREATE TRIGGER audit_read_action_refuse_change BEFORE UPDATE OR DELETE ON audit_read_action"
+                + " FOR EACH ROW EXECUTE FUNCTION labplatform_refuse_change('labplatform.audit_read_action_change')");
+
+        assertOnly(list, "rule 3");
+    }
+
+    /** Confirm reading of code review round 2, suggestion 3: a class A row trigger with a WHEN clause never fires. */
+    @Test
+    void rule3AClassATableWhoseRowTriggerHasAWhenClause() {
+        ClassBList list = buildTheValidFixture();
+        String original = "CREATE TRIGGER audit_read_action_refuse_change BEFORE UPDATE OR DELETE ON audit_read_action"
+                + " FOR EACH ROW EXECUTE FUNCTION labplatform_refuse_change('labplatform.audit_read_action_change')";
+        owner.sql("DROP TRIGGER audit_read_action_refuse_change ON audit_read_action")
+                .update();
+        undo.add(original);
+        owner.sql("CREATE TRIGGER audit_read_action_refuse_change BEFORE UPDATE OR DELETE ON audit_read_action"
+                        + " FOR EACH ROW WHEN (false)"
+                        + " EXECUTE FUNCTION labplatform_refuse_change('labplatform.audit_read_action_change')")
+                .update();
+        undo.add("DROP TRIGGER audit_read_action_refuse_change ON audit_read_action");
+
+        assertOnly(list, "rule 3");
+    }
+
+    /** Confirm reading of code review round 2, suggestion 3: a class A trigger enabled ALWAYS keeps every rule. */
+    @Test
+    void aClassATableWhoseTriggerIsEnabledAlwaysKeepsEveryRule() {
+        ClassBList list = buildTheValidFixture();
+        owner.sql("ALTER TABLE audit_read_action ENABLE ALWAYS TRIGGER audit_read_action_refuse_change")
+                .update();
+        undo.add("ALTER TABLE audit_read_action ENABLE TRIGGER audit_read_action_refuse_change");
+
+        assertThat(owner.sql("SELECT tgenabled::text FROM pg_trigger WHERE tgname = 'audit_read_action_refuse_change'")
+                        .query(String.class)
+                        .single())
+                .as("the planted state")
+                .isEqualTo("A");
+        assertThat(findings(list, AppendOnlyTables.NEITHER_A_NOR_B)).isEmpty();
+    }
+
+    /** Code review round 2, suggestion 2: a right on a class A table granted to the deployment login directly. */
+    @Test
+    void rule10ADirectGrantOnAClassATableToTheDeploymentLogin() {
+        ClassBList list = buildTheValidFixture();
+        owner.sql("GRANT UPDATE ON audit_read_action TO " + DEPLOY).update();
+        undo.add("REVOKE UPDATE ON audit_read_action FROM " + DEPLOY);
+
+        assertOnly(list, "rule 10");
+    }
+
+    /** Code review round 2, suggestion 1: a class A table holding a foreign key with ON DELETE CASCADE. */
+    @Test
+    void rule11AClassATableHoldingACascadingForeignKey() {
+        ClassBList list = buildTheValidFixture();
+        owner.sql("ALTER TABLE audit_read_action ADD COLUMN fixture_department uuid"
+                        + " REFERENCES department (id) ON DELETE CASCADE")
+                .update();
+        undo.add("ALTER TABLE audit_read_action DROP COLUMN fixture_department");
+
+        assertOnly(list, "rule 11");
+    }
+
     @Test
     void rule9ADerivedTableThatCarriesTheMarker() {
         ClassBList list = buildTheValidFixture();
@@ -383,7 +489,7 @@ class AppendOnlyTablesTest {
         return found;
     }
 
-    // ---- the nine rules ----
+    // ---- the eleven rules ----
 
     /** Every broken rule, each finding beginning "rule N:"; names and catalogue facts only. */
     static List<String> findings(ClassBList list, Map<String, String> neither) {
@@ -468,9 +574,69 @@ class AppendOnlyTablesTest {
                 findings.add("rule 3: class B table " + table + " carries labplatform_refuse_change()");
             }
         }
+        // Every class A table carries both triggers, enabled and unconditional (code review round 2, suggestion 2, and
+        // its confirm reading, suggestion 3): a row-level BEFORE UPDATE OR DELETE trigger and a statement-level BEFORE
+        // TRUNCATE trigger on labplatform_refuse_change().
         for (String table : AppendOnlyTables.CLASS_A) {
-            if (refuseChangeTriggers(table) == 0) {
-                findings.add("rule 3: class A table " + table + " does not carry labplatform_refuse_change()");
+            if (classATriggers(table, ROW_UPDATE_DELETE) == 0) {
+                findings.add("rule 3: class A table " + table
+                        + " has no enabled row-level BEFORE UPDATE OR DELETE trigger on labplatform_refuse_change()");
+            }
+            if (classATriggers(table, STATEMENT_TRUNCATE) == 0) {
+                findings.add("rule 3: class A table " + table
+                        + " has no enabled statement-level BEFORE TRUNCATE trigger on labplatform_refuse_change()");
+            }
+        }
+
+        // 10. Class A grants (the privacy review of unit M4-C1a, round 3, note 4): every role the deployment login and
+        // the group reach (as rule 2a walks them), and the synthetic-reset login by what it inherits (code review round
+        // 2, suggestion 2), holds exactly SELECT on every class A table, plus INSERT where the table is listed as
+        // insertable, and nothing else, so a later audit table created under the default privileges is red until its
+        // migration revokes the rest.
+        Set<String> classARoles = new LinkedHashSet<>(deploymentReach);
+        classARoles.add(RUNTIME);
+        for (String table : AppendOnlyTables.CLASS_A) {
+            if (relkind(table) == null) {
+                findings.add("rule 10: class A table " + table + " does not exist");
+                continue;
+            }
+            Set<String> expected =
+                    CLASS_A_INSERTABLE.containsKey(table) ? Set.of("SELECT", "INSERT") : Set.of("SELECT");
+            for (String role : classARoles) {
+                for (String privilege : List.of(
+                        "SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN")) {
+                    if (privilege(role, table, privilege) != expected.contains(privilege)) {
+                        findings.add("rule 10: " + role + (expected.contains(privilege) ? " lacks " : " holds ")
+                                + privilege + " on class A table " + table);
+                    }
+                }
+                for (String column : List.of("INSERT", "UPDATE", "REFERENCES")) {
+                    if (!expected.contains(column)
+                            && owner.sql("SELECT has_any_column_privilege(:role, to_regclass(:t), :p)")
+                                    .param("role", role)
+                                    .param("t", "public." + table)
+                                    .param("p", column)
+                                    .query(Boolean.class)
+                                    .single()) {
+                        findings.add("rule 10: " + role + " holds column " + column + " on class A table " + table);
+                    }
+                }
+            }
+        }
+
+        // 11. Referential actions of every foreign key a class A table holds: NO ACTION or RESTRICT (code review round
+        // 2, suggestion 1). A cascading action runs as the owner of the table that holds the key, and any role can
+        // switch the trigger's setting on, so a cascade would pass the trigger.
+        for (String table : AppendOnlyTables.CLASS_A) {
+            for (String key : owner.sql("""
+                            SELECT conname || ' ' || confdeltype::text || confupdtype::text FROM pg_constraint
+                             WHERE contype = 'f' AND conrelid = to_regclass(:t)
+                               AND (confdeltype NOT IN ('a', 'r') OR confupdtype NOT IN ('a', 'r'))
+                            """)
+                    .param("t", "public." + table)
+                    .query(String.class)
+                    .list()) {
+                findings.add("rule 11: class A table " + table + " has the referential action " + key);
             }
         }
 
@@ -651,6 +817,28 @@ class AppendOnlyTablesTest {
                 .query(String.class)
                 .optional()
                 .orElse(null);
+    }
+
+    /** pg_trigger.tgtype: row-level (1), BEFORE (2), DELETE (8) and UPDATE (16). */
+    private static final String ROW_UPDATE_DELETE =
+            "(t.tgtype & 1) = 1 AND (t.tgtype & 2) = 2 AND (t.tgtype & 24) = 24";
+
+    /** pg_trigger.tgtype: statement-level (no 1), BEFORE (2), TRUNCATE (32). */
+    private static final String STATEMENT_TRUNCATE =
+            "(t.tgtype & 1) = 0 AND (t.tgtype & 2) = 2 AND (t.tgtype & 32) = 32";
+
+    /**
+     * Triggers of {@code table} on labplatform_refuse_change() of the given kind that always fire in normal operation:
+     * enabled ({@code tgenabled} 'O', or 'A' for always, which also fires under a replica session; 'R' and 'D' do not
+     * fire normally) and with no {@code WHEN} condition (confirm reading of code review round 2, suggestion 3).
+     */
+    private static long classATriggers(String table, String kind) {
+        return owner.sql("SELECT count(*) FROM pg_trigger t WHERE t.tgrelid = to_regclass(:t)"
+                        + " AND t.tgfoid = 'public.labplatform_refuse_change()'::regprocedure"
+                        + " AND t.tgenabled IN ('O', 'A') AND t.tgqual IS NULL AND " + kind)
+                .param("t", "public." + table)
+                .query(Long.class)
+                .single();
     }
 
     private static long refuseChangeTriggers(String table) {

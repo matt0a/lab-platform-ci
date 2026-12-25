@@ -7,10 +7,12 @@ import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.DepartmentFile;
 import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.FormVersion;
 import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.ReleaseFile;
 import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.TestFile;
+import gy.gov.moh.nphrl.labplatform.config.internal.ImportProfileReader.ProfileFile;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
 import gy.gov.moh.nphrl.labplatform.shared.SyntheticProfiles;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -23,6 +25,7 @@ import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.core.env.Environment;
 import org.springframework.core.io.ResourceLoader;
+import org.springframework.core.io.support.ResourcePatternResolver;
 import org.springframework.core.io.support.ResourcePatternUtils;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -60,6 +63,16 @@ import org.springframework.transaction.support.TransactionTemplate;
  *       {@code afterSingletonsInstantiated}, whose bean definition is registered before any scanned component, and the
  *       early-event buffer is closed before singletons are created (Erratum 1 to 5e, E16). The run-time proof is
  *       {@code ReferenceReleaseLoaderIT}'s first case.
+ *   <li>Since M6.4 the same path also projects the organism list ({@code reference/organisms.json}) onto
+ *       {@code organism_group} and {@code organism} ({@link OrganismProjection}) and the resistance markers
+ *       ({@code reference/markers.json}) onto {@code resistance_marker} and, one complete set per release,
+ *       {@code resistance_marker_group} ({@link MarkerProjection}); organisms load before markers. Since M6.4b every
+ *       release file's references to another code list are checked first by the one shared reference check
+ *       ({@link ReferenceReleaseLoader}, over the declared table {@link ReferenceFields}). Stable rows are never deleted, as above.
+ *   <li>Since M6.5, after the projection and in the same transaction, the start-up form check
+ *       ({@link #checkFormsAgainstReleases}): every organism of every version of every test with an isolates field in
+ *       its department's file is in the current organism release, or the start fails with a fixed message naming the
+ *       form, the version and the code.
  *   <li>Idempotent: a restart with unchanged files writes nothing (no new rows, no version increments, no release and no
  *       audit row).
  * </ul>
@@ -85,6 +98,7 @@ class ConfigLoader implements SmartInitializingSingleton {
     private final ConfigCatalog catalog;
     private final ReferenceReleaseLoader releaseLoader;
     private final TransactionTemplate transaction;
+    private final ImportProfilesCatalog importProfiles;
 
     ConfigLoader(
             ConfigProperties properties,
@@ -94,7 +108,8 @@ class ConfigLoader implements SmartInitializingSingleton {
             FormSchemaRepository schemas,
             ConfigCatalog catalog,
             ReferenceReleaseLoader releaseLoader,
-            PlatformTransactionManager transactionManager) {
+            PlatformTransactionManager transactionManager,
+            ImportProfilesCatalog importProfiles) {
         this.properties = properties;
         this.resourceLoader = resourceLoader;
         this.departments = departments;
@@ -103,6 +118,7 @@ class ConfigLoader implements SmartInitializingSingleton {
         this.catalog = catalog;
         this.releaseLoader = releaseLoader;
         this.transaction = new TransactionTemplate(transactionManager);
+        this.importProfiles = importProfiles;
     }
 
     @Override
@@ -116,10 +132,15 @@ class ConfigLoader implements SmartInitializingSingleton {
      * @throws ConfigLoadException if the files are invalid or contradict the database (nothing is written)
      */
     LoadSummary load() {
-        ConfigFiles files = new ConfigFileReader(
-                        ResourcePatternUtils.getResourcePatternResolver(resourceLoader), properties.location())
-                .read();
-        LoadSummary summary = AccessContextHolder.callInSystemScope(SCOPE_REASON, () -> write(files));
+        ResourcePatternResolver resolver = ResourcePatternUtils.getResourcePatternResolver(resourceLoader);
+        ConfigFiles files = new ConfigFileReader(resolver, properties.location()).read();
+        // Stage 5, S5.4: the import profiles are checked against the files before anything is written.
+        List<ProfileFile> profiles = new ImportProfileReader(resolver, properties.location()).read(files);
+        LoadSummary summary = AccessContextHolder.callInSystemScope(SCOPE_REASON, () -> {
+            LoadSummary written = write(files);
+            installImportProfiles(files, profiles);
+            return written;
+        });
         catalog.replace(files);
         log.info(
                 "Department configuration loaded: {} departments, {} tests ({} new), {} new form schema versions,"
@@ -141,6 +162,26 @@ class ConfigLoader implements SmartInitializingSingleton {
      */
     LoadSummary write(ConfigFiles files) {
         return Objects.requireNonNull(transaction.execute(status -> writeInTransaction(files)));
+    }
+
+    /**
+     * Resolves the department and test ids of the configured tests (written just before, in the same system scope) and
+     * installs the checked import profiles with them (S5.4), so that a lookup at request time reads no database.
+     */
+    private void installImportProfiles(ConfigFiles files, List<ProfileFile> profiles) {
+        Map<String, UUID> departmentIds = new HashMap<>();
+        Map<String, UUID> testIds = new HashMap<>();
+        transaction.executeWithoutResult(status -> {
+            for (DepartmentFile file : files.departments()) {
+                Department department = departments.findByCode(file.code()).orElseThrow();
+                departmentIds.put(file.code(), department.getId());
+                for (TestFile test : file.tests()) {
+                    tests.findByDepartmentIdAndCode(department.getId(), test.code())
+                            .ifPresent(stored -> testIds.put(file.code() + "/" + test.code(), stored.getId()));
+                }
+            }
+        });
+        importProfiles.install(profiles, files, departmentIds, testIds);
     }
 
     private LoadSummary writeInTransaction(ConfigFiles files) {
@@ -179,8 +220,8 @@ class ConfigLoader implements SmartInitializingSingleton {
         // written count is the distinct rows the path created, updated or restored across every release it processed
         // (5e (a), "What the start reports").
         ReferenceReleaseLoader.Loaded loaded = releaseLoader.load(files, now);
-        // Stage 6, M6.5, after the projection: every published form version with isolates against the current
-        // organism and antibiotic releases.
+        // Stage 6, M6.5, after the projection: every form version of every test in the files with an isolates field
+        // against the current organism and antibiotic releases (what it leaves out: the method's note).
         checkFormsAgainstReleases(files, isolateTests);
         int facilitiesWritten = loaded.written()
                 .getOrDefault(ReferenceKind.FACILITIES, Set.of())
@@ -203,12 +244,22 @@ class ConfigLoader implements SmartInitializingSingleton {
     private record IsolateTest(String department, TestDefinition test, TestFile file) {}
 
     /**
-     * Stage 6, step M6.5, after the projection of the reference releases: every organism code of every published form
-     * version of a test with isolates is in the current organism release, and every antibiotic on a panel of those
-     * versions is in the current antibiotic release. It covers the isolates written before migration R5's key ("the
-     * organism key on isolates", added {@code NOT VALID}, never validated by a migration): result entry and the seed
-     * take an isolate's organism code from a form version only, so a form version's list inside the organism list puts
-     * every such code there too. Checked on the files the load read, which are the published versions.
+     * Stage 6, step M6.5, after the projection of the reference releases: every organism code of every form version of
+     * every test that is in its department's file with an isolates field is in the current organism release, and every
+     * antibiotic on a panel of those versions is in the current antibiotic release. Those versions include every stored
+     * version of such a test, because {@link #writeVersions} refuses a stored version whose files are missing. It covers
+     * the isolates written before migration R5's key ("the organism key on isolates", added {@code NOT VALID}, never
+     * validated by a migration): result entry and the seed take an isolate's organism code from a form version only, so
+     * a form version's list inside the organism list puts every such code there too.
+     *
+     * <p>What it does not cover: a stored test that was dropped from its department's file (instead of retired), or
+     * whose file lost its isolates field, keeps its stored versions and its isolates outside this check, and nothing
+     * refuses that at start (register item 141, to be decided in the next erratum to plan section 5e).
+     *
+     * <p>The antibiotic half is defence in depth and cannot be reached through the files today: the department files'
+     * reading ({@code ConfigFileReader}) already refuses a missing antibiotic list ({@code antibiotics()}) and, in every
+     * form version, any antibiotic on a panel, an exclusion or the urine-only list that is not a row of the current
+     * antibiotic list ({@code ANTIBIOTIC_UNKNOWN}), before this load starts. It stays in case that reading changes.
      */
     private void checkFormsAgainstReleases(ConfigFiles files, List<IsolateTest> isolateTests) {
         if (isolateTests.isEmpty()) {
@@ -259,10 +310,19 @@ class ConfigLoader implements SmartInitializingSingleton {
     private static ReleaseFile currentRelease(ConfigFiles files, ReferenceKind kind) {
         List<ReleaseFile> releases = files.releases(kind);
         if (releases.isEmpty()) {
-            throw new ConfigLoadException("A published form version holds isolates, but the " + kind.fileStem()
-                    + " list has no release: " + ReferenceReleaseReader.currentFile(kind) + " is missing.");
+            throw new ConfigLoadException(noRelease(kind));
         }
         return releases.getLast();
+    }
+
+    /**
+     * A form version holds isolates but {@code kind}'s list has no release (M6.5). Reachable for organisms (a tree
+     * without {@code reference/organisms.json}); for antibiotics the files' reading refuses first (see
+     * {@link #checkFormsAgainstReleases}).
+     */
+    static String noRelease(ReferenceKind kind) {
+        return "A published form version holds isolates, but the " + kind.fileStem() + " list has no release: "
+                + ReferenceReleaseReader.currentFile(kind) + " is missing.";
     }
 
     /** A published form version lists an organism the current organism release does not hold (M6.5). */

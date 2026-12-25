@@ -551,7 +551,10 @@ class ClinicalSeedIT {
                                 + " results, 0 result components, 0 result isolates, 0 susceptibility results, then"
                                 + " wrote " + patients
                                 + " patients, " + samples
-                                + " samples, " + results + " results; micro: deleted \\d+ patients, \\d+ samples, \\d+"
+                                + " samples, " + results + " results;"
+                                // Stage 5, S5.3: the imports component's reset (no load here) comes between them.
+                                + " imports: deleted 0 staged rows, 0 loads, then wrote 0 loads;"
+                                + " micro: deleted \\d+ patients, \\d+ samples, \\d+"
                                 // S3b.13 U4b: the seed writes susceptibility results, so the reset deletes the
                                 // previous run's (a positive number) and the seed reports those it wrote.
                                 + " cultures, \\d+ isolates, 0 result components, [1-9]\\d* susceptibility results,"

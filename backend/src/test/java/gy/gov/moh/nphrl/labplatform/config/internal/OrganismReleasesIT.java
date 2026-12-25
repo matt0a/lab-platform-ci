@@ -322,8 +322,10 @@ class OrganismReleasesIT extends DepartmentIsolationIT {
     /**
      * A code is never dropped: a release that leaves out a code the release before it holds is refused with the fixed
      * message; nothing is written. As Erratum 2 to 5e, E37 says, the dropped code is one no other shipped file names:
-     * release 2 adds the test-only organism {@code TST_ORGANISM}, release 3 leaves it out (the culture forms name all 23
-     * shipped codes, and from M6.5 a form code missing from the organism release is refused when the files are read).
+     * release 2 adds the test-only organism {@code TST_ORGANISM}, release 3 leaves it out. The culture forms name all 23
+     * shipped codes; a release dropping one of them would meet this same leave-out check first (the ordered path runs
+     * it before the projection), and without it the loader's start-up form check of M6.5, which runs after the
+     * projection, would refuse it; a code no form names keeps the case on the leave-out check alone.
      */
     @Test
     void aReleaseThatLeavesOutAnOrganismIsRefused(@TempDir Path temp) {
@@ -368,6 +370,29 @@ class OrganismReleasesIT extends DepartmentIsolationIT {
 
         assertThat(organisms.find("ESCHERICHIA_COLI").orElseThrow().kind()).isEqualTo(Organisms.Kind.SPECIES);
         assertThat(releaseNumbers(ReferenceKind.ORGANISMS)).containsExactly(1);
+    }
+
+    /**
+     * The parsers' length limit ({@link ReferenceReleaseReader#TEXT_LIMIT}, unit M6-U2a's code review, round 1,
+     * suggestion 6) is R4's: each of the three CHECKs that bound a name or label holds that same limit, read from the
+     * catalogue of this database, so a later migration that changes one turns this red instead of letting a file pass
+     * the parser and fail at the row.
+     */
+    @Test
+    void theParsersLengthLimitIsTheLimitOfR4sChecks() {
+        assertThat(jdbc.sql("""
+                                SELECT conname || '|' || pg_get_constraintdef(oid) FROM pg_constraint
+                                 WHERE conname IN ('organism_name_check', 'resistance_marker_label_check',
+                                                   'resistance_marker_standard_name_check')
+                                 ORDER BY conname
+                                """).query(String.class).list())
+                .containsExactly(
+                        "organism_name_check|CHECK (((btrim(name) <> ''::text) AND (length(name) <= "
+                                + ReferenceReleaseReader.TEXT_LIMIT + ")))",
+                        "resistance_marker_label_check|CHECK (((btrim(label) <> ''::text) AND (length(label) <= "
+                                + ReferenceReleaseReader.TEXT_LIMIT + ")))",
+                        "resistance_marker_standard_name_check|CHECK (((btrim(standard_name) <> ''::text) AND"
+                                + " (length(standard_name) <= " + ReferenceReleaseReader.TEXT_LIMIT + ")))");
     }
 
     // ---- references between code lists (step M6.4b; Erratum 1 to 5e, E22) ----

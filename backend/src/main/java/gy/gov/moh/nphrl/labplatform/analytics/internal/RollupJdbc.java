@@ -27,7 +27,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * from the raw results, the progress markers, the key lists of the builds, the departments' rollup versions and the
  * per-save confirmations. Allow-listed for native SQL in {@code DataAccessArchitectureTest}; the rollup tables
  * ({@code daily_result_stats}, {@code rollup_build_progress}, {@code rollup_version}, {@code projection_ack}) have no
- * JPA entity and are written only here.
+ * JPA entity and are written only here; the one other statement on any of them is the retention purge of old
+ * {@code projection_ack} rows ({@code ProjectionAckRetention}, main-application plan M4.16a).
  *
  * <p><b>Scoping.</b> Native SQL is not covered by the department filter, so every statement that reads or writes
  * department data carries {@code department_id = ANY(:allowed)}, where {@code allowed} is computed from the current

@@ -11,8 +11,10 @@
 -- the loader fills it later on the same start (Flyway runs during context refresh, the loader after it). A validated
 -- key would fail this migration. NOT VALID makes PostgreSQL check every new and changed row and leaves the existing
 -- rows unchecked. The existing rows are covered instead by the loader's start-up check (every organism code of every
--- published culture form version is in the current organism release, and the seed and result entry write only codes
--- of a form version) and by OrganismKeyIT's count of isolates whose code has no organism row.
+-- version of every test that is in its department's file with an isolates field, culture today, is in the current
+-- organism release, and the seed and result entry write only codes of a form version); a stored test dropped from its
+-- file is outside that check (register item 141). A count of isolates whose code has no organism row runs in the tests
+-- only (OrganismKeyIT, OrganismKeyMigrationIT), never on a real database (register item 139).
 --
 -- ON DELETE RESTRICT, as every key of the schema: an organism row is never deleted (a code is retired by a release,
 -- never dropped). No index is added for the key: organisms are never deleted and their code never changes, so the key's
@@ -27,4 +29,5 @@ ALTER TABLE result_isolate
 COMMENT ON CONSTRAINT result_isolate_organism_fk ON result_isolate IS
     'The isolate names an organism of the organism list (organism.code; plan stage 6, M6.5). NOT VALID on purpose: '
     'it checks every new and changed row; rows written before the organism list existed are covered by the '
-    'loader''s start-up check of the published culture forms. Never validated by a migration.';
+    'loader''s start-up check of the culture form versions in the configuration files. Never validated by a '
+    'migration.';

@@ -17,6 +17,10 @@ import org.junit.jupiter.api.Test;
  * <p>The cross-kind row ("Release k of stem names code in field, which is not a code of target list") came with its
  * method in step M6.4b, which built that check (Erratum 1, E22), with E5's two further fixed arguments: field
  * {@code eligibleGroups}, target list {@code organism groups}.
+ *
+ * <p>Unit M6-U2a's code review (round 1, suggestion 9) added the rows of M6.4's kind change and M6.5's form check, and
+ * the refusals its suggestions 6 and 7 added; each is filled with the literal arguments written in its row (test-only
+ * codes where a code is not the shipped one).
  */
 class ReferenceReleaseMessagesTest {
 
@@ -225,6 +229,53 @@ class ReferenceReleaseMessagesTest {
                         KIND, 2, CODE, "eligibleGroups", ReferenceFields.TargetList.ORGANISM_GROUP))
                 .isEqualTo("Release 2 of markers names ESBL in eligibleGroups, which is not a code of organism"
                         + " groups.");
+    }
+
+    // ---- the messages of M6.4 and M6.5 that were compared only with their own methods (unit M6-U2a's code review,
+    // round 1, suggestion 9), and the two refusals that review added (suggestions 6 and 7) ----
+
+    @Test
+    void aReleaseThatChangesAnOrganismsKind() {
+        assertThat(OrganismProjection.kindChanged(2, "ESCHERICHIA_COLI"))
+                .isEqualTo("Release 2 of organisms changes the kind of organism ESCHERICHIA_COLI. An organism's kind"
+                        + " never changes: list it under a new code, and name that code in replacedBy.");
+    }
+
+    @Test
+    void aFormVersionListingAnOrganismOutsideTheCurrentRelease() {
+        assertThat(ConfigLoader.formOrganismMissing("micro", "culture", 4, "TST_ORGANISM", 2))
+                .isEqualTo("Form version 4 of department micro, test culture, lists organism TST_ORGANISM, which is"
+                        + " not in release 2 of organisms, the current organism list. Every organism of a published"
+                        + " form version needs its code in the organism list: add it in a new release.");
+    }
+
+    @Test
+    void aFormVersionWithAnAntibioticOutsideTheCurrentRelease() {
+        assertThat(ConfigLoader.formAntibioticMissing("micro", "culture", 4, "TST", 2))
+                .isEqualTo("Form version 4 of department micro, test culture, has antibiotic TST on a panel, which is"
+                        + " not in release 2 of antibiotics, the current antibiotic list. Every antibiotic of a"
+                        + " published form version needs its code in the antibiotic list: add it in a new release.");
+    }
+
+    @Test
+    void aFormVersionWithIsolatesWhenTheOrganismListHasNoRelease() {
+        assertThat(ConfigLoader.noRelease(ReferenceKind.ORGANISMS))
+                .isEqualTo("A published form version holds isolates, but the organisms list has no release:"
+                        + " reference/organisms.json is missing.");
+    }
+
+    @Test
+    void aNameOrLabelOverTheLimit() {
+        assertThat(ReferenceReleaseReader.textTooLong(PATH, "/markers/1/label"))
+                .isEqualTo(
+                        "A name or label is longer than 200 characters in reference/markers.json: /markers/1/label.");
+    }
+
+    @Test
+    void anOrganismThatNamesItselfInReplacedBy() {
+        assertThat(OrganismReleaseFile.replacedBySelf("TST_ORGANISM", "reference/organisms.json"))
+                .isEqualTo("Organism TST_ORGANISM names itself in replacedBy in reference/organisms.json: a code is"
+                        + " replaced by another code.");
     }
 
     @Test

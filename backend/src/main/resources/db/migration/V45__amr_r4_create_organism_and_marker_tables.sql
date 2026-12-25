@@ -18,7 +18,7 @@
 --     release's set.
 --
 -- Reference data, not department-owned (no department_id), and no patient data. Plain reference data only: no column
--- ranks antibiotics, names one as a choice or gives advice (D51, D71, D73, D75); display_order is the reviewed file's
+-- ranks antibiotics, names one as a choice or gives advice (D51, D71, D73, D75); display_order is the release file's
 -- order, never a ranking. These tables are empty when this migration runs, so no constraint here checks existing rows.
 --
 -- A code that names a code of another list (an organism's group_code and replaced_by, a membership's marker_code and

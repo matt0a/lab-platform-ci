@@ -20,7 +20,8 @@
  *   <li><b>A finished job's outcome (M2.5a).</b> The completion stores the handler's {@code JobOutcome} code in
  *       {@code outcome_code} (null for {@code done()}) and clears {@code last_error}. A kind has at most 60 characters,
  *       so that the scope reason {@code "job-" + kind} (M2.6) fits 64.
- *   <li><b>Running a job (M2.6).</b> {@code internal.JobRunner} claims a batch and runs each job in a department task
+ *   <li><b>Running a job (M2.6).</b> {@code internal.JobRunner} claims each job of a batch alone, just before it runs
+ *       (plan S5.J), and runs each job in a department task
  *       scope of the job's department, with the reason {@code "job-" + kind}, holding exactly the handler's declared
  *       permission set (department-level, copied at startup), in a transaction of its own. A handler that throws or
  *       returns null is retried after 30 s, 2 min, 10 min, then 1 h, and given up at the attempt limit; a job without a
@@ -29,7 +30,9 @@
  *       {@code labplatform.jobs.poll-interval} (a fixed delay), only while {@code labplatform.jobs.worker.enabled} is
  *       true, and survives a run that throws (an {@code Error} included), logging the class name only.
  *       {@code internal.JobMaintenance} purges, once a day ({@code labplatform.jobs.purge-cron}), {@code DONE} rows
- *       older than 7 days and {@code FAILED} rows older than 30 days, in every department, logging counts only.
+ *       older than 7 days and {@code FAILED} rows older than 30 days, in every department, logging counts only; from
+ *       main-application step M4.16a it records each of the two deletions in the audit log ({@code RETENTION_PURGED},
+ *       targets {@code jobs-done} and {@code jobs-failed}) in the purge's transaction.
  *       Neither keeping time can be set above 90 days, and the purge may be switched off only in the {@code test} or
  *       the {@code ci} profile, each alone (Amendment 18); lazy initialisation does not switch that check off. A
  *       finished job is removed by the next purge that succeeds after its keeping time has passed, so a purge that

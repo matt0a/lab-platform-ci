@@ -1,6 +1,12 @@
 package gy.gov.moh.nphrl.labplatform.results.internal;
 
+import gy.gov.moh.nphrl.labplatform.identity.Audited;
 import gy.gov.moh.nphrl.labplatform.identity.IdempotentCreates;
+import gy.gov.moh.nphrl.labplatform.identity.ReadAudit;
+import gy.gov.moh.nphrl.labplatform.identity.ReadAuditExempt;
+import gy.gov.moh.nphrl.labplatform.identity.ReadFilters;
+import gy.gov.moh.nphrl.labplatform.identity.ReadKind;
+import gy.gov.moh.nphrl.labplatform.identity.ReadPage;
 import gy.gov.moh.nphrl.labplatform.shared.ApiDocs;
 import gy.gov.moh.nphrl.labplatform.shared.JsonRequestReader;
 import gy.gov.moh.nphrl.labplatform.shared.KeysetCursor;
@@ -13,6 +19,8 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import java.io.InputStream;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -28,22 +36,40 @@ import org.springframework.web.bind.annotation.RestController;
  * Result entry and the results list (plan §2.4, step S1.8). {@code @PreAuthorize} is only a coarse gate (the
  * permission in at least one department); {@link ResultService} checks the department itself. Bodies are read by
  * {@link JsonRequestReader} and query parameters as text, so no submitted value reaches a log or an exception.
+ *
+ * <p>The list and the detail answer an audited answer (main-application plan, section 5d, step M4.6): each obtains it
+ * from {@link ReadAudit} after the service's transaction has ended, so the audit row has committed before any byte of
+ * a result is written. The create is not read-audited ({@link ReadAuditExempt}).
  */
 @RestController
 @RequestMapping("/api/v1/results")
 @Tag(name = "results", description = "Result entry and the results list")
 class ResultController {
 
+    /**
+     * Why the create is not read-audited; the same text is on {@code ReadAuditArchitectureTest}'s
+     * {@code READ_AUDIT_EXEMPT_ALLOW_LIST}.
+     */
+    static final String CREATE_EXEMPT =
+            "a create answers the record its caller has just saved, and a replay returns the"
+                    + " stored answer only to the caller who made it (IdempotentCreates); it reads no record of anyone else";
+
+    /** The days of a list row are Guyana dates. */
+    static final ZoneId GUYANA = ZoneId.of("America/Guyana");
+
     private final JsonRequestReader reader;
     private final ResultService service;
+    private final ReadAudit readAudit;
 
-    ResultController(JsonRequestReader reader, ResultService service) {
+    ResultController(JsonRequestReader reader, ResultService service, ReadAudit readAudit) {
         this.reader = reader;
         this.service = service;
+        this.readAudit = readAudit;
     }
 
     @PostMapping
     @PreAuthorize("hasAuthority('RESULT_ENTER')")
+    @ReadAuditExempt(CREATE_EXEMPT)
     @Operation(
             operationId = "createResult",
             summary = "Enter a result",
@@ -135,7 +161,7 @@ class ResultController {
             description = "The department does not exist or is not one of yours (the same answer in both cases), or"
                     + " the test is not one of the department's tests",
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
-    ResultPageResponse listResults(
+    Audited<ResultPageResponse> listResults(
             @Parameter(description = "Department code, e.g. serology", required = true)
                     @RequestParam(name = "department", required = false)
                     String department,
@@ -180,7 +206,34 @@ class ResultController {
                                     + " the same filters, sort and size. Omit for the first page")
                     @RequestParam(name = "cursor", required = false)
                     String cursor) {
-        return service.list(ResultListQuery.parse(department, test, from, to, status, page, size, sort, cursor));
+        ResultListQuery query = ResultListQuery.parse(department, test, from, to, status, page, size, sort, cursor);
+        ResultPageResponse answer = service.list(query);
+        return readAudit.list(ReadKind.RESULTS_LISTED, query.department(), filters(query), page(query), answer);
+    }
+
+    /**
+     * The list row's filters, from the parsed query the service was given (section 5d, (a), "The days of a list row"):
+     * the test and status codes, the Guyana date of {@code from}, and the Guyana date of the instant just before
+     * {@code to} ({@code to} is exclusive, so a {@code to} at Guyana midnight names the day before); each null when not
+     * sent.
+     */
+    static ReadFilters filters(ResultListQuery query) {
+        return new ReadFilters(
+                query.test(),
+                query.status() == null ? null : query.status().name(),
+                query.from() == null ? null : LocalDate.ofInstant(query.from(), GUYANA),
+                query.to() == null ? null : LocalDate.ofInstant(query.to().minusNanos(1), GUYANA));
+    }
+
+    /** Which page was served: the first (no cursor), or the page after or before the cursor's position. */
+    static ReadPage page(ResultListQuery query) {
+        if (query.cursor() == null) {
+            return ReadPage.FIRST;
+        }
+        return switch (query.cursor().direction()) {
+            case AFTER -> ReadPage.AFTER;
+            case BEFORE -> ReadPage.BEFORE;
+        };
     }
 
     @GetMapping("/{id}")
@@ -192,15 +245,16 @@ class ResultController {
     @ApiResponse(responseCode = "200", description = "The result")
     @ApiResponse(
             responseCode = "403",
-            description = "No permission to read results in the result's department",
+            description = "No permission to read results in any department",
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
     @ApiResponse(
             responseCode = "404",
-            description = "No such result in your departments (the same answer whether or not it exists elsewhere)",
+            description = "No such result in a department where you may read results (the same answer whether or not"
+                    + " it exists elsewhere)",
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
-    ResultResponse getResult(
+    Audited<ResultResponse> getResult(
             @Parameter(description = "Result id", schema = @Schema(type = "string", format = "uuid")) @PathVariable
                     String id) {
-        return service.get(id);
+        return readAudit.detail(ReadKind.RESULT_VIEWED, service.get(id));
     }
 }

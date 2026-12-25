@@ -113,7 +113,9 @@ import tools.jackson.databind.json.JsonMapper;
             // No background worker: tests drain the queue themselves (plan M2.7, Amendment 9).
             "labplatform.jobs.worker.enabled=false",
             // No daily purge in the middle of a test (a run may cross 03:30 Guyana time).
-            "labplatform.jobs.purge-cron=-"
+            "labplatform.jobs.purge-cron=-",
+            // No daily retention run in the middle of a test either (plan M4.16a; 03:45 Guyana time).
+            "labplatform.retention.cron=-"
         })
 @ActiveProfiles("ci")
 @AutoConfigureMockMvc

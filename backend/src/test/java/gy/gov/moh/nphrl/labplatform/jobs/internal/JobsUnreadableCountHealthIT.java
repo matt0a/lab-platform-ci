@@ -24,6 +24,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
@@ -65,9 +66,11 @@ class JobsUnreadableCountHealthIT {
                 JobsClock clock,
                 JobsProperties properties,
                 PlatformTransactionManager transactionManager,
-                PurgeSwitchGuard purgeSwitch) {
-            // The guard as the real bean receives it (unit M2-U3: the purge cannot be built before the guard ran).
-            return new JobMaintenance(jdbc, clock, properties, transactionManager, purgeSwitch) {
+                PurgeSwitchGuard purgeSwitch,
+                ApplicationEventPublisher events) {
+            // The guard as the real bean receives it (unit M2-U3: the purge cannot be built before the guard ran);
+            // the publisher of its audit events too (M4.16a).
+            return new JobMaintenance(jdbc, clock, properties, transactionManager, purgeSwitch, events) {
                 @Override
                 long recentFailures() {
                     Supplier<Throwable> failure = FAILURE.get();

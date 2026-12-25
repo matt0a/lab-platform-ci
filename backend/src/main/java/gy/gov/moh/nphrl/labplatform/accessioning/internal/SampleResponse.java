@@ -1,10 +1,20 @@
 package gy.gov.moh.nphrl.labplatform.accessioning.internal;
 
+import gy.gov.moh.nphrl.labplatform.shared.AuditedEntityType;
+import gy.gov.moh.nphrl.labplatform.shared.AuditedRecord;
+import gy.gov.moh.nphrl.labplatform.shared.PatientIdentifier;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.Instant;
 import java.util.UUID;
 
-/** A registered sample with its coded patient. {@link #toString()} leaves out the identifiers. */
+/**
+ * A registered sample with its coded patient. {@link #toString()} leaves out the identifiers.
+ *
+ * <p>An identified record (main-application plan, section 5d, step M4.6): its accession number and patient code carry
+ * {@link PatientIdentifier}, so the two reads answer it only inside an audited answer, and it states its own audit facts
+ * ({@link AuditedRecord}: its id, {@code SAMPLE}, its department's code). The create answers it to its own caller
+ * without a read audit ({@code @ReadAuditExempt} on {@code createSample}).
+ */
 @Schema(
         name = "Sample",
         description = "A registered sample with its coded patient",
@@ -25,12 +35,12 @@ import java.util.UUID;
 record SampleResponse(
         UUID id,
 
-        @Schema(description = "Accession number NPHRL-YYMMDD-NNNN")
+        @Schema(description = "Accession number NPHRL-YYMMDD-NNNN") @PatientIdentifier
         String accessionNo,
 
         @Schema(description = "Department code") String department,
 
-        @Schema(description = "Coded patient, e.g. P-7F3K9Q")
+        @Schema(description = "Coded patient, e.g. P-7F3K9Q") @PatientIdentifier
         String patientCode,
 
         @Schema(allowableValues = {"F", "M", "U"}) String sex,
@@ -55,7 +65,8 @@ record SampleResponse(
         SampleFacility facility,
 
         @Schema(description = "When the sample was registered")
-        Instant createdAt) {
+        Instant createdAt)
+        implements AuditedRecord {
 
     /**
      * The facility of a sample: code and display name (S3b.2).
@@ -87,6 +98,21 @@ record SampleResponse(
                 sample.getPriority().name(),
                 facility,
                 sample.getCreatedAt());
+    }
+
+    @Override
+    public UUID auditedEntityId() {
+        return id;
+    }
+
+    @Override
+    public AuditedEntityType auditedEntityType() {
+        return AuditedEntityType.SAMPLE;
+    }
+
+    @Override
+    public String auditedDepartmentCode() {
+        return department;
     }
 
     @Override

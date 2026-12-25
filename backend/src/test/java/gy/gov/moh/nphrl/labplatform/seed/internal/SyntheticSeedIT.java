@@ -432,7 +432,9 @@ class SyntheticSeedIT {
                 .containsPattern(
                         "Synthetic seed complete in \\d+ ms \\(anchor 2026-11-16, seed 20261116, cutoff 2026-11-17T04:00:00Z\\):"
                                 + " facilities: already present \\(3 made-up facilities\\), nothing written; clinical:"
-                                + " already present \\(\\d+ patients, \\d+ samples, \\d+ results\\), nothing written; micro:"
+                                + " already present \\(\\d+ patients, \\d+ samples, \\d+ results\\), nothing written;"
+                                // Stage 5, S5.3: the imports component seeds nothing and finds no synthetic load.
+                                + " imports: wrote 0 loads; micro:"
                                 // S3b.13 U4b: the Microbiology seed also counts its susceptibility results.
                                 + " already present \\(\\d+ patients, \\d+ samples, \\d+ cultures, \\d+ isolates,"
                                 + " [1-9]\\d* susceptibility results\\), nothing written; qc:"

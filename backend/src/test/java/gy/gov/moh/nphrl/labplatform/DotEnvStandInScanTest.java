@@ -120,7 +120,8 @@ import org.springframework.core.io.FileSystemResource;
  * contains any of the fragments is not seen: the scan guards against mistakes, not against deliberate evasion, and the
  * run-time check {@link ProfileFilesWithoutDotEnv#assertNothingFromDotEnv} in the five start files is the second line.
  * An unresolved profile source in a file that names neither {@code dev} nor {@code demo} (for example a profile
- * constant imported from another class) yields no start, so it is not seen today.
+ * constant imported from another class) yields no start, so it is not seen today, except through the constants
+ * {@link #PROFILE_CONSTANTS} lists by name ({@code DEMO_PROFILE}), which count as naming their profile.
  *
  * <p>The scan refuses a directory without {@code src/test/java} and {@code src/test/resources}, and it asserts how
  * much it read, so it cannot pass by scanning nothing. {@link #theScanFindsAPlantedStart} proves the same scanner
@@ -136,6 +137,13 @@ class DotEnvStandInScanTest {
 
     /** The profiles whose configuration file imports {@code .env}. */
     static final Set<String> DOT_ENV_PROFILES = Set.of("dev", "demo");
+
+    /**
+     * Constants that hold a profile this scan guards, by simple name, to the profile (code review of unit M4-C1a,
+     * round 1, suggestion 6): {@code SyntheticSeedRunner.DEMO_PROFILE}, qualified or not. A file that names one names
+     * its profile, as a literal would.
+     */
+    static final Map<String, String> PROFILE_CONSTANTS = Map.of("DEMO_PROFILE", "demo");
 
     static final String IMPORT = "spring.config.import";
     static final String LOCATION = "spring.config.location";
@@ -230,7 +238,12 @@ class DotEnvStandInScanTest {
             // start() builds its ci arguments in new ArrayList<>(List.of(...)) to append the extras of each test; the
             // literal names ci only. The file names dev and demo for its refused-start test, which is the start.
             "gy/gov/moh/nphrl/labplatform/qc/internal/QcBackfillStartupIT.java",
-            List.of("command-line profile argument (ci)"));
+            List.of("command-line profile argument (ci)"),
+            // Code review of unit M4-C1a, round 1, suggestion 6: the demo-profile case sets the profile constant on a
+            // MockEnvironment it hands to a SyntheticSeeder built by hand, never to an application; the file's only
+            // application start (its builder) runs the ci profile. Counted as a start since the constant names demo.
+            "gy/gov/moh/nphrl/labplatform/seed/internal/SeedResetAppendOnlyIT.java",
+            List.of("setActiveProfiles on an environment an application loads ()"));
 
     /**
      * Fragments of a profile key, compared in lower case. A literal holding one that is not a whole key or key=value
@@ -1215,6 +1228,40 @@ class DotEnvStandInScanTest {
         assertThatThrownBy(() -> scan(empty)).as("no src/test/resources").isInstanceOf(IllegalStateException.class);
     }
 
+    /**
+     * The demo profile's constant counts as naming demo (code review of unit M4-C1a, round 1, suggestion 6): a real
+     * start through {@code SyntheticSeedRunner.DEMO_PROFILE}, in a builder's {@code profiles(...)} or in a profile
+     * argument, is a start of demo; the constant held in a variable with no start is none.
+     */
+    @Test
+    void theScanFindsADemoStartThroughTheProfileConstant(@TempDir Path module) throws IOException {
+        plantJava(module, "BuilderProfileConstant", """
+                class BuilderProfileConstant {
+                    void start() { new SpringApplicationBuilder(Planted.class).profiles(SyntheticSeedRunner.DEMO_PROFILE).run(); }
+                }
+                """);
+        plantJava(module, "ArgumentProfileConstant", """
+                class ArgumentProfileConstant {
+                    void start() { application.run("--spring.profiles.active=" + SyntheticSeedRunner.DEMO_PROFILE); }
+                }
+                """);
+        plantJava(module, "ConstantWithoutStart", """
+                class ConstantWithoutStart {
+                    String profile = SyntheticSeedRunner.DEMO_PROFILE;
+                }
+                """);
+
+        Scan scan = scan(module);
+
+        String planted = "gy/gov/moh/nphrl/labplatform/planted/";
+        assertThat(scan.violations())
+                .containsOnlyKeys(planted + "BuilderProfileConstant.java", planted + "ArgumentProfileConstant.java");
+        assertThat(scan.violations().get(planted + "BuilderProfileConstant.java"))
+                .containsExactly("line 2: .profiles (demo, from a variable)");
+        assertThat(scan.violations().get(planted + "ArgumentProfileConstant.java"))
+                .containsExactly("line 2: command-line profile argument (demo, from a variable)");
+    }
+
     private static void plantJava(Path module, String name, String body) throws IOException {
         plantJavaAt(module, "gy/gov/moh/nphrl/labplatform/planted/" + name + ".java", body);
     }
@@ -1458,6 +1505,13 @@ class DotEnvStandInScanTest {
         List<String> literals = lexed.literals();
         Set<String> named = new TreeSet<>();
         literals.forEach(literal -> named.addAll(dotEnvProfiles(literal)));
+        // The demo profile's constant, by name (code review of unit M4-C1a, round 1, suggestion 6): a file that names
+        // it names demo, so an unresolved profile source in it counts as a start of demo, as the literal would.
+        PROFILE_CONSTANTS.forEach((constant, profile) -> {
+            if (Pattern.compile("\\b" + constant + "\\b").matcher(code).find()) {
+                named.add(profile);
+            }
+        });
         boolean configData = CONFIG_DATA_INITIALIZER.matcher(code).find();
 
         List<Finding> starts = new ArrayList<>();

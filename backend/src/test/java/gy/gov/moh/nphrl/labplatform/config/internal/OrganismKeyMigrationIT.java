@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import gy.gov.moh.nphrl.labplatform.LabPlatformApplication;
+import gy.gov.moh.nphrl.labplatform.MigrationVersions;
 import gy.gov.moh.nphrl.labplatform.testsupport.MigrationStateFixture;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -17,8 +18,10 @@ import org.springframework.dao.DataIntegrityViolationException;
 
 /**
  * Migration R5 ("the organism key on isolates") on a database that already holds isolates (main-application plan,
- * stage 6, step M6.5; 5e "Why R5 is NOT VALID"). A container of its own is migrated to the migration before R4 (the
- * facility release columns, R3), so it has no organism table; {@link MigrationStateFixture} writes isolates of every
+ * stage 6, step M6.5; 5e "Why R5 is NOT VALID"). A container of its own is migrated to R3 (the facility release
+ * columns), a migration numbered before R4 whatever numbers the merges give them (the case checks the order by the
+ * versions found from both descriptions, and that the database has no organism table), so it holds
+ * {@code result_isolate} and no organism table; {@link MigrationStateFixture} writes isolates of every
  * organism group, entered under culture versions 1 and 3. Then the application is started on it by hand: its Flyway
  * runs R4 and R5 while {@code organism} is still empty (the loader fills it later on the same start), which a validated
  * key would refuse.
@@ -34,13 +37,22 @@ import org.springframework.dao.DataIntegrityViolationException;
  */
 class OrganismKeyMigrationIT {
 
-    /** The migration before R4, by description (Amendment 27 (b): no migration is named by its number). */
+    /**
+     * R3, a migration numbered before R4, by description (Amendment 27 (b): no migration is named by its number). Named
+     * rather than derived as "the version just before R4": what the case needs is a schema with {@code result_isolate}
+     * and without {@code organism}, which any migration before R4 gives; the case checks both that R3's version is below
+     * R4's and that the table is absent, so a renumbering that broke either turns it red. A derived target would need a
+     * version-based entry into {@link MigrationStateFixture}, whose factories take descriptions only.
+     */
     private static final String BEFORE_ORGANISM_TABLES = "amr_r3_add_facility_kind_and_release";
 
     private static final String JWT_SECRET = "fake-test-only-organism-key-jwt-secret-000000000000";
 
     @Test
     void isolatesWrittenBeforeTheOrganismListSurviveTheKeyAndNewOnesAreChecked() {
+        assertThat(Long.parseLong(MigrationVersions.of(BEFORE_ORGANISM_TABLES)))
+                .as("R3 is numbered before R4")
+                .isLessThan(Long.parseLong(MigrationVersions.of(MigrationStateFixture.ORGANISM_TABLES)));
         try (MigrationStateFixture database = MigrationStateFixture.migratedTo(BEFORE_ORGANISM_TABLES)) {
             assertThat(database.hasTable("organism"))
                     .as("no organism table before R4")
