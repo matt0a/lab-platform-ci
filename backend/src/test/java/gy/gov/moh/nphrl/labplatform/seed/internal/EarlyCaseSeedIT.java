@@ -305,7 +305,7 @@ abstract class EarlyCaseSeedIT extends DepartmentIsolationIT {
         List<String> listed = Stream.of(EVENT_TIME, PROCESSING_TIME, START_UP_BOOKKEEPING, LIVE_ENTRY_ONLY)
                 .flatMap(List::stream)
                 .toList();
-        assertThat(listed).as("no column on two lists").doesNotHaveDuplicates().hasSize(44);
+        assertThat(listed).as("no column on two lists").doesNotHaveDuplicates().hasSize(45);
 
         List<String> columns = jdbc.sql("""
                         SELECT table_name || '.' || column_name FROM information_schema.columns
