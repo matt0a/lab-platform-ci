@@ -1,0 +1,9 @@
+labplatform:
+  note: ordinary
+---
+spring:
+  config:
+    activate:
+      on-profile: zz-inactive-profile
+  profiles:
+    include: zz-included-profile

@@ -1,0 +1,83 @@
+/*
+ * NPHRL design tokens: the single source of truth for colour, type, radius,
+ * shadow, motion and layout sizes. Values come from
+ * .claude/skills/ui-standards/reference.md; change them there first.
+ * Components use the Tailwind names mapped in src/index.css (bg-primary,
+ * text-muted, border-border) or these variables; never raw hex values.
+ * Light theme only for the MVP.
+ */
+:root {
+  color-scheme: light;
+
+  /* Colour */
+  --primary: #0f4c5c;
+  --primary-hover: #0b3b47;
+  --primary-subtle: #e7f0f2;
+  --on-primary: #ffffff;
+  --text: #1b1f23;
+  --muted: #57606a;
+  --border: #c9ced4;
+  --border-strong: #8c959f;
+  --border-subtle: #e5e8eb;
+  --surface: #ffffff;
+  --subtle: #f5f6f7;
+  --focus: #1f6feb;
+
+  /* Status colours: only for status, never decoration or category */
+  --success: #176f30;
+  --success-bg: #e6f4ea;
+  --warning: #8a5c00;
+  --warning-bg: #fff4d6;
+  --error: #b42318;
+  --error-bg: #fdecea;
+  --info: #0b5cad;
+  --info-bg: #e8f1fb;
+
+  /* Chart palette (Okabe-Ito based, all >= 3:1 on white) */
+  --chart-1: #0072b2;
+  --chart-2: #d55e00;
+  --chart-3: #009e73;
+  --chart-4: #cc79a7;
+  --chart-5: #b8860b;
+  --chart-6: #5e6a71;
+
+  /* Typography */
+  --font-sans: 'Public Sans Variable', 'Public Sans', Arial, sans-serif;
+  --text-xs: 0.75rem; /* 12px */
+  --text-xs--line-height: 1rem; /* 16px */
+  --text-sm: 0.875rem; /* 14px */
+  --text-sm--line-height: 1.25rem; /* 20px */
+  --text-base: 1rem; /* 16px */
+  --text-base--line-height: 1.5rem; /* 24px */
+  --text-lg: 1.25rem; /* 20px */
+  --text-lg--line-height: 1.75rem; /* 28px */
+  --text-xl: 1.5rem; /* 24px */
+  --text-xl--line-height: 2rem; /* 32px */
+  --text-2xl: 2rem; /* 32px */
+  --text-2xl--line-height: 2.5rem; /* 40px */
+  --font-weight-normal: 400;
+  --font-weight-semibold: 600;
+
+  /* Radius: never above 6px */
+  --radius-sm: 2px;
+  --radius: 4px;
+
+  /* Shadow: overlays only (menus, popovers, dialogs) */
+  --shadow-overlay: 0 4px 12px rgba(27, 31, 35, 0.12);
+
+  /* Motion: colour/background/border changes only */
+  --transition: 150ms ease-out;
+
+  /* Layout sizes */
+  --header-height: 56px;
+  --banner-height: 32px;
+  --nav-width: 240px;
+  --content-padding: 24px;
+  --form-max-width: 720px;
+  /* Room kept clear above the sticky form action bar when a field scrolls into view
+     (bar height plus a margin; WCAG 2.2 SC 2.4.11 Focus Not Obscured). */
+  --form-actions-clearance: 128px;
+  /* Room kept clear under a sticky table header when a row scrolls into view
+     (header height plus 8px; WCAG 2.2 SC 2.4.11 Focus Not Obscured). */
+  --table-header-clearance: 48px;
+}
