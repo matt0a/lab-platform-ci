@@ -993,6 +993,8 @@ describe('/admin/audit audit log', () => {
         'Results listed',
         'Result viewed',
         'Old audit records removed',
+        // M4.16a: the retention job's purges.
+        'Old working records removed',
       ])
     })
 

@@ -3,14 +3,23 @@ package gy.gov.moh.nphrl.labplatform.identity;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.AUDIT_READ;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.EXPORT;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.HUB_READ;
+import static gy.gov.moh.nphrl.labplatform.identity.Permission.IDENTIFIED_VIEW;
+import static gy.gov.moh.nphrl.labplatform.identity.Permission.IDENTITY_STORE_READ;
+import static gy.gov.moh.nphrl.labplatform.identity.Permission.IMPORT_ACCEPT;
+import static gy.gov.moh.nphrl.labplatform.identity.Permission.IMPORT_LOAD;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.QC_READ;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.RESTRICTED_DEPARTMENT_ACCESS;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.RESULT_ENTER;
 import static gy.gov.moh.nphrl.labplatform.identity.Permission.RESULT_READ;
+import static gy.gov.moh.nphrl.labplatform.identity.Permission.RESULT_VERIFY;
+import static gy.gov.moh.nphrl.labplatform.identity.Permission.USER_ADMIN;
 import static gy.gov.moh.nphrl.labplatform.identity.PermissionMatrixTest.ADMIN;
 import static gy.gov.moh.nphrl.labplatform.identity.PermissionMatrixTest.DATA_ENTRY;
+import static gy.gov.moh.nphrl.labplatform.identity.PermissionMatrixTest.DATA_ENTRY_ROLE;
 import static gy.gov.moh.nphrl.labplatform.identity.PermissionMatrixTest.DIRECTOR;
 import static gy.gov.moh.nphrl.labplatform.identity.PermissionMatrixTest.LAB_HEAD;
+import static gy.gov.moh.nphrl.labplatform.identity.PermissionMatrixTest.LAB_HEAD_ROLE;
+import static gy.gov.moh.nphrl.labplatform.identity.PermissionMatrixTest.SENIOR_SCIENTIST_ROLE;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -134,10 +143,37 @@ class EffectivePermissionsTest {
 
     // ---- mixed grants ----
 
+    /**
+     * Main-application plan M3.5 (D36): an Admin with a Data entry grant is a separation-of-duties conflict, so both
+     * sides are stripped and the reads kept: in the restricted department exactly Data entry's reads, no USER_ADMIN, no
+     * lab-data write anywhere. Before M3.5 this case pinned Data entry's full permissions there; that point (a mixed
+     * all-departments grant without RESTRICTED_DEPARTMENT_ACCESS) moved to the next test, with an all-departments role
+     * that holds no USER_ADMIN.
+     */
     @Test
-    void anAdminWithADataEntryGrantInTheRestrictedDepartmentHasExactlyDataEntrysPermissionsThere() {
+    void anAdminWithADataEntryGrantInTheRestrictedDepartmentKeepsOnlyTheReads() {
         AccessContext mixed = user(
                 AccessContext.Grant.allDepartments(ADMIN), AccessContext.Grant.inDepartment(RESTRICTED, DATA_ENTRY));
+
+        EnumSet<Permission> dataEntryReads = EnumSet.copyOf(DATA_ENTRY);
+        dataEntryReads.removeAll(SeparationOfDutiesTest.PLANNED_LAB_DATA_WRITES);
+        assertThat(mixed.permissionsIn(RESTRICTED)).isEqualTo(dataEntryReads);
+        assertThat(mixed.permissions()).doesNotContainAnyElementsOf(SeparationOfDutiesTest.PLANNED_LAB_DATA_WRITES);
+        assertThat(mixed.hasGlobalPermission(USER_ADMIN)).isFalse();
+        assertThat(mixed.permissionsIn(HAEM_CHEM)).isEqualTo(ADMIN_IN_DEPARTMENT);
+        assertThat(mixed.departmentIds()).containsExactlyInAnyOrder(HAEM_CHEM, SEROLOGY, RESTRICTED);
+        assertThat(mixed.hasGlobalPermission(AUDIT_READ))
+                .as("D55: the audit log is a read and stays")
+                .isTrue();
+        assertThat(mixed.allDepartments()).isFalse();
+    }
+
+    @Test
+    void anAllDepartmentsReaderWithADataEntryGrantInTheRestrictedDepartmentHasExactlyDataEntrysPermissionsThere() {
+        EnumSet<Permission> reader = EnumSet.copyOf(ADMIN);
+        reader.remove(USER_ADMIN);
+        AccessContext mixed = user(
+                AccessContext.Grant.allDepartments(reader), AccessContext.Grant.inDepartment(RESTRICTED, DATA_ENTRY));
 
         assertThat(mixed.permissionsIn(RESTRICTED)).isEqualTo(DATA_ENTRY);
         for (Permission permission : Permission.values()) {
@@ -386,6 +422,168 @@ class EffectivePermissionsTest {
         assertThat(system.hasGlobalPermission(AUDIT_READ)).isTrue();
     }
 
+    // ---- main-application plan M3.4: the identified view off, DEPARTMENT_ONLY and USER_ADMIN ----
+
+    /**
+     * No Lab head, Data entry or Senior scientist grant yields IDENTIFIED_VIEW in any department (the constant "off" of
+     * plan (e)), restricted or not, in the department's set, the union or the global set. Positive control: each grant
+     * really holds IDENTIFIED_VIEW, and the same grant's RESULT_VERIFY (Lab head, Senior scientist) or RESULT_ENTER
+     * (Data entry) does reach the department, so the absence is the switch, not a grant that passes nothing.
+     */
+    @Test
+    void noDepartmentRoleYieldsTheIdentifiedViewInAnyDepartment() {
+        for (Set<Permission> role : List.of(LAB_HEAD_ROLE, DATA_ENTRY_ROLE, SENIOR_SCIENTIST_ROLE)) {
+            assertThat(role).as("positive control: the role holds it").contains(IDENTIFIED_VIEW);
+            Permission passedThrough = role.contains(RESULT_VERIFY) ? RESULT_VERIFY : RESULT_ENTER;
+            for (UUID department : List.of(HAEM_CHEM, SEROLOGY, RESTRICTED)) {
+                AccessContext context = user(AccessContext.Grant.inDepartment(department, role));
+
+                assertThat(context.hasPermission(department, passedThrough))
+                        .as("positive control: %s reaches the department", passedThrough)
+                        .isTrue();
+                assertThat(context.permissionsIn(department)).doesNotContain(IDENTIFIED_VIEW);
+                assertThat(context.hasPermission(department, IDENTIFIED_VIEW)).isFalse();
+                assertThat(context.permissions()).doesNotContain(IDENTIFIED_VIEW);
+                assertThat(context.hasGlobalPermission(IDENTIFIED_VIEW)).isFalse();
+            }
+        }
+        AccessContext everyRoleEverywhere = user(
+                AccessContext.Grant.inDepartment(HAEM_CHEM, LAB_HEAD_ROLE),
+                AccessContext.Grant.inDepartment(SEROLOGY, SENIOR_SCIENTIST_ROLE),
+                AccessContext.Grant.inDepartment(RESTRICTED, DATA_ENTRY_ROLE));
+        assertThat(everyRoleEverywhere.permissions()).doesNotContain(IDENTIFIED_VIEW);
+        assertThat(everyRoleEverywhere.permissionsIn(HAEM_CHEM)).isEqualTo(LAB_HEAD);
+        assertThat(everyRoleEverywhere.permissionsIn(RESTRICTED)).isEqualTo(DATA_ENTRY);
+    }
+
+    /**
+     * An all-departments role holding IDENTIFIED_VIEW does not give it (DEPARTMENT_ONLY), nor does a grant holding it
+     * alone make any department visible. Positive control: the same grant's RESULT_READ is held in every unrestricted
+     * department.
+     */
+    @Test
+    void anAllDepartmentsRoleHoldingTheIdentifiedViewDoesNotGiveIt() {
+        AccessContext global = user(AccessContext.Grant.allDepartments(EnumSet.of(RESULT_READ, IDENTIFIED_VIEW)));
+
+        for (UUID department : List.of(HAEM_CHEM, SEROLOGY)) {
+            assertThat(global.hasPermission(department, RESULT_READ))
+                    .as("positive control")
+                    .isTrue();
+            assertThat(global.permissionsIn(department)).containsExactly(RESULT_READ);
+        }
+        assertThat(global.permissions()).containsExactly(RESULT_READ);
+        assertThat(global.hasGlobalPermission(IDENTIFIED_VIEW)).isFalse();
+
+        AccessContext onlyTheView = user(AccessContext.Grant.allDepartments(EnumSet.of(IDENTIFIED_VIEW)));
+        assertThat(onlyTheView.departmentIds()).isEmpty();
+        assertThat(onlyTheView.permissions()).isEmpty();
+        assertThat(onlyTheView.isWithheldByRestriction(RESTRICTED))
+                .as("a grant that gives nothing withholds nothing")
+                .isFalse();
+        AccessContext directorWithTheView =
+                user(AccessContext.Grant.allDepartments(withAlso(DIRECTOR, IDENTIFIED_VIEW)));
+        for (UUID department : List.of(HAEM_CHEM, SEROLOGY, RESTRICTED, UUID.randomUUID())) {
+            assertThat(directorWithTheView.permissionsIn(department)).isEqualTo(DIRECTOR_IN_DEPARTMENT);
+        }
+    }
+
+    /**
+     * The DEPARTMENT_ONLY rule on its own, behind the identified-view switch (which is off, so it would hide a broken
+     * rule until M3.8): with the switch on, an all-departments grant still never gives IDENTIFIED_VIEW, while a
+     * department grant does (the positive control).
+     */
+    @Test
+    void theDepartmentOnlyRuleHoldsOnItsOwnBehindTheSwitch() {
+        Set<Permission> withTheView = EnumSet.of(RESULT_READ, IDENTIFIED_VIEW);
+
+        assertThat(AccessContext.usable(AccessContext.Grant.allDepartments(withTheView), true))
+                .containsExactly(RESULT_READ);
+        assertThat(AccessContext.usable(AccessContext.Grant.inDepartment(SEROLOGY, withTheView), true))
+                .as("positive control")
+                .containsExactlyInAnyOrder(RESULT_READ, IDENTIFIED_VIEW);
+        assertThat(AccessContext.usable(AccessContext.Grant.inDepartment(SEROLOGY, withTheView)))
+                .as("the switch as shipped: off")
+                .containsExactly(RESULT_READ);
+    }
+
+    /**
+     * Stage 5 (plan section 5c (i), errata E50 and E51): the two import permissions are department-only, so one
+     * all-departments grant holding them and RESULT_READ gives RESULT_READ in an unrestricted department and neither
+     * import permission in any department, nor as an authority. Positive control: a department grant gives both there.
+     */
+    @Test
+    void anAllDepartmentsGrantNeverGivesTheImportPermissions() {
+        AccessContext wide =
+                user(AccessContext.Grant.allDepartments(EnumSet.of(IMPORT_LOAD, IMPORT_ACCEPT, RESULT_READ)));
+
+        assertThat(wide.hasPermission(SEROLOGY, RESULT_READ)).isTrue();
+        for (UUID department : List.of(HAEM_CHEM, SEROLOGY, RESTRICTED)) {
+            assertThat(wide.permissionsIn(department))
+                    .as("no import permission in %s", department)
+                    .doesNotContain(IMPORT_LOAD, IMPORT_ACCEPT);
+        }
+        assertThat(wide.hasPermission(IMPORT_LOAD)).isFalse();
+        assertThat(wide.hasPermission(IMPORT_ACCEPT)).isFalse();
+
+        AccessContext department =
+                user(AccessContext.Grant.inDepartment(SEROLOGY, EnumSet.of(IMPORT_LOAD, IMPORT_ACCEPT, RESULT_READ)));
+        assertThat(department.permissionsIn(SEROLOGY))
+                .as("positive control")
+                .containsExactlyInAnyOrder(IMPORT_LOAD, IMPORT_ACCEPT, RESULT_READ);
+    }
+
+    /**
+     * USER_ADMIN from a department grant is dropped (GLOBAL_ONLY): no global permission, no authority, nothing in the
+     * department, and a grant holding only it sees nothing. Positive control: the Admin's all-departments grant gives
+     * it, globally and as an authority, and still in no department's set.
+     */
+    @Test
+    void userAdminFromADepartmentGrantIsDropped() {
+        AccessContext departmentAdmin =
+                user(AccessContext.Grant.inDepartment(SEROLOGY, EnumSet.of(RESULT_READ, USER_ADMIN)));
+
+        assertThat(departmentAdmin.hasGlobalPermission(USER_ADMIN)).isFalse();
+        assertThat(departmentAdmin.hasPermission(USER_ADMIN)).isFalse();
+        assertThat(departmentAdmin.hasPermission(SEROLOGY, USER_ADMIN)).isFalse();
+        assertThat(departmentAdmin.permissionsIn(SEROLOGY)).containsExactly(RESULT_READ);
+        assertThatThrownBy(() -> departmentAdmin.requireGlobalPermission(USER_ADMIN))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThat(user(AccessContext.Grant.inDepartment(SEROLOGY, EnumSet.of(USER_ADMIN)))
+                        .departmentIds())
+                .as("a department grant holding only USER_ADMIN gives nothing")
+                .isEmpty();
+
+        assertThat(admin.hasGlobalPermission(USER_ADMIN)).as("positive control").isTrue();
+        assertThatCode(() -> admin.requireGlobalPermission(USER_ADMIN)).doesNotThrowAnyException();
+        assertThat(admin.hasPermission(USER_ADMIN)).isTrue();
+        for (UUID department : List.of(HAEM_CHEM, SEROLOGY)) {
+            assertThat(admin.permissionsIn(department)).doesNotContain(USER_ADMIN);
+        }
+        assertThat(director.hasGlobalPermission(USER_ADMIN)).isFalse();
+    }
+
+    /**
+     * M3.4: a department task never holds USER_ADMIN, IDENTITY_STORE_READ or IDENTIFIED_VIEW (DEPARTMENT_LEVEL).
+     * Positive control: RESULT_VERIFY, a new department permission, may be held by a task.
+     */
+    @Test
+    void aDepartmentTaskHoldsNeitherAdministrationNorTheIdentityStoreNorTheIdentifiedView() {
+        for (Permission refused : List.of(USER_ADMIN, IDENTITY_STORE_READ, IDENTIFIED_VIEW)) {
+            assertThat(Permission.DEPARTMENT_LEVEL).doesNotContain(refused);
+            assertThatThrownBy(() -> AccessContextHolder.runInDepartmentTask(
+                            SEROLOGY, "scope-test", Set.of(RESULT_READ, refused), () -> {}))
+                    .as("asking for %s", refused)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThat(AccessContextHolder.callInDepartmentTask(
+                        SEROLOGY,
+                        "scope-test",
+                        Set.of(RESULT_VERIFY),
+                        () -> AccessContextHolder.require().hasPermission(SEROLOGY, RESULT_VERIFY)))
+                .as("positive control")
+                .isTrue();
+    }
+
     @Test
     void theCatalogRefusesARestrictedDepartmentThatIsNotADepartment() {
         assertThatThrownBy(() -> new DepartmentCatalog(Set.of(HAEM_CHEM), Set.of(RESTRICTED)))
@@ -403,5 +601,11 @@ class EffectivePermissionsTest {
 
     private static AccessContext user(AccessContext.Grant... grants) {
         return AccessContext.forUser(UUID.randomUUID(), List.of(grants), CATALOG);
+    }
+
+    private static Set<Permission> withAlso(Set<Permission> permissions, Permission extra) {
+        EnumSet<Permission> copy = EnumSet.copyOf(permissions);
+        copy.add(extra);
+        return copy;
     }
 }

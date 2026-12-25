@@ -14,7 +14,13 @@ import {
 } from '@/test/dashboardBackend'
 import { jsonResponse, problem, resetSession, sentRequests, signIn } from '@/test/fakeApi'
 import { OFFSET_PAGE_REFUSED } from '@/test/fakeCursor'
-import { ME_FIXTURES, type SeededLogin } from '@/test/meFixtures'
+import {
+  ME_FIXTURES,
+  VIEWER_AND_ENTRY,
+  VIEWER_HAEM,
+  VIEWER_TWO_DEPARTMENTS,
+  type SeededLogin,
+} from '@/test/meFixtures'
 import { openNavGroup } from '@/test/navigation'
 import { renderRoute } from '@/test/renderRoute'
 import { resultFixture } from '@/test/entryBackend'
@@ -1469,6 +1475,31 @@ describe('/d/$dept dashboard', () => {
           name: 'No dashboard is set up for Haematology/Chemistry yet.',
         }),
       ).toBeVisible()
+      expect(screen.getByText("Use View results to see the department's results.")).toBeVisible()
+    })
+
+    it('gives a Viewer the empty state without an instruction for the results it cannot read', async () => {
+      // Code review of unit M3-U2, round 2, suggestion 2.
+      asMe(VIEWER_HAEM, {
+        dashboard: () => {
+          const { range, previousRange } = periods({ range: '30d' }, NOW)
+          return jsonResponse(200, {
+            ...dashboardFixture('haem-chem', range, previousRange, defaultFigures(30)),
+            kpis: [],
+            charts: [],
+          })
+        },
+      })
+      await openDashboard('/d/haem-chem')
+      expect(
+        await screen.findByRole('heading', {
+          name: 'No dashboard is set up for Haematology/Chemistry yet.',
+        }),
+      ).toBeVisible()
+      expect(
+        screen.getByText('Its figures will appear here once a dashboard is set up.'),
+      ).toBeVisible()
+      expect(screen.queryByText(/View results/)).toBeNull()
     })
   })
 
@@ -1685,6 +1716,172 @@ describe('/d/$dept dashboard', () => {
         '/d/serology/results',
       )
     })
+  })
+
+  describe('RESULT_READ per department: the Viewer (main-application plan M3.4)', () => {
+    // Code review of unit M3-U2, round 1, finding 2: a Viewer holds DASHBOARD_READ only (the
+    // fixtures write its list out), so nothing offers it the results it cannot read.
+    const resultRequests = (backend: ReturnType<typeof stubDashboardBackend>) =>
+      sentRequests(backend)
+        .map((request) => new URL(request.url).pathname)
+        .filter((path) => path.startsWith('/api/v1/results') || path.endsWith('/tests'))
+
+    it('shows a Viewer the figures, with no results link, no latest results and no results request', async () => {
+      const backend = asMe(VIEWER_HAEM)
+      await openDashboard('/d/haem-chem')
+      expect(await tile('Tests completed')).toBeVisible()
+      expect(screen.queryByRole('link', { name: 'View results' })).toBeNull()
+      expect(screen.queryByRole('heading', { level: 2, name: 'Latest results' })).toBeNull()
+      expect(screen.queryByRole('link', { name: 'View all results' })).toBeNull()
+      const nav = screen.getByRole('navigation', { name: 'Main navigation' })
+      expect(within(nav).getByRole('link', { name: 'Dashboard' })).toHaveAttribute(
+        'href',
+        '/d/haem-chem',
+      )
+      expect(within(nav).queryByRole('link', { name: 'Results' })).toBeNull()
+      expect(within(nav).queryByRole('link', { name: 'Quality control' })).toBeNull()
+      expect(resultRequests(backend)).toEqual([])
+    })
+
+    it('offers results only in the department where a mixed grant reads them', async () => {
+      asMe(VIEWER_AND_ENTRY)
+      const { user } = await openDashboard('/d/haem-chem')
+      expect(await tile('Tests completed')).toBeVisible()
+      expect(screen.queryByRole('link', { name: 'View results' })).toBeNull()
+      await openNavGroup(user, 'Haematology/Chemistry')
+      await openNavGroup(user, 'Serology')
+      const nav = screen.getByRole('navigation', { name: 'Main navigation' })
+      expect(
+        within(nav)
+          .getAllByRole('link', { name: 'Results' })
+          .map((link) => link.getAttribute('href')),
+      ).toEqual(['/d/serology/results'])
+      expect(
+        within(nav)
+          .getAllByRole('link', { name: 'Dashboard' })
+          .map((link) => link.getAttribute('href')),
+      ).toEqual(['/d/haem-chem', '/d/serology'])
+    })
+
+    it('shows the dashboard of the department where the mixed grant reads results with its link', async () => {
+      asMe(VIEWER_AND_ENTRY)
+      await openDashboard('/d/serology')
+      expect(await screen.findByRole('link', { name: 'View results' })).toHaveAttribute(
+        'href',
+        expect.stringMatching(/^\/d\/serology\/results/),
+      )
+    })
+
+    it('links a Viewer of two departments to each dashboard only, in one sentence each', async () => {
+      asMe(VIEWER_TWO_DEPARTMENTS)
+      renderRoute('/departments')
+      expect(await screen.findByRole('heading', { level: 1, name: 'Departments' })).toBeVisible()
+      const main = screen.getByRole('main')
+      expect(
+        within(main).getByText('for Haematology/Chemistry.', { exact: false }),
+      ).toHaveTextContent(/^Dashboard for Haematology\/Chemistry\.$/)
+      expect(within(main).getByText('for Serology.', { exact: false })).toHaveTextContent(
+        /^Dashboard for Serology\.$/,
+      )
+      expect(within(main).queryByRole('link', { name: /^Results, / })).toBeNull()
+      expect(
+        within(main).getByRole('link', { name: 'Dashboard, Haematology/Chemistry' }),
+      ).toHaveAttribute('href', '/d/haem-chem')
+    })
+
+    // Register item 110 (a review of Errata 2 to section 5a, round 5, findings 3 and 4): the
+    // fourth sentence of the departments index and a mixed grant's index were not tested.
+    /** The departments index row of one department: its list item, found by its heading. */
+    const departmentRow = (name: string) => {
+      const heading = within(screen.getByRole('main')).getByRole('heading', { level: 2, name })
+      const row = heading.closest('li')
+      expect(row, `the row of ${name}`).not.toBeNull()
+      return row as HTMLElement
+    }
+
+    it('says a department with neither dashboard nor results is not open, with no link in its row', async () => {
+      // /me lists a department only where the account holds some permission: QC_READ alone here.
+      const qcOnlyInHaemChem: Me = {
+        username: 'probe.qc.reader.entry',
+        displayName: 'Synthetic test login',
+        role: 'DATA_ENTRY',
+        permissions: ME_FIXTURES['serology.entry'].permissions,
+        allDepartments: false,
+        departments: [
+          { code: 'haem-chem', name: 'Haematology/Chemistry', permissions: ['QC_READ'] },
+          {
+            code: 'serology',
+            name: 'Serology',
+            permissions: ME_FIXTURES['serology.entry'].permissions,
+          },
+        ],
+      }
+      asMe(qcOnlyInHaemChem)
+      renderRoute('/departments')
+      expect(await screen.findByRole('heading', { level: 1, name: 'Departments' })).toBeVisible()
+      const haem = departmentRow('Haematology/Chemistry')
+      expect(within(haem).getByText(/are open to your account\./)).toHaveTextContent(
+        /^No dashboard or results of Haematology\/Chemistry are open to your account\.$/,
+      )
+      expect(within(haem).queryAllByRole('link')).toEqual([])
+      // The account's other department keeps its own sentence and links.
+      const serology = departmentRow('Serology')
+      expect(within(serology).getByText('for Serology.', { exact: false })).toHaveTextContent(
+        /^Dashboard and results for Serology\.$/,
+      )
+      expect(
+        within(serology)
+          .getAllByRole('link')
+          .map((link) => link.getAttribute('href')),
+      ).toEqual(['/d/serology', '/d/serology/results'])
+    })
+
+    it('gives a mixed grant (Viewer in one department, Data entry in another) each row its own links', async () => {
+      asMe(VIEWER_AND_ENTRY)
+      renderRoute('/departments')
+      expect(await screen.findByRole('heading', { level: 1, name: 'Departments' })).toBeVisible()
+      const haem = departmentRow('Haematology/Chemistry')
+      expect(
+        within(haem).getByText('for Haematology/Chemistry.', { exact: false }),
+      ).toHaveTextContent(/^Dashboard for Haematology\/Chemistry\.$/)
+      expect(
+        within(haem)
+          .getAllByRole('link')
+          .map((link) => [link.getAttribute('aria-label'), link.getAttribute('href')]),
+      ).toEqual([['Dashboard, Haematology/Chemistry', '/d/haem-chem']])
+      const serology = departmentRow('Serology')
+      expect(within(serology).getByText('for Serology.', { exact: false })).toHaveTextContent(
+        /^Dashboard and results for Serology\.$/,
+      )
+      expect(within(serology).getByRole('link', { name: 'Dashboard, Serology' })).toHaveAttribute(
+        'href',
+        '/d/serology',
+      )
+      expect(within(serology).getByRole('link', { name: 'Results, Serology' })).toHaveAttribute(
+        'href',
+        '/d/serology/results',
+      )
+      expect(within(serology).getAllByRole('link')).toHaveLength(2)
+    })
+
+    it.each([
+      ['/d/haem-chem/results', 'the results list'],
+      ['/d/haem-chem/results/0193a1b2-0000-7000-8000-000000000701', 'a result'],
+    ])(
+      'gives a Viewer "Page not found" at %s (%s), asking nothing of the results API',
+      async (path) => {
+        const backend = asMe(VIEWER_HAEM)
+        renderRoute(path)
+        expect(
+          await screen.findByRole(
+            'heading',
+            { level: 1, name: 'Page not found' },
+            { timeout: 5_000 },
+          ),
+        ).toBeVisible()
+        expect(resultRequests(backend)).toEqual([])
+      },
+    )
   })
 
   describe('department isolation', () => {

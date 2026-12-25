@@ -61,17 +61,19 @@ import tools.jackson.databind.JsonNode;
  *
  * <p>Checks, nothing written before the last: the department (403 without {@code QC_ENTER} there, the same for one
  * that does not exist), the test by code among the department's tests (404; a retired test, S2.15, is 409 "This test
- * is no longer offered.", also when adding a level to one of its stored runs), each lot by id among the lots the caller
- * can see (404 for an unknown lot or another department's lot the caller cannot see), the run's time (400 if in the
- * future), then, under the lock, each lot of the run's test and department, in use on the run's date, one per level or
- * kit control, and the value of the right kind (400 with field errors), and only then a numeric value within the test's
- * plausible range (S2.16: the minimum and maximum of the current form's value field, both included; 400 on
- * {@code readings[i].value} or {@code value}, with a message naming the test, the range and the unit, nothing written
- * and no review opened). Adding a level to a run the caller cannot see
- * is 404, and to a visible run without {@code QC_ENTER} 403.
+ * is no longer offered.", also when adding a level to one of its stored runs), each lot by id among the lots of
+ * departments where the caller holds {@code QC_READ} or {@code QC_ENTER} (404 for an unknown lot and for any other
+ * lot, the same answer), the run's time (400 if in the future), then, under the lock, each lot of the run's test and
+ * department, in use on the run's date, one per level or kit control, and the value of the right kind (400 with field
+ * errors), and only then a numeric value within the test's plausible range (S2.16: the minimum and maximum of the
+ * current form's value field, both included; 400 on {@code readings[i].value} or {@code value}, with a message naming
+ * the test, the range and the unit, nothing written and no review opened). Adding a level to a run of a department
+ * where the caller holds neither {@code QC_READ} nor {@code QC_ENTER} is 404, the same as for an unknown run, and to a
+ * readable run without {@code QC_ENTER} 403.
  *
  * <p><b>Reads</b> ({@code QC_READ}) follow the QC readiness contract (plan S2.5): after the department check (404 for a
- * department or run the caller cannot see, 403 for a visible one without {@code QC_READ}), they answer 503 with
+ * department the caller cannot see and for a run without {@code QC_READ} in its department, the same as an unknown
+ * one; 403 for a department the caller sees without {@code QC_READ}), they answer 503 with
  * {@code Retry-After} unless every stored reading has been evaluated, so an unevaluated run is never shown as a pass.
  * Each read is one read-only REPEATABLE READ transaction, so a response's runs and readings come from one snapshot: a
  * reading committed while a response is assembled never appears next to its run's older verdict.
@@ -268,13 +270,19 @@ class QcEntryService {
     }
 
     /**
-     * The reading as the evaluation service takes it, measured at the run's time. The lot must be visible to the
-     * caller (404 otherwise, the same for an unknown lot), checked with a scalar query that loads no lot entity before
-     * the per-test lock; whether it belongs to the run's test and is in use on the run's date is checked under the
-     * lock (Codex review of S2.6a).
+     * The reading as the evaluation service takes it, measured at the run's time. The caller must hold {@code QC_READ}
+     * or {@code QC_ENTER} in the lot's department (404 otherwise, the same answer and body as for an unknown lot: a lot
+     * of a department the caller can only see, as a Viewer does, is never told apart from one that does not exist;
+     * adversarial review of unit M3-U2; a QC writer there may use its lots, so it may be told they exist), checked
+     * with a scalar query that loads no lot entity before the per-test lock; whether it belongs to the run's test and
+     * is in use on the run's date is checked under the lock (Codex review of S2.6a).
      */
     private NewReading newReading(QcReadingRequest reading, Instant runAt, String valueField) {
-        if (!lots.existsById(reading.lotId())) {
+        AccessContext access = AccessContextHolder.require();
+        if (lots.findDepartmentIdById(reading.lotId())
+                .filter(department -> access.hasPermission(department, Permission.QC_READ)
+                        || access.hasPermission(department, Permission.QC_ENTER))
+                .isEmpty()) {
             throw Problems.notFound(LOT_NOT_FOUND);
         }
         JsonNode value = reading.value();
@@ -316,14 +324,22 @@ class QcEntryService {
     }
 
     /**
-     * A run the caller can see, with {@code QC_ENTER} in its department.
+     * A run the caller may read, with {@code QC_ENTER} in its department. Also the idempotency layer's department
+     * lookup ({@link IdempotentCreates#create}), which runs before a key that is not the caller's is refused: so the
+     * answer depends only on the run and the caller, never on the key.
      *
-     * @throws ErrorResponseException 404 for an unknown run or one the caller cannot see (same body)
-     * @throws AccessDeniedException 403 for a visible run without {@code QC_ENTER}
+     * @throws ErrorResponseException 404 for an unknown run or one of a department where the caller holds neither
+     *     {@code QC_READ} nor {@code QC_ENTER} (cannot see it, or sees it as a Viewer does): the same body, before any
+     *     write check (adversarial review of unit M3-U2)
+     * @throws AccessDeniedException 403 for a readable run without {@code QC_ENTER}
      */
     private QcRunKey enteringRun(UUID runId) {
-        QcRunKey key = runs.findKeyById(runId).orElseThrow(() -> Problems.notFound(QcEvaluationService.RUN_NOT_FOUND));
-        AccessContextHolder.require().requireDepartment(key.departmentId(), Permission.QC_ENTER);
+        AccessContext access = AccessContextHolder.require();
+        QcRunKey key = runs.findKeyById(runId)
+                .filter(found -> access.hasPermission(found.departmentId(), Permission.QC_READ)
+                        || access.hasPermission(found.departmentId(), Permission.QC_ENTER))
+                .orElseThrow(() -> Problems.notFound(QcEvaluationService.RUN_NOT_FOUND));
+        access.requireDepartment(key.departmentId(), Permission.QC_ENTER);
         return key;
     }
 
@@ -476,13 +492,17 @@ class QcEntryService {
         return cursor == null ? null : cursor.encode();
     }
 
-    /** One run of one of the caller's departments. */
+    /**
+     * One run of one of the caller's departments. A run of a department where the caller may not read QC (a Viewer's)
+     * answers the same 404 as an unknown id (privacy review of unit M3-U2, P1); the {@code requireDepartment} behind
+     * the filter stays as a second line.
+     */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public QcRunResponse getRun(String id) {
         AccessContext access = AccessContextHolder.require();
         QcRun run = parseId(id)
                 .flatMap(runs::findById)
-                .filter(found -> access.canSeeDepartment(found.getDepartmentId()))
+                .filter(found -> access.hasPermission(found.getDepartmentId(), Permission.QC_READ))
                 .orElseThrow(() -> Problems.notFound(QcEvaluationService.RUN_NOT_FOUND));
         access.requireDepartment(run.getDepartmentId(), Permission.QC_READ);
         beforeReadinessCheck.run();

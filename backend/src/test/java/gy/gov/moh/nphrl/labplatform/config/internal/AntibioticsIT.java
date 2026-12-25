@@ -14,6 +14,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.transaction.PlatformTransactionManager;
 import tools.jackson.databind.JsonNode;
@@ -68,6 +69,9 @@ class AntibioticsIT extends DepartmentIsolationIT {
 
     @Autowired
     private ConfigCatalog catalog;
+
+    @Autowired
+    private PasswordEncoder passwordEncoder;
 
     /** The antibiotic reference list endpoint (S3b.13, U2 review). */
     private static final String LIST = "/api/v1/config/antibiotics";
@@ -218,6 +222,68 @@ class AntibioticsIT extends DepartmentIsolationIT {
             assertThat(rows(body)).as(user).containsExactlyElementsOf(expected);
             assertThat(rows(body).get(12)).isEqualTo("FOS|Fosfomycin (oral)|WATCH|true");
         }
+    }
+
+    /**
+     * The narrowest signed-in login reads it too: a Viewer in Haem/Chem only (plan M3.4: {@code DASHBOARD_READ} and
+     * nothing else), who may read no record of any department. The list is reference data, not department-owned and not
+     * a record (section 5a, Errata 2, H1 does not apply: there is no record it may not read), so the endpoint's only gate
+     * is a sign-in: the Viewer gets the same 200 and the same body as the Admin.
+     */
+    @Test
+    void aViewerOnlyLoginReadsTheSameReferenceList() throws Exception {
+        viewerOnlyLogin();
+        identityLookup.evictAll();
+        assertThat(jdbc.sql("""
+                        SELECT r.code FROM user_department_role g
+                          JOIN role r ON r.id = g.role_id JOIN app_user u ON u.id = g.user_id
+                         WHERE u.username = :username
+                        """)
+                        .param("username", VIEWER_ONLY)
+                        .query(String.class)
+                        .list())
+                .as("the login's only grant")
+                .containsExactly("VIEWER");
+
+        MvcResult viewer = getAs(VIEWER_ONLY, LIST);
+        MvcResult admin = getAs(ADMIN, LIST);
+
+        assertThat(viewer.getResponse().getStatus()).isEqualTo(200);
+        assertThat(viewer.getResponse().getContentAsString())
+                .isEqualTo(admin.getResponse().getContentAsString());
+        assertThat(rows(json(viewer))).hasSize(17);
+    }
+
+    /** A login holding only the Viewer role, in Haem/Chem (DASHBOARD_READ only); synthetic, test only. */
+    private static final String VIEWER_ONLY = "probe.viewer.haem.only";
+
+    /** Creates {@link #VIEWER_ONLY} once per database (the shared one), with the seed password. */
+    private void viewerOnlyLogin() {
+        boolean exists = jdbc.sql("SELECT count(*) FROM app_user WHERE username = :username")
+                        .param("username", VIEWER_ONLY)
+                        .query(Long.class)
+                        .single()
+                > 0;
+        if (exists) {
+            return;
+        }
+        java.util.UUID id = java.util.UUID.randomUUID();
+        jdbc.sql("""
+                        INSERT INTO app_user (id, username, password_hash, display_name, enabled, created_at)
+                        VALUES (:id, :username, :hash, 'Synthetic test login', true, now())
+                        """)
+                .param("id", id)
+                .param("username", VIEWER_ONLY)
+                .param("hash", passwordEncoder.encode(SEED_PASSWORD))
+                .update();
+        jdbc.sql("""
+                        INSERT INTO user_department_role (id, user_id, department_id, role_id, role_all_departments)
+                        SELECT :id, :user, :department, r.id, r.all_departments FROM role r WHERE r.code = 'VIEWER'
+                        """)
+                .param("id", java.util.UUID.randomUUID())
+                .param("user", id)
+                .param("department", HAEM_CHEM)
+                .update();
     }
 
     /** Without a token: the standard 401, before anything is read. */

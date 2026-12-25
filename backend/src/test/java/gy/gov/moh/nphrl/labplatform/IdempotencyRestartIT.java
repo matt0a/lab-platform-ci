@@ -8,6 +8,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.Map;
@@ -68,7 +69,7 @@ class IdempotencyRestartIT {
             acknowledged = JSON.readTree(created.body());
         }
         long samplesBefore = count("sample");
-        long auditBefore = count(AUDIT_WITHOUT_RELEASES);
+        long registeredBefore = auditRows("SAMPLE_REGISTERED");
 
         try (ConfigurableApplicationContext context = start()) {
             String token = token(context);
@@ -99,13 +100,30 @@ class IdempotencyRestartIT {
             assertThat(JSON.readTree(replay.body())).isEqualTo(acknowledged);
         }
         assertThat(count("sample")).isEqualTo(samplesBefore).isEqualTo(1);
-        assertThat(count(AUDIT_WITHOUT_RELEASES)).isEqualTo(auditBefore).isEqualTo(1);
-        // Stage 6 (M6.2): every start that stores a reference release writes its own audit row; checked apart, so no
-        // later step that ships a release moves the count above. The restart stored no new release.
-        assertThat(count("audit_event WHERE action = 'REFERENCE_RELEASE_LOADED'"))
+        // Counted by action (plan M4.6): the replay registers nothing more, while the two reads after the restart are
+        // each audited once (SAMPLE_VIEWED for the href read, SAMPLE_LOOKED_UP for the lookup).
+        assertThat(auditRows("SAMPLE_REGISTERED")).isEqualTo(registeredBefore).isEqualTo(1);
+        assertThat(auditRows("SAMPLE_VIEWED")).isEqualTo(1);
+        assertThat(auditRows("SAMPLE_LOOKED_UP")).isEqualTo(1);
+        // Stage 6 (M6.2): every start that stores a reference release writes its own audit row, and only then; the
+        // restart stored no new release, so it wrote no second row for any.
+        assertThat(auditRows("REFERENCE_RELEASE_LOADED"))
                 .as("one audit row per stored reference release")
                 .isEqualTo(count("reference_release"));
         assertThat(count("idempotency_record")).isEqualTo(1);
+    }
+
+    private static long auditRows(String action) throws Exception {
+        try (Connection connection = DriverManager.getConnection(
+                        POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                PreparedStatement statement =
+                        connection.prepareStatement("SELECT count(*) FROM audit_event WHERE action = ?")) {
+            statement.setString(1, action);
+            try (ResultSet rows = statement.executeQuery()) {
+                rows.next();
+                return rows.getLong(1);
+            }
+        }
     }
 
     private static ConfigurableApplicationContext start() {
@@ -163,12 +181,6 @@ class IdempotencyRestartIT {
         String port = context.getEnvironment().getProperty("local.server.port");
         return URI.create("http://127.0.0.1:" + port + path);
     }
-
-    /**
-     * The audit rows other than the reference releases' (stage 6, M6.2: a fresh start writes one
-     * {@code REFERENCE_RELEASE_LOADED} row per shipped release, checked apart).
-     */
-    private static final String AUDIT_WITHOUT_RELEASES = "audit_event WHERE action <> 'REFERENCE_RELEASE_LOADED'";
 
     private static long count(String table) throws Exception {
         try (Connection connection = DriverManager.getConnection(

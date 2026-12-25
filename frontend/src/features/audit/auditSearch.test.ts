@@ -193,13 +193,19 @@ describe('words for the table', () => {
   })
 
   it('lists the purge of old audit records as an action filter (M4.2)', () => {
-    expect(AUDIT_ACTIONS.at(-1)).toBe('AUDIT_PURGED')
+    expect(AUDIT_ACTIONS.at(-2)).toBe('AUDIT_PURGED')
     expect(auditSearchSchema.parse({ action: 'AUDIT_PURGED' }).action).toBe('AUDIT_PURGED')
+  })
+
+  it('lists the retention purge as an action filter, in words (M4.16a)', () => {
+    expect(AUDIT_ACTIONS.at(-1)).toBe('RETENTION_PURGED')
+    expect(auditSearchSchema.parse({ action: 'RETENTION_PURGED' }).action).toBe('RETENTION_PURGED')
+    expect(actionText('RETENTION_PURGED')).toBe('Old working records removed')
   })
 
   it('lists the four patient-level reads as action filters, in words (M4.5)', () => {
     const reads = ['SAMPLE_VIEWED', 'SAMPLE_LOOKED_UP', 'RESULTS_LISTED', 'RESULT_VIEWED'] as const
-    expect(AUDIT_ACTIONS.slice(-5, -1)).toEqual(reads)
+    expect(AUDIT_ACTIONS.slice(-6, -2)).toEqual(reads)
     for (const action of reads) {
       expect(auditSearchSchema.parse({ action }).action).toBe(action)
     }
@@ -213,6 +219,8 @@ describe('words for the table', () => {
 
   it('names the kinds of record, and an unknown one from its code', () => {
     expect(entityText('AUDIT_LOG')).toBe('Audit log')
+    // M4.16a: the retention purges' rows.
+    expect(entityText('RETENTION')).toBe('Retention')
     expect(entityText('QC_MEASUREMENT')).toBe('QC reading')
     expect(entityText('NOTIFICATION')).toBe('Alert')
     expect(entityText('SEED_BATCH')).toBe('Seed batch')

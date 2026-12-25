@@ -93,9 +93,9 @@ class AuditCategoryTest {
                         AuditAction.RESULTS_LISTED,
                         AuditAction.RESULT_VIEWED);
         assertThat(AuditCategory.EXPORT.actions()).contains(AuditAction.EXPORT_CREATED);
-        // Stage 6, M6.1: the reference releases loaded at start-up.
+        // M4.16a: the retention purges; stage 6, M6.1: the reference releases loaded at start-up.
         assertThat(AuditCategory.SYSTEM.actions())
-                .contains(AuditAction.AUDIT_PURGED, AuditAction.REFERENCE_RELEASE_LOADED);
+                .contains(AuditAction.AUDIT_PURGED, AuditAction.RETENTION_PURGED, AuditAction.REFERENCE_RELEASE_LOADED);
         assertThat(AuditCategory.CHANGE.actions())
                 .contains(
                         AuditAction.SAMPLE_REGISTERED,

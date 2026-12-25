@@ -222,6 +222,12 @@ class AuditEventRepositoryIT {
                 .noneMatch(name -> name.startsWith("set") || name.startsWith("update") || name.startsWith("change"));
     }
 
+    /**
+     * Never relax this (the privacy review of unit M4-C1a, round 2, note 8): a cascading foreign key action (ON DELETE
+     * or ON UPDATE CASCADE, SET NULL or SET DEFAULT) runs as the owner of the table that holds the key, and any role
+     * can switch {@code labplatform.audit_purge} on, so the serving login could delete a department or a user and the
+     * cascade would pass the append-only trigger. The audit log's append-only migration says the same in its header.
+     */
     @Test
     void auditForeignKeysNeverCascade() {
         // confdeltype / confupdtype: a = no action, r = restrict, c = cascade, n = set null, d = set default.

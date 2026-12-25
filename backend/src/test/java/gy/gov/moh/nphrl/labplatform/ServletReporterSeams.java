@@ -13,15 +13,18 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
@@ -202,13 +205,33 @@ public final class ServletReporterSeams {
      * uncaught-exception handler {@code LabPlatformApplication.main} installed.
      */
     public static Uncaught uncaughtOnAnExecutorThread(RuntimeException failure) throws InterruptedException {
-        AtomicReference<Thread> worker = new AtomicReference<>();
-        AtomicBoolean noHandlerOfItsOwn = new AtomicBoolean();
+        return uncaughtOnAnExecutorThread(failure, threadsMade -> {});
+    }
+
+    /**
+     * The seam itself, with a hook for its own test ({@code ServletReporterSeamsTest}): {@code beforeShutdown} runs
+     * between the task's submission and the executor's shutdown, and is given the number of threads the factory has
+     * made so far.
+     *
+     * <p><b>Why every thread is joined.</b> When the task throws before {@code shutdown()} is called, the executor
+     * makes a replacement worker, on the dying thread, BEFORE the exception leaves that thread and reaches the default
+     * uncaught-exception handler ({@code ThreadPoolExecutor.processWorkerExit}). The executor can then be terminated,
+     * and the replacement ended, while the handler has not yet written its line. Joining only the thread made last
+     * therefore let this method return before the line was written (the shared run of 23 Dec 2026 failed on it once).
+     * The thread that ran the task ends only after its handler has returned, so joining every thread the factory made
+     * is what guarantees the handler's line is written when this method returns.
+     */
+    static Uncaught uncaughtOnAnExecutorThread(RuntimeException failure, Consumer<IntSupplier> beforeShutdown)
+            throws InterruptedException {
+        List<Thread> made = new CopyOnWriteArrayList<>();
+        AtomicBoolean aHandlerOfItsOwn = new AtomicBoolean();
         AtomicInteger ran = new AtomicInteger();
         ExecutorService executor = Executors.newSingleThreadExecutor(task -> {
             Thread thread = new Thread(task, "reporters-case-14");
-            noHandlerOfItsOwn.set(thread.getUncaughtExceptionHandler() == thread.getThreadGroup());
-            worker.set(thread);
+            if (thread.getUncaughtExceptionHandler() != thread.getThreadGroup()) {
+                aHandlerOfItsOwn.set(true);
+            }
+            made.add(thread);
             return thread;
         });
         try {
@@ -216,14 +239,16 @@ public final class ServletReporterSeams {
                 ran.incrementAndGet();
                 throw failure;
             });
+            beforeShutdown.accept(made::size);
         } finally {
             executor.shutdown();
         }
         boolean terminated = executor.awaitTermination(30, TimeUnit.SECONDS);
-        Thread thread = worker.get();
-        if (thread != null) {
+        boolean everyThreadEnded = !made.isEmpty();
+        for (Thread thread : made) {
             thread.join(30_000);
+            everyThreadEnded &= !thread.isAlive();
         }
-        return new Uncaught(ran.get(), noHandlerOfItsOwn.get(), terminated, thread != null && !thread.isAlive());
+        return new Uncaught(ran.get(), !made.isEmpty() && !aHandlerOfItsOwn.get(), terminated, everyThreadEnded);
     }
 }

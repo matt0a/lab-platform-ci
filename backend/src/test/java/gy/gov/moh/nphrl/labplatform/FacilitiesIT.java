@@ -56,6 +56,37 @@ class FacilitiesIT extends SamplesAndResultsApiSupport {
         }
     }
 
+    /**
+     * The narrowest signed-in login lists them too: a Viewer in Haem/Chem only (plan M3.4: {@code DASHBOARD_READ} and
+     * nothing else), who may read no record of any department. The list is reference data, not department-owned and not
+     * a record (section 5a, Errata 2, H1 does not apply: there is no record it may not read), so the endpoint's only gate
+     * is a sign-in: the Viewer gets the same 200 and the same body as the Admin, with and without inactive facilities.
+     */
+    @Test
+    void aViewerOnlyLoginListsTheSameFacilities() throws Exception {
+        String viewerOnly = testUser("probe.viewer.", Map.of(HAEM_CHEM, List.of("VIEWER")));
+        assertThat(jdbc.sql("""
+                        SELECT r.code FROM user_department_role g
+                          JOIN role r ON r.id = g.role_id JOIN app_user u ON u.id = g.user_id
+                         WHERE u.username = :username
+                        """)
+                        .param("username", viewerOnly)
+                        .query(String.class)
+                        .list())
+                .as("the login's only grant")
+                .containsExactly("VIEWER");
+
+        for (String path : List.of(FACILITIES, FACILITIES + "?include=inactive")) {
+            MvcResult viewer = getAs(viewerOnly, path);
+            MvcResult admin = getAs(ADMIN, path);
+            assertThat(viewer.getResponse().getStatus()).as(path).isEqualTo(200);
+            assertThat(viewer.getResponse().getContentAsString())
+                    .as(path)
+                    .isEqualTo(admin.getResponse().getContentAsString());
+        }
+        assertThat(codes(json(getAs(viewerOnly, FACILITIES)))).containsExactlyElementsOf(ACTIVE_BY_NAME);
+    }
+
     @Test
     void facilitiesNeedASignIn() throws Exception {
         assertThat(mockMvc.perform(get(FACILITIES)).andReturn().getResponse().getStatus())
@@ -222,6 +253,7 @@ class FacilitiesIT extends SamplesAndResultsApiSupport {
     void theAdminCannotRegisterOrSeeMicrobiologySamples() throws Exception {
         JsonNode sample = registerSample(MICRO_ENTRY, microBody("NARH"));
         RowCounts before = counts();
+        long refusedLookups = refusedLookups(ADMIN);
 
         MvcResult register = postAs(ADMIN, SAMPLES, microBody("NARH"));
         MvcResult read = getAs(ADMIN, SAMPLES + "/" + sample.get("id").asString());
@@ -236,8 +268,39 @@ class FacilitiesIT extends SamplesAndResultsApiSupport {
                     .doesNotContain("NARH")
                     .doesNotContain(MICRO.toString());
         }
-        assertThat(counts()).isEqualTo(before);
+        // Plan M4.6: the refused lookup writes one found:false row (no department); the refused GET writes nothing.
+        assertThat(counts())
+                .isEqualTo(new RowCounts(
+                        before.patients(),
+                        before.samples(),
+                        before.results(),
+                        before.auditEvents() + 1,
+                        before.idempotencyRecords()));
+        assertThat(refusedLookups(ADMIN)).isEqualTo(refusedLookups + 1);
         assertThat(departmentCodes(ADMIN)).containsExactly("haem-chem", "serology");
+    }
+
+    /** The user's {@code SAMPLE_LOOKED_UP} rows with {@code found: false} and no department (plan M4.6). */
+    private long refusedLookups(String username) {
+        return jdbc.sql("""
+                        SELECT count(*) FROM audit_event
+                         WHERE actor_id = :actor AND action = 'SAMPLE_LOOKED_UP' AND department_id IS NULL
+                           AND entity_id IS NULL AND diff = CAST('{"found": false}' AS jsonb)
+                        """).param("actor", userId(username)).query(Long.class).single();
+    }
+
+    /** The user's {@code SAMPLE_VIEWED} rows of one sample in its department (plan M4.6). */
+    private long sampleViews(String username, String sampleId, UUID department) {
+        return jdbc.sql("""
+                        SELECT count(*) FROM audit_event
+                         WHERE actor_id = :actor AND action = 'SAMPLE_VIEWED' AND entity_id = CAST(:sample AS uuid)
+                           AND department_id = :department
+                        """)
+                .param("actor", userId(username))
+                .param("sample", sampleId)
+                .param("department", department)
+                .query(Long.class)
+                .single();
     }
 
     @Test
@@ -251,7 +314,15 @@ class FacilitiesIT extends SamplesAndResultsApiSupport {
         assertThat(read.at("/facility/code").asString()).isEqualTo("GPH");
         assertThat(read.get("department").asString()).isEqualTo("micro");
         assertThat(register.getResponse().getStatus()).as("no SAMPLE_REGISTER").isEqualTo(403);
-        assertThat(counts()).isEqualTo(before);
+        // Plan M4.6: the GET (200) writes one SAMPLE_VIEWED row in Microbiology; the refused create writes nothing.
+        assertThat(counts())
+                .isEqualTo(new RowCounts(
+                        before.patients(),
+                        before.samples(),
+                        before.results(),
+                        before.auditEvents() + 1,
+                        before.idempotencyRecords()));
+        assertThat(sampleViews(DIRECTOR, sample.get("id").asString(), MICRO)).isEqualTo(1);
         assertThat(departmentCodes(DIRECTOR)).containsExactly("haem-chem", "micro", "serology");
     }
 

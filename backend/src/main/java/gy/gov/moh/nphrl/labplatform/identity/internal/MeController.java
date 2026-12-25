@@ -27,8 +27,12 @@ import org.springframework.web.bind.annotation.RestController;
 @Tag(name = "identity", description = "Sign-in and the signed-in user")
 class MeController {
 
-    /** Role shown when a user has several grants: the broadest first. MVP users have exactly one. */
-    private static final List<String> ROLE_PRECEDENCE = List.of("ADMIN", "DIRECTOR", "LAB_HEAD", "DATA_ENTRY");
+    /**
+     * Role shown when a user has several grants: the broadest first (Senior scientist between Lab head and Data entry,
+     * Viewer last; main-application plan M3.4). MVP users have exactly one. An unknown role code comes after these.
+     */
+    private static final List<String> ROLE_PRECEDENCE =
+            List.of("ADMIN", "DIRECTOR", "LAB_HEAD", "SENIOR_SCIENTIST", "DATA_ENTRY", "VIEWER");
 
     private final AccessContextBuilder accessContexts;
     private final DepartmentDirectory departmentDirectory;

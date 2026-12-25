@@ -49,8 +49,9 @@ import org.springframework.core.io.support.SpringFactoriesLoader.FailureHandler;
 class FailureAnalyzerOrderTest {
 
     /**
-     * The application's nine specific analyzers, by name: each is package-private in its module. The files module's
-     * (unit M2-U5) writes the order as its value, since that module may depend on no other; (i) pins the value.
+     * The application's ten specific analyzers, by name: each is package-private in its module. The files module's
+     * (unit M2-U5) writes the order as its value, since that module may depend on no other; (i) pins the value. The
+     * retention module's (main-application plan M4.16a) reports its start refusals.
      */
     static final List<String> SPECIFIC = List.of(
             "gy.gov.moh.nphrl.labplatform.shared.internal.SecretsDirectoryFailureAnalyzer",
@@ -60,6 +61,7 @@ class FailureAnalyzerOrderTest {
             "gy.gov.moh.nphrl.labplatform.identity.internal.InvalidSeedPasswordFailureAnalyzer",
             "gy.gov.moh.nphrl.labplatform.config.internal.ConfigLoadFailureAnalyzer",
             "gy.gov.moh.nphrl.labplatform.jobs.internal.PurgeSwitchRefusedFailureAnalyzer",
+            "gy.gov.moh.nphrl.labplatform.retention.internal.RetentionStartRefusedFailureAnalyzer",
             "gy.gov.moh.nphrl.labplatform.shared.internal.FlywayValidationFailureAnalyzer",
             "gy.gov.moh.nphrl.labplatform.files.internal.FilesRootRefusedFailureAnalyzer");
 

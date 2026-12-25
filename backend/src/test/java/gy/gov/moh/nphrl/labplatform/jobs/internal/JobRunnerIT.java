@@ -34,6 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.function.IntSupplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -74,6 +75,9 @@ import tools.jackson.databind.json.JsonMapper;
  * Each test starts with an empty queue and probe table and the clock at {@link #T0}.
  *
  * <p>Startup refusals are tested on the runner's constructor, which is what fails the application's start.
+ *
+ * <p>One claim per job (plan S5.J): the two-worker test builds its own queues and runners on this context's database and
+ * clock with a 10-second lease; every other test uses the context's defaults.
  */
 @DataJpaTest(properties = "labplatform.jobs.worker.enabled=false")
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -108,6 +112,15 @@ class JobRunnerIT {
     static final String ERROR = "runner-it-error";
     static final String BATCH = "runner-it-batch";
     static final String UNKNOWN = "runner-it-unknown";
+    static final String TIMED = "runner-it-timed";
+
+    /**
+     * Plan S5.J: how long one {@link #TIMED} job takes, on the test's clock (its handler moves the clock on by this),
+     * and the short lease of the two-worker test: one job is shorter than the lease, four together are longer.
+     */
+    static final Duration JOB_TIME = Duration.ofSeconds(4);
+
+    static final Duration SHORT_LEASE = Duration.ofSeconds(10);
 
     /** A kind of exactly 60 characters: its scope reason, {@code "job-" + kind}, has 64. */
     static final String LONGEST = "runner-it-longest-" + "k".repeat(60 - "runner-it-longest-".length());
@@ -160,6 +173,14 @@ class JobRunnerIT {
         volatile CountDownLatch secondThrowingStarted = new CountDownLatch(1);
         volatile CountDownLatch secondThrowingRelease = new CountDownLatch(1);
 
+        /** Plan S5.J: each timed job's payload reference to the clock's time at every start of its handler. */
+        final Map<UUID, List<Instant>> timedStarts = new ConcurrentHashMap<>();
+        /** The timed job whose first run pauses (after its time has passed) until {@link #timedResume}. */
+        volatile UUID timedPauseRef;
+
+        volatile CountDownLatch timedPaused = new CountDownLatch(1);
+        volatile CountDownLatch timedResume = new CountDownLatch(1);
+
         void called(String kind, Probe probe) {
             calls.computeIfAbsent(kind, k -> new CopyOnWriteArrayList<>()).add(probe.ref());
             AccessContext access = AccessContextHolder.require();
@@ -186,6 +207,10 @@ class JobRunnerIT {
             firstThrowingRelease = new CountDownLatch(1);
             secondThrowingStarted = new CountDownLatch(1);
             secondThrowingRelease = new CountDownLatch(1);
+            timedStarts.clear();
+            timedPauseRef = null;
+            timedPaused = new CountDownLatch(1);
+            timedResume = new CountDownLatch(1);
         }
     }
 
@@ -382,6 +407,27 @@ class JobRunnerIT {
                 recorder.called(BATCH, probe);
                 if (probe.fail()) {
                     throw new IllegalStateException("send failed (test only)");
+                }
+                return JobOutcome.done();
+            });
+        }
+
+        /**
+         * Plan S5.J: a job that takes {@link #JOB_TIME} on the test's clock. It records the clock at its start and moves
+         * the clock on; the first run of {@link Recorder#timedPauseRef} then waits for {@link Recorder#timedResume}, so
+         * a second worker can poll at a known time while this one is still inside the job.
+         */
+        @Bean
+        ScriptedHandler timedHandler(Recorder recorder, MutableJobsClock clock) {
+            return new ScriptedHandler(TIMED, Set.of(Permission.ALERT_READ), probe -> {
+                recorder.called(TIMED, probe);
+                List<Instant> starts =
+                        recorder.timedStarts.computeIfAbsent(probe.ref(), k -> new CopyOnWriteArrayList<>());
+                starts.add(clock.now());
+                clock.advance(JOB_TIME);
+                if (probe.ref().equals(recorder.timedPauseRef) && starts.size() == 1) {
+                    recorder.timedPaused.countDown();
+                    await(recorder.timedResume);
                 }
                 return JobOutcome.done();
             });
@@ -1011,8 +1057,8 @@ class JobRunnerIT {
     }
 
     /**
-     * (ii) A handler's Error with an ordinary rollback: the same object leaves {@code runBatch}, the handler of a later
-     * claimed job is not called, and nothing of the Error is logged.
+     * (ii) A handler's Error with an ordinary rollback: the same object leaves {@code runBatch}, a later due job is
+     * neither claimed nor run (one claim per job, plan S5.J), and nothing of the Error is logged.
      */
     @Test
     void aHandlersErrorLeavesTheBatchAsTheSameObjectOnAnOrdinaryRollback(CapturedOutput output) {
@@ -1023,12 +1069,13 @@ class JobRunnerIT {
         JobRunner own = new JobRunner(queue, handlers, jsonMapper, counting, properties);
         UUID failing = enqueue(ERROR, SEROLOGY, probe());
         clock.advance(Duration.ofMillis(1));
-        enqueue(DONE, HAEM_CHEM, probe());
+        UUID later = enqueue(DONE, HAEM_CHEM, probe());
 
         AtomicReference<Throwable> thrown = new AtomicReference<>();
         atTrace(() -> thrown.set(catchThrowable(() -> own.runBatch(10))));
 
-        assertThat(recorder.callsOf(DONE)).as("the later claimed job's handler").isEmpty();
+        assertThat(recorder.callsOf(DONE)).as("the later job's handler").isEmpty();
+        assertNeverClaimed(later);
         assertThat(thrown.get()).isSameAs(error);
         assertThat(counting.rollbackCalls)
                 .as("the callback returned: completion through commit() only")
@@ -1048,7 +1095,7 @@ class JobRunnerIT {
         int start = output.getAll().length();
         UUID failing = enqueue(ERROR, SEROLOGY, probe());
         clock.advance(Duration.ofMillis(1));
-        enqueue(DONE, HAEM_CHEM, probe());
+        UUID later = enqueue(DONE, HAEM_CHEM, probe());
         failingCompletion.failNext.set(true);
 
         AtomicReference<Throwable> thrown = new AtomicReference<>();
@@ -1057,7 +1104,8 @@ class JobRunnerIT {
         assertThat(AccessContextHolder.current())
                 .as("no scope left after the failed completion")
                 .isEmpty();
-        assertThat(recorder.callsOf(DONE)).as("the later claimed job's handler").isEmpty();
+        assertThat(recorder.callsOf(DONE)).as("the later job's handler").isEmpty();
+        assertNeverClaimed(later);
         assertThat(thrown.get()).isSameAs(error);
         assertThat(failingCompletion.rollbackCalls)
                 .as("the callback returned: completion through commit() only")
@@ -1079,7 +1127,7 @@ class JobRunnerIT {
     /**
      * M2-U2 review round 1 (BLOCKING): a handler's Error A is held, and the completion then fails with an Error B of its
      * own. A comes first: the same object leaves {@code runBatch}, with nothing attached; B's class name is logged once,
-     * and nothing of either message; the scope is closed and no later claimed handler runs.
+     * and nothing of either message; the scope is closed and no later job is claimed or run (plan S5.J).
      */
     @Test
     void aHeldErrorTakesPrecedenceOverAnErrorFromTheCompletion(CapturedOutput output) {
@@ -1092,7 +1140,7 @@ class JobRunnerIT {
         int start = output.getAll().length();
         UUID failing = enqueue(ERROR, SEROLOGY, probe());
         clock.advance(Duration.ofMillis(1));
-        enqueue(DONE, HAEM_CHEM, probe());
+        UUID later = enqueue(DONE, HAEM_CHEM, probe());
         failingCompletion.errorNext.set(completionsError);
 
         AtomicReference<Throwable> thrown = new AtomicReference<>();
@@ -1101,7 +1149,8 @@ class JobRunnerIT {
         assertThat(AccessContextHolder.current())
                 .as("no scope left after the failed completion")
                 .isEmpty();
-        assertThat(recorder.callsOf(DONE)).as("the later claimed job's handler").isEmpty();
+        assertThat(recorder.callsOf(DONE)).as("the later job's handler").isEmpty();
+        assertNeverClaimed(later);
         assertThat(thrown.get()).as("the handler's Error, not the completion's").isSameAs(handlersError);
         assertThat(handlersError.getSuppressed())
                 .as("the completion's Error is not attached")
@@ -1214,6 +1263,178 @@ class JobRunnerIT {
         assertThat(recorder.callsOf(DONE)).hasSize(10);
     }
 
+    // ---- one claim per job (plan S5.J) ----
+
+    /**
+     * Plan S5.J: a batch claims one job at a time, each just before it runs, and ends at the first claim that finds
+     * nothing (it does not poll again); a batch of an empty queue makes exactly one claim; {@code max} below 1 is
+     * refused before anything is claimed.
+     */
+    @Test
+    void aBatchClaimsOneJobAtATimeAndStopsAtTheFirstEmptyClaim() {
+        List<ClaimCall> calls = new CopyOnWriteArrayList<>();
+        JobRunner own = new JobRunner(
+                recordingQueue("only", properties, calls, () -> 0),
+                handlers,
+                jsonMapper,
+                transactionManager,
+                properties);
+        UUID first = enqueue(DONE, SEROLOGY, probe());
+        clock.advance(Duration.ofMillis(1));
+        UUID second = enqueue(DONE, HAEM_CHEM, probe());
+        clock.advance(Duration.ofMillis(1));
+        UUID third = enqueue(DONE, SEROLOGY, probe());
+
+        assertThat(own.runBatch(2)).as("at most max jobs").isEqualTo(2);
+        assertThat(calls).extracting(ClaimCall::claimed).containsExactly(List.of(first), List.of(second));
+        assertNeverClaimed(third);
+
+        calls.clear();
+        assertThat(own.runBatch(10)).isOne();
+        assertThat(calls)
+                .as("the job, then one empty claim, and no more")
+                .extracting(ClaimCall::claimed)
+                .containsExactly(List.of(third), List.of());
+
+        calls.clear();
+        assertThat(own.runBatch(10)).as("an empty queue").isZero();
+        assertThat(calls).hasSize(1);
+
+        calls.clear();
+        assertThatThrownBy(() -> own.runBatch(0)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(calls).as("nothing claimed for max 0").isEmpty();
+        assertThat(recorder.callsOf(DONE)).hasSize(3);
+    }
+
+    /**
+     * Plan S5.J, with two workers and a short lease: four jobs, each shorter than the lease ({@link #JOB_TIME} against
+     * {@link #SHORT_LEASE}), together longer. The first worker runs a batch; while it is inside its third job, at a
+     * time when a lease taken at the batch's start would have lapsed, the second worker polls. Every job runs exactly
+     * once, none is claimed while it waits, none uses a second attempt; the second worker takes only work no one holds.
+     *
+     * <p>Time is the test's clock, moved by the jobs themselves; the second worker polls at a point fixed by a latch.
+     * No sleep. Red when a batch claims {@code max} jobs at once again: the second worker then takes over the third and
+     * fourth jobs, whose leases from the batch's start have lapsed, and both run twice (the evidence of S5.J).
+     */
+    @Test
+    void fourJobsLongerTogetherThanTheLeaseRunOnceEachWithTwoWorkers() throws Exception {
+        assertThat(JOB_TIME).as("one job is shorter than the lease").isLessThan(SHORT_LEASE);
+        assertThat(JOB_TIME.multipliedBy(4)).as("four together are longer").isGreaterThan(SHORT_LEASE);
+        JobsProperties shortLease = new JobsProperties(SHORT_LEASE, properties.maxAttempts(), properties.batchSize());
+        List<UUID> ids = new ArrayList<>();
+        Map<UUID, UUID> refOf = new java.util.HashMap<>();
+        for (int i = 0; i < 4; i++) {
+            Probe probe = probe();
+            UUID id = enqueue(TIMED, i % 2 == 0 ? SEROLOGY : HAEM_CHEM, probe);
+            ids.add(id);
+            refOf.put(id, probe.ref());
+            clock.advance(Duration.ofMillis(1)); // a fixed claim order: oldest run_after first
+        }
+        recorder.timedPauseRef = refOf.get(ids.get(2));
+        Instant start = T0.plusSeconds(1);
+        clock.set(start);
+
+        List<ClaimCall> calls = new CopyOnWriteArrayList<>();
+        IntSupplier notYetStarted = () -> (int) ids.stream()
+                .filter(id -> !recorder.timedStarts.containsKey(refOf.get(id)))
+                .count();
+        JobRunner firstWorker = new JobRunner(
+                recordingQueue("first", shortLease, calls, notYetStarted),
+                handlers,
+                jsonMapper,
+                transactionManager,
+                shortLease);
+        JobRunner secondWorker = new JobRunner(
+                recordingQueue("second", shortLease, calls, notYetStarted),
+                handlers,
+                jsonMapper,
+                transactionManager,
+                shortLease);
+
+        Lease thirdDuringPause;
+        Lease fourthDuringPause;
+        Instant secondPolledAt;
+        int secondClaimed;
+        int firstClaimed;
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<Integer> firstRun = pool.submit(() -> firstWorker.runBatch(10));
+            assertThat(recorder.timedPaused.await(30, TimeUnit.SECONDS))
+                    .as("the first worker is inside its third job")
+                    .isTrue();
+            thirdDuringPause = lease(ids.get(2));
+            fourthDuringPause = lease(ids.get(3));
+            secondPolledAt = clock.now();
+            secondClaimed = secondWorker.runBatch(10);
+            recorder.timedResume.countDown();
+            firstClaimed = firstRun.get(60, TimeUnit.SECONDS);
+        } finally {
+            recorder.timedResume.countDown();
+            pool.shutdownNow();
+        }
+
+        // Every job ran exactly once (the planted fault fails here first: the second worker ran the third job too).
+        for (int i = 0; i < 4; i++) {
+            assertThat(recorder.timedStarts.get(refOf.get(ids.get(i))))
+                    .as("runs of job %d", i + 1)
+                    .hasSize(1);
+        }
+        // None used a second attempt; each ended DONE under its one claim.
+        for (int i = 0; i < 4; i++) {
+            Row row = row(ids.get(i));
+            assertThat(row.status()).as("job %d", i + 1).isEqualTo("DONE");
+            assertThat(row.attempts()).as("attempts of job %d", i + 1).isOne();
+            assertThat(row.lastError()).isNull();
+        }
+        // The second worker did poll, while a job was still waiting, after a lease taken at the batch's start would
+        // have
+        // lapsed: so the window the defect needs was really open.
+        List<ClaimCall> secondsCalls =
+                calls.stream().filter(call -> call.worker().equals("second")).toList();
+        assertThat(secondsCalls).as("the second worker polled").isNotEmpty();
+        assertThat(secondsCalls.getFirst().at()).isEqualTo(secondPolledAt);
+        assertThat(secondsCalls.getFirst().notYetStarted())
+                .as("a job was waiting when the second worker polled")
+                .isPositive();
+        assertThat(secondPolledAt)
+                .as("a lease taken when the batch started had lapsed by then")
+                .isAfterOrEqualTo(start.plus(SHORT_LEASE));
+        // None was claimed while it waited: the waiting job was unclaimed during the pause, the running one's lease
+        // started at its own start, and every job was claimed once, at the time its run began.
+        assertThat(fourthDuringPause.status())
+                .as("the waiting job, during the pause")
+                .isEqualTo("QUEUED");
+        assertThat(fourthDuringPause.attempts()).isZero();
+        assertThat(thirdDuringPause.status()).isEqualTo("RUNNING");
+        assertThat(thirdDuringPause.expiresAt())
+                .as("the running job's lease started at its own start")
+                .isEqualTo(recorder.timedStarts
+                        .get(refOf.get(ids.get(2)))
+                        .getFirst()
+                        .plus(SHORT_LEASE));
+        for (UUID id : ids) {
+            List<ClaimCall> claimsOfJob =
+                    calls.stream().filter(call -> call.claimed().contains(id)).toList();
+            assertThat(claimsOfJob).as("claims of %s", id).hasSize(1);
+            assertThat(claimsOfJob.getFirst().at())
+                    .as("claimed when its run began")
+                    .isEqualTo(recorder.timedStarts.get(refOf.get(id)).getFirst());
+        }
+        assertThat(calls)
+                .extracting(ClaimCall::asked)
+                .as("every claim asks for one job")
+                .containsOnly(1);
+        // Who ran what: the first worker the first three jobs, the second worker the fourth, the only one no one held.
+        assertThat(firstClaimed).isEqualTo(3);
+        assertThat(secondClaimed).isOne();
+        assertThat(secondsCalls.getFirst().claimed()).containsExactly(ids.get(3));
+
+        clock.advance(SHORT_LEASE.multipliedBy(2));
+        assertThat(secondWorker.runBatch(10))
+                .as("nothing left, even after the leases")
+                .isZero();
+    }
+
     // ---- startup refusals (the runner's constructor) ----
 
     @Test
@@ -1297,6 +1518,54 @@ class JobRunnerIT {
                 Set.of(Permission.ALERT_READ),
                 () -> transaction.execute(
                         status -> port.enqueue(department, kind, payload, null).orElseThrow()));
+    }
+
+    /**
+     * One call of a recording queue's claim (plan S5.J): which worker, at what time of the test's clock, how many jobs
+     * it asked for, which it got, and how many of the two-worker test's jobs had not started at that moment.
+     */
+    record ClaimCall(String worker, Instant at, int asked, List<UUID> claimed, int notYetStarted) {}
+
+    /** The real queue on this context's database and clock, with {@code settings}, recording each claim's call. */
+    private JdbcJobQueue recordingQueue(
+            String worker, JobsProperties settings, List<ClaimCall> calls, IntSupplier notYetStarted) {
+        MutableJobsClock testClock = clock;
+        return new JdbcJobQueue(jdbc, jsonMapper, transactionManager, testClock, settings) {
+            @Override
+            List<ClaimedJob> claim(int batchSize) {
+                Instant at = testClock.now();
+                int waiting = notYetStarted.getAsInt();
+                List<ClaimedJob> claimed = super.claim(batchSize);
+                calls.add(new ClaimCall(
+                        worker,
+                        at,
+                        batchSize,
+                        claimed.stream().map(ClaimedJob::id).toList(),
+                        waiting));
+                return claimed;
+            }
+        };
+    }
+
+    /** One claim per job (plan S5.J): a job the batch did not reach is still queued, never claimed. */
+    private void assertNeverClaimed(UUID id) {
+        Row row = row(id);
+        assertThat(row.status()).as("a later job is never claimed by the batch").isEqualTo("QUEUED");
+        assertThat(row.attempts()).isZero();
+        assertThat(row.leaseToken()).isNull();
+    }
+
+    /** A job's claim state at one moment. */
+    private record Lease(String status, int attempts, Instant expiresAt) {}
+
+    private Lease lease(UUID id) {
+        return jdbc.sql("SELECT status, attempts, lease_expires_at FROM job WHERE id = :id")
+                .param("id", id)
+                .query((rs, n) -> new Lease(
+                        rs.getString("status"),
+                        rs.getInt("attempts"),
+                        instant(rs.getObject("lease_expires_at", OffsetDateTime.class))))
+                .single();
     }
 
     private long probeRows() {

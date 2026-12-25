@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import gy.gov.moh.nphrl.labplatform.shared.KeysetCursor;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -30,9 +31,55 @@ import tools.jackson.databind.JsonNode;
  *       §2.4.
  *   <li>Samples are read by accession number in a request body ({@code POST /samples/lookup}, D37) or by internal
  *       id ({@code GET /samples/{id}}, S1.13b), with the same fixed 404 for another department's sample.
+ *   <li>The audit rows the four reads write (main-application plan, section 5d, step M4.6) name the reader's own
+ *       department only: a refused read of another department's record names no department.
  * </ul>
  */
 class SamplesAndResultsIsolationIT extends SamplesAndResultsApiSupport {
+
+    // ---- the read audit (M4.6) ----
+
+    @Test
+    void theReadsOfASerologyReaderWriteAuditRowsOfSerologyOnly() throws Exception {
+        String reader = testUser("isolation.reader", Map.of(SEROLOGY, List.of("DATA_ENTRY")));
+        DepartmentRows serology = departmentRows(SEROLOGY);
+        DepartmentRows haemChem = departmentRows(HAEM_CHEM);
+
+        List<MvcResult> own = List.of(
+                getAs(reader, SAMPLES + "/" + serology.sampleId()),
+                getAs(reader, RESULTS + "/" + serology.resultId()),
+                getAs(reader, RESULTS + "?department=serology&size=5"),
+                lookupAs(reader, accessionOf(serology.sampleId())));
+        List<MvcResult> foreign = List.of(
+                getAs(reader, SAMPLES + "/" + haemChem.sampleId()),
+                getAs(reader, RESULTS + "/" + haemChem.resultId()),
+                getAs(reader, RESULTS + "?department=haem-chem"),
+                lookupAs(reader, accessionOf(haemChem.sampleId())));
+
+        own.forEach(result -> assertThat(result.getResponse().getStatus()).isEqualTo(200));
+        foreign.forEach(this::assertNotFoundUnchecked);
+        List<Map<String, Object>> rows =
+                jdbc.sql("""
+                        SELECT action, department_id FROM audit_event WHERE actor_id = :actor ORDER BY occurred_at, id
+                        """).param("actor", userId(reader)).query().listOfRows();
+        assertThat(rows)
+                .extracting(row -> row.get("action"))
+                .containsExactly(
+                        "SAMPLE_VIEWED", "RESULT_VIEWED", "RESULTS_LISTED", "SAMPLE_LOOKED_UP", "SAMPLE_LOOKED_UP");
+        assertThat(rows.subList(0, 4))
+                .allSatisfy(row -> assertThat(row.get("department_id")).isEqualTo(SEROLOGY));
+        assertThat(rows.get(4).get("department_id"))
+                .as("the refused lookup names no department")
+                .isNull();
+    }
+
+    private void assertNotFoundUnchecked(MvcResult result) {
+        try {
+            assertNotFound(result);
+        } catch (Exception unreadable) {
+            throw new AssertionError(unreadable);
+        }
+    }
 
     private static final Map<String, Object> DENGUE_POS =
             Map.of("result", "POSITIVE", "od_value", 1.284, "kit_lot", "DIGM-2611");
@@ -417,25 +464,35 @@ class SamplesAndResultsIsolationIT extends SamplesAndResultsApiSupport {
 
     /**
      * A synthetic user who reads results in Serology but holds only QC_READ in Haem/Chem: the coarse gate passes
-     * (RESULT_READ in some department) and Haem/Chem is visible, so only {@code requireDepartment} refuses.
+     * (RESULT_READ in some department) and Haem/Chem is visible. Its list, a department-level read, is refused by
+     * {@code requireDepartment} (403: the department is on the user's own {@code /me}, so the 403 tells nothing new).
+     * Its records, read by id or by accession number, are not found: the same 404 and body as an unknown id or number,
+     * so nothing tells whether such a record exists (privacy review of unit M3-U2, P1, which changed these three reads
+     * from 403 to 404; the refusal stays, only what it reveals is less).
      */
     @Test
-    void aVisibleDepartmentWithoutResultReadIsForbiddenOnEveryRead() throws Exception {
+    void aVisibleDepartmentWithoutResultReadIsForbiddenForItsListAndUnknownForItsRecords() throws Exception {
         DepartmentRows haemChem = departmentRows(HAEM_CHEM);
         String haemAccession = newAccession(HAEM_CHEM_ENTRY, "haem-chem");
         String token = mixedReaderToken();
 
-        List<MvcResult> reads = new ArrayList<>();
-        for (String path : List.of(
-                RESULTS + "?department=haem-chem",
-                RESULTS + "/" + haemChem.resultId(),
-                SAMPLES + "/" + haemChem.sampleId())) {
-            reads.add(getWithToken(token, path));
-        }
-        reads.add(lookupWithToken(token, haemAccession));
-        for (MvcResult result : reads) {
-            assertForbidden(result);
+        MvcResult list = getWithToken(token, RESULTS + "?department=haem-chem");
+        assertForbidden(list);
+        assertThat(list.getResponse().getContentAsString()).doesNotContain(haemAccession);
+
+        Map<MvcResult, MvcResult> recordAndUnknown = new LinkedHashMap<>();
+        recordAndUnknown.put(
+                getWithToken(token, RESULTS + "/" + haemChem.resultId()),
+                getWithToken(token, RESULTS + "/" + UUID.randomUUID()));
+        recordAndUnknown.put(
+                getWithToken(token, SAMPLES + "/" + haemChem.sampleId()),
+                getWithToken(token, SAMPLES + "/" + UUID.randomUUID()));
+        recordAndUnknown.put(lookupWithToken(token, haemAccession), lookupWithToken(token, "NPHRL-991231-9998"));
+        for (Map.Entry<MvcResult, MvcResult> pair : recordAndUnknown.entrySet()) {
+            MvcResult result = pair.getKey();
+            assertNotFound(result);
             assertThat(result.getResponse().getContentAsString())
+                    .isEqualTo(pair.getValue().getResponse().getContentAsString())
                     .doesNotContain(haemAccession)
                     .doesNotContain("haem-chem");
         }

@@ -799,8 +799,10 @@ class ConfigContentTest {
         // 3 departments (Microbiology from S3b.2), the facility list (S3b.2), the antibiotic list (S3b.13 U1a), 11
         // current forms (the culture from S3b.4, dengue IgM and HIV rapid from S2.15, the HIV Ag/Ab ELISA from S3.13
         // U4a3, and the retired Dengue NS1 v2 and HIV screen v1) and 4 older published forms (Dengue NS1 v1; creatinine
-        // v1, S3.13 U1; culture v1, S3.13 U2; culture v2, S3b.13 U1c), each a schema and a UI file.
-        assertThat(files).hasSize(3 + 1 + 1 + (11 + 4) * 2);
+        // v1, S3.13 U1; culture v1, S3.13 U2; culture v2, S3b.13 U1c), each a schema and a UI file; and
+        // (main-application
+        // plan S5.4) the 8 import profiles of the offered tests.
+        assertThat(files).hasSize(3 + 1 + 1 + (11 + 4) * 2 + 8);
         for (Path file : files) {
             assertThat(read(file).path("x-illustrative").asString())
                     .as("x-illustrative in %s", file)

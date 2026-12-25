@@ -147,15 +147,34 @@ class AuditPurgeCategoriesIT {
         }
     }
 
-    /** One audit row 12 years old for every action the application knows and every read action, by action. */
+    /**
+     * One audit row 12 years old for every action the application knows and every read action, by action: exactly one
+     * row each, so every row inserted is a row checked. The read actions are in {@link AuditAction} since M4.5 (unit
+     * M4-C1b), so the second loop adds only a read action the enum does not hold (register item 123).
+     */
     private static Map<String, UUID> oldRowOfEveryAction(Connection connection) throws SQLException {
         Map<String, UUID> rows = new LinkedHashMap<>();
         for (AuditAction action : AuditAction.values()) {
             rows.put(action.name(), insertAuditRow(connection, action.name(), OLD));
         }
         for (String action : READ_ACTIONS) {
-            rows.put(action, insertAuditRow(connection, action, OLD));
+            if (!rows.containsKey(action)) {
+                rows.put(action, insertAuditRow(connection, action, OLD));
+            }
         }
+        assertThat(countOld(connection))
+                .as("one old row per action, each checked")
+                .isEqualTo(rows.size());
         return rows;
+    }
+
+    /** The audit rows older than the purges' cutoff: in this class's transactions, only those inserted above. */
+    private static int countOld(Connection connection) throws SQLException {
+        try (Statement statement = connection.createStatement();
+                ResultSet count =
+                        statement.executeQuery("SELECT count(*) FROM audit_event WHERE occurred_at < " + CUTOFF)) {
+            count.next();
+            return count.getInt(1);
+        }
     }
 }

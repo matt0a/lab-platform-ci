@@ -469,7 +469,8 @@ class MicroSeedIT {
         assertThat(madeUp.counts()).containsExactly(Map.entry("made-up facilities", 3L));
         assertThat(report.components())
                 .extracting(ComponentReport::name)
-                .startsWith("facilities", "clinical", "micro", "qc");
+                // Stage 5, S5.3: the imports component (seeds nothing) sits between clinical and micro.
+                .startsWith("facilities", "clinical", "imports", "micro", "qc");
         assertThat(checksum()).isEqualTo(before);
         assertThat(count("SELECT count(*) FROM alert_event")).isZero();
         assertThat(count("SELECT count(*) FROM facility WHERE is_synthetic AND active"))

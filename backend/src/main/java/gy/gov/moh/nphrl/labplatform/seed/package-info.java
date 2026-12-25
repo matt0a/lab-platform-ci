@@ -26,7 +26,10 @@
  * flag computation of result entry), {@code qc} (S2.6b: a {@code QcPostEvaluationHook} that writes the seed's
  * corrective actions on the planted 1-3s and 2-2s runs inside the QC backfill unit of their test, through
  * {@code QcSyntheticCorrectiveActions}, never by
- * writing QC tables itself) and {@code shared} (the {@code BulkDataLoaded} event it publishes inside its
+ * writing QC tables itself), {@code imports} (main-application plan 5c (l), S5.3: its reset deletes the synthetic loads
+ * of results from files through {@code imports.SyntheticLoads}, never by writing that module's tables itself; it only
+ * counts them, through {@code SeedJdbc}'s {@code import_batch} entry) and {@code shared} (the {@code BulkDataLoaded}
+ * event it publishes inside its
  * transaction after writing or resetting rows, so derived data such as the daily rollups of S2.4a is rebuilt; it never
  * touches those tables itself); no module depends on it ({@code ModularityTests}). As approved dev tooling it
  * also works on other modules' tables directly over JDBC, through {@code SeedJdbc} only: it reads {@code app_user}
@@ -40,7 +43,7 @@
  */
 @ApplicationModule(
         displayName = "Synthetic seed (dev tooling)",
-        allowedDependencies = {"identity", "config", "accessioning", "results", "qc", "shared"})
+        allowedDependencies = {"identity", "config", "accessioning", "results", "qc", "imports", "shared"})
 package gy.gov.moh.nphrl.labplatform.seed;
 
 import org.springframework.modulith.ApplicationModule;
