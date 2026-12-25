@@ -26,12 +26,14 @@ import java.util.regex.Pattern;
  * @param occurredAt when the start stored the release
  * @param releaseId the stored {@code reference_release} row
  * @param kind the release's kind
- * @param approvedByRole the role that approved the release's content (its header)
+ * @param approvedByRole the role the release's header names: the approver when {@code confirmed}, otherwise the
+ *     list's source or compiler
  * @param release the release number, from 1
  * @param added rows the release created
  * @param changed rows the release updated, except retirements (a reactivation is a change)
  * @param retired rows the release retired ({@code active} from true to false)
- * @param approvedOn the approval date of its header
+ * @param approvedOn the date its header carries: the approval's when {@code confirmed}, otherwise the day the list
+ *     was received or compiled
  * @param confirmed false for a provisional list
  * @param checksum the SHA-256 of the release file's canonical JSON, 64 lower-case hexadecimal characters
  */

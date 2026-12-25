@@ -50,9 +50,12 @@ COMMENT ON COLUMN reference_release.checksum IS
 COMMENT ON COLUMN reference_release.content IS
     'The whole release file as published, header included, so what a list said on any day can be read back.';
 COMMENT ON COLUMN reference_release.approved_by_role IS
-    'The role that approved the content (the header''s approvedByRole): HEAD_OF_MICROBIOLOGY, DIRECTOR or '
-    'BIOINFORMATICS_OFFICER. A role, never a personal name.';
-COMMENT ON COLUMN reference_release.approved_on IS 'The approval date of the release header (approvedOn).';
+    'The role the release header names (approvedByRole) as the list''s source, compiler or approver: '
+    'HEAD_OF_MICROBIOLOGY, DIRECTOR or BIOINFORMATICS_OFFICER. With confirmed false it records no approval: the '
+    'header''s own note, kept in content, says what the role and the date mean. A role, never a personal name.';
+COMMENT ON COLUMN reference_release.approved_on IS
+    'The date the release header carries (approvedOn): the approval''s date when confirmed is true; otherwise the '
+    'day the list was received or compiled, as the header''s own note says.';
 COMMENT ON COLUMN reference_release.confirmed IS
     'true when the list is confirmed; false for a provisional or illustrative list (Decision D12).';
 COMMENT ON COLUMN reference_release.loaded_at IS 'When a start stored the release (UTC).';

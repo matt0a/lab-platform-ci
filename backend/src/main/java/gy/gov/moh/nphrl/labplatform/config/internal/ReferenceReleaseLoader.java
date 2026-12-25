@@ -272,7 +272,7 @@ class ReferenceReleaseLoader {
      * Step 2's comparison of a stored release with its file (unit M6-U1a's privacy review, note 4): the stored checksum
      * equals the file's; the stored content is what that checksum says (the SHA-256 of its canonical form equals it), so
      * a row pre-inserted with a file's checksum and other content is not taken for the release; and the three header
-     * columns (the approving role, the approval date, confirmed) equal the file's header.
+     * columns (the header's role, its date, confirmed) equal the file's header.
      */
     private static boolean storedEqualsFile(ReferenceRelease stored, ReleaseFile file) {
         return stored.getChecksum().equals(file.checksum())

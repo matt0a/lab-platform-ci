@@ -270,7 +270,8 @@ record ConfigFiles(
     /**
      * A release file's {@code x-release} header (5e (a)).
      *
-     * @param approvedByRole the role that approved the content (a closed list; never a personal name)
+     * @param approvedByRole the role the header names: the approver when {@code confirmed}, otherwise the list's
+     *     source or compiler (a closed list; never a personal name)
      * @param confirmed false for a provisional list
      * @param note at most 500 characters
      */
