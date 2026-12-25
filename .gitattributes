@@ -1,0 +1,12 @@
+# Normalise line endings: LF in the repository and working tree for everything
+# except Windows command scripts, so shell scripts and hooks work on Linux CI.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.png binary
+*.jpg binary
+*.ico binary
+*.woff2 binary
+*.ttf binary
+*.xlsx binary
+*.pdf binary

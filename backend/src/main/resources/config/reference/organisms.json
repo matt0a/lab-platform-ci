@@ -1,0 +1,37 @@
+{
+  "x-illustrative": "Illustrative values (Decision D12; plan stage 6, M6.4): the organism list of the culture form (the same 23 organisms in its versions 1 to 3) with its six organism groups, until the head of Microbiology supplies the list of organisms the laboratory identifies (open question M6-Q2). Plain reference data: a code, a name, a group, a kind and a Gram reaction each, in the form's order. A code is never dropped or reused: set \"active\": false in a new release instead.",
+  "x-release": { "number": 1, "approvedByRole": "BIOINFORMATICS_OFFICER", "approvedOn": "2026-12-24", "confirmed": false, "note": "Release 1 of the organism list (plan stage 6, M6.4): the 23 organisms and six organism groups of the culture form (the same in its versions 1 to 3), compiled from that form by the Bioinformatics Officer on 24 December 2026. The role and date name who compiled the list and when, not an approval. Each organism's kind and Gram reaction were set from its name and await the head of Microbiology's confirmation. Not yet confirmed by the head of Microbiology." },
+  "groups": [
+    { "code": "ENTEROBACTERALES", "label": [ { "text": "Enterobacterales", "italic": false } ], "active": true },
+    { "code": "P_AERUGINOSA", "label": [ { "text": "Pseudomonas aeruginosa", "italic": true } ], "active": true },
+    { "code": "A_BAUMANNII", "label": [ { "text": "Acinetobacter baumannii", "italic": true }, { "text": " complex", "italic": false } ], "active": true },
+    { "code": "S_AUREUS", "label": [ { "text": "Staphylococcus aureus", "italic": true } ], "active": true },
+    { "code": "E_FAECALIS_FAECIUM", "label": [ { "text": "Enterococcus faecalis", "italic": true }, { "text": " and ", "italic": false }, { "text": "E. faecium", "italic": true } ], "active": true },
+    { "code": "OTHER", "label": [ { "text": "Other organisms", "italic": false } ], "active": true }
+  ],
+  "organisms": [
+    { "code": "ESCHERICHIA_COLI", "name": "Escherichia coli", "groupCode": "ENTEROBACTERALES", "kind": "SPECIES", "gram": "NEGATIVE", "replacedBy": null, "active": true },
+    { "code": "KLEBSIELLA_PNEUMONIAE", "name": "Klebsiella pneumoniae", "groupCode": "ENTEROBACTERALES", "kind": "SPECIES", "gram": "NEGATIVE", "replacedBy": null, "active": true },
+    { "code": "KLEBSIELLA_OXYTOCA", "name": "Klebsiella oxytoca", "groupCode": "ENTEROBACTERALES", "kind": "SPECIES", "gram": "NEGATIVE", "replacedBy": null, "active": true },
+    { "code": "ENTEROBACTER_CLOACAE", "name": "Enterobacter cloacae complex", "groupCode": "ENTEROBACTERALES", "kind": "SPECIES_GROUP", "gram": "NEGATIVE", "replacedBy": null, "active": true },
+    { "code": "CITROBACTER_FREUNDII", "name": "Citrobacter freundii", "groupCode": "ENTEROBACTERALES", "kind": "SPECIES", "gram": "NEGATIVE", "replacedBy": null, "active": true },
+    { "code": "PROTEUS_MIRABILIS", "name": "Proteus mirabilis", "groupCode": "ENTEROBACTERALES", "kind": "SPECIES", "gram": "NEGATIVE", "replacedBy": null, "active": true },
+    { "code": "MORGANELLA_MORGANII", "name": "Morganella morganii", "groupCode": "ENTEROBACTERALES", "kind": "SPECIES", "gram": "NEGATIVE", "replacedBy": null, "active": true },
+    { "code": "SERRATIA_MARCESCENS", "name": "Serratia marcescens", "groupCode": "ENTEROBACTERALES", "kind": "SPECIES", "gram": "NEGATIVE", "replacedBy": null, "active": true },
+    { "code": "SALMONELLA_SPP", "name": "Salmonella species", "groupCode": "ENTEROBACTERALES", "kind": "SPECIES_GROUP", "gram": "NEGATIVE", "replacedBy": null, "active": true },
+    { "code": "SHIGELLA_SPP", "name": "Shigella species", "groupCode": "ENTEROBACTERALES", "kind": "SPECIES_GROUP", "gram": "NEGATIVE", "replacedBy": null, "active": true },
+    { "code": "PSEUDOMONAS_AERUGINOSA", "name": "Pseudomonas aeruginosa", "groupCode": "P_AERUGINOSA", "kind": "SPECIES", "gram": "NEGATIVE", "replacedBy": null, "active": true },
+    { "code": "ACINETOBACTER_BAUMANNII", "name": "Acinetobacter baumannii complex", "groupCode": "A_BAUMANNII", "kind": "SPECIES_GROUP", "gram": "NEGATIVE", "replacedBy": null, "active": true },
+    { "code": "STAPHYLOCOCCUS_AUREUS", "name": "Staphylococcus aureus", "groupCode": "S_AUREUS", "kind": "SPECIES", "gram": "POSITIVE", "replacedBy": null, "active": true },
+    { "code": "ENTEROCOCCUS_FAECALIS", "name": "Enterococcus faecalis", "groupCode": "E_FAECALIS_FAECIUM", "kind": "SPECIES", "gram": "POSITIVE", "replacedBy": null, "active": true },
+    { "code": "ENTEROCOCCUS_FAECIUM", "name": "Enterococcus faecium", "groupCode": "E_FAECALIS_FAECIUM", "kind": "SPECIES", "gram": "POSITIVE", "replacedBy": null, "active": true },
+    { "code": "COAG_NEG_STAPHYLOCOCCI", "name": "Coagulase-negative staphylococci", "groupCode": "OTHER", "kind": "SPECIES_GROUP", "gram": "POSITIVE", "replacedBy": null, "active": true },
+    { "code": "STREPTOCOCCUS_PNEUMONIAE", "name": "Streptococcus pneumoniae", "groupCode": "OTHER", "kind": "SPECIES", "gram": "POSITIVE", "replacedBy": null, "active": true },
+    { "code": "STREPTOCOCCUS_PYOGENES", "name": "Streptococcus pyogenes (group A)", "groupCode": "OTHER", "kind": "SPECIES", "gram": "POSITIVE", "replacedBy": null, "active": true },
+    { "code": "STREPTOCOCCUS_AGALACTIAE", "name": "Streptococcus agalactiae (group B)", "groupCode": "OTHER", "kind": "SPECIES", "gram": "POSITIVE", "replacedBy": null, "active": true },
+    { "code": "HAEMOPHILUS_INFLUENZAE", "name": "Haemophilus influenzae", "groupCode": "OTHER", "kind": "SPECIES", "gram": "NEGATIVE", "replacedBy": null, "active": true },
+    { "code": "CANDIDA_ALBICANS", "name": "Candida albicans", "groupCode": "OTHER", "kind": "SPECIES", "gram": "YEAST", "replacedBy": null, "active": true },
+    { "code": "CANDIDA_OTHER", "name": "Candida species, not albicans", "groupCode": "OTHER", "kind": "SPECIES_GROUP", "gram": "YEAST", "replacedBy": null, "active": true },
+    { "code": "OTHER_ORGANISM", "name": "Other organism (not on this list)", "groupCode": "OTHER", "kind": "CATCH_ALL", "gram": "OTHER", "replacedBy": null, "active": true }
+  ]
+}

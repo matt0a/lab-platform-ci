@@ -1,0 +1,189 @@
+{
+  "note": "Form schemas that Ajv 2020 in strict mode (new Ajv2020({allErrors: true, strict: true}) + ajv-formats + the six x-* keywords) refuses to compile. The backend loader must refuse every one of them too (strict networknt dialect or SchemaConventionChecker), see SchemaConventionCheckerTest. In CI the frontend test src/lib/formSchemas.test.ts asserts with the real Ajv that every case here is rejected and every real form schema compiles; check-with-ajv.mjs does the same from the command line. Synthetic schemas only.",
+  "cases": [
+    {
+      "name": "required property not declared at the top level",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": { "result": { "type": "string" } },
+        "required": ["result", "kit_lot"]
+      }
+    },
+    {
+      "name": "conditional then requires a property it does not declare",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "method": { "type": "string", "enum": ["RDT", "ELISA"] },
+          "index_value": { "type": "number" }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "method": { "const": "ELISA" } }, "required": ["method"] },
+            "then": { "required": ["index_value"] }
+          }
+        ]
+      }
+    },
+    {
+      "name": "minimum without a number type",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": { "value": { "minimum": 0 } }
+      }
+    },
+    {
+      "name": "maxLength on a number",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": { "value": { "type": "number", "maxLength": 3 } }
+      }
+    },
+    {
+      "name": "union type",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": { "reading": { "type": ["string", "number"] } }
+      }
+    },
+    {
+      "name": "then without if",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": { "value": { "type": "number" } },
+        "then": { "required": ["value"] }
+      }
+    },
+    {
+      "name": "prefixItems without minItems",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": { "pair": { "type": "array", "prefixItems": [{ "type": "number" }, { "type": "number" }] } }
+      }
+    },
+    {
+      "name": "additionalItems without an array items",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": { "values": { "type": "array", "items": { "type": "number" }, "additionalItems": false } }
+      }
+    },
+    {
+      "name": "unknown x- keyword",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": { "value": { "type": "number", "x-colour": "red" } }
+      }
+    },
+    {
+      "name": "root patternProperties overlapping properties",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": { "value": { "type": "number" } },
+        "patternProperties": { "^val": { "type": "string" } }
+      }
+    },
+    {
+      "name": "allOf with a conflicting type on a numeric field",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": { "value": { "type": "number", "allOf": [{ "type": "string" }] } }
+      }
+    },
+    {
+      "name": "title that is not a string (meta-schema)",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "title": 7,
+        "properties": { "value": { "type": "number" } }
+      }
+    },
+    {
+      "name": "fractional maxLength (meta-schema)",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": { "comment": { "type": "string", "maxLength": 1.5 } }
+      }
+    },
+    {
+      "name": "maxLength as a string (meta-schema)",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": { "comment": { "type": "string", "maxLength": "500" } }
+      }
+    },
+    {
+      "name": "multipleOf zero (meta-schema)",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": { "value": { "type": "number", "multipleOf": 0 } }
+      }
+    },
+    {
+      "name": "conditional maxItems on an array field without type array",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": { "type": "string", "enum": ["X", "Y"] },
+          "flags": { "type": "array", "uniqueItems": true, "maxItems": 2, "items": { "type": "string", "enum": ["A", "B"] } }
+        },
+        "allOf": [
+          { "if": { "properties": { "kind": { "const": "X" } }, "required": ["kind"] }, "then": { "properties": { "flags": { "maxItems": 0 } } } }
+        ]
+      }
+    },
+    {
+      "name": "conditional items on an array field without type array",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": { "type": "string", "enum": ["X", "Y"] },
+          "flags": { "type": "array", "uniqueItems": true, "maxItems": 2, "items": { "type": "string", "enum": ["A", "B"] } }
+        },
+        "allOf": [
+          { "if": { "properties": { "kind": { "const": "X" } }, "required": ["kind"] }, "then": { "properties": { "flags": { "items": { "enum": ["A"] } } } } }
+        ]
+      }
+    },
+    {
+      "name": "repeatable group requiring an undeclared field",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "entries": {
+            "type": "array",
+            "maxItems": 2,
+            "items": { "type": "object", "additionalProperties": false, "properties": { "a": { "type": "string" } }, "required": ["b"] }
+          }
+        }
+      }
+    }
+  ]
+}
