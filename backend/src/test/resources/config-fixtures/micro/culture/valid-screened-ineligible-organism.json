@@ -1,0 +1,11 @@
+{
+  "specimen": "BLOOD",
+  "category": "ORGANISM_ISOLATED",
+  "isolates": [
+    {
+      "organism": "STREPTOCOCCUS_PNEUMONIAE",
+      "screen_complete": true,
+      "phenotypes": []
+    }
+  ]
+}

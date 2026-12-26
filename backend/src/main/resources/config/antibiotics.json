@@ -1,0 +1,24 @@
+{
+  "x-illustrative": "Illustrative values (Decision D12; plan S3b.13, D106, D314): antibiotics drawn from the file the head of Microbiology supplied, with their WHONET codes and WHO AWaRe groups, until the head of Microbiology confirms NPHRL's panels. Plain reference data: a code, a name and an AWaRe group each, listed in a fixed order by class. Once loaded, an antibiotic stays in this file: set \"active\": false to leave it out of new culture form versions.",
+  "x-release": { "number": 1, "approvedByRole": "HEAD_OF_MICROBIOLOGY", "approvedOn": "2026-11-20", "confirmed": false, "note": "Release 1 of the antibiotic list (plan stage 6, M6.2): its 17 antibiotics come from a file the head of Microbiology gave the Bioinformatics Officer, received on 20 November 2026. The role and date name the list's source and the day it was received, not an approval. Not yet confirmed by the head of Microbiology." },
+  "aware": "WHO AWaRe classification, 2025",
+  "antibiotics": [
+    { "code": "AMP", "name": "Ampicillin", "aware": "ACCESS", "active": true },
+    { "code": "OXA", "name": "Oxacillin", "aware": "ACCESS", "active": true },
+    { "code": "TZP", "name": "Piperacillin-tazobactam", "aware": "WATCH", "active": true },
+    { "code": "CXM", "name": "Cefuroxime", "aware": "WATCH", "active": true },
+    { "code": "CAZ", "name": "Ceftazidime", "aware": "WATCH", "active": true },
+    { "code": "IPM", "name": "Imipenem", "aware": "WATCH", "active": true },
+    { "code": "GEN", "name": "Gentamicin", "aware": "ACCESS", "active": true },
+    { "code": "AMK", "name": "Amikacin", "aware": "ACCESS", "active": true },
+    { "code": "CIP", "name": "Ciprofloxacin", "aware": "WATCH", "active": true },
+    { "code": "NOR", "name": "Norfloxacin", "aware": "WATCH", "active": true },
+    { "code": "SXT", "name": "Trimethoprim-sulfamethoxazole", "aware": "ACCESS", "active": true },
+    { "code": "NIT", "name": "Nitrofurantoin", "aware": "ACCESS", "active": true },
+    { "code": "FOS", "name": "Fosfomycin (oral)", "aware": "WATCH", "active": true },
+    { "code": "ERY", "name": "Erythromycin", "aware": "WATCH", "active": true },
+    { "code": "CLI", "name": "Clindamycin", "aware": "ACCESS", "active": true },
+    { "code": "VAN", "name": "Vancomycin", "aware": "WATCH", "active": true },
+    { "code": "LNZ", "name": "Linezolid", "aware": "RESERVE", "active": true }
+  ]
+}
