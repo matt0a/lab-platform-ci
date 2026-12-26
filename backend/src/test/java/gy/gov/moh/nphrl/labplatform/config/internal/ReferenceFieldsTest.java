@@ -1,0 +1,53 @@
+package gy.gov.moh.nphrl.labplatform.config.internal;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import gy.gov.moh.nphrl.labplatform.config.ReferenceKind;
+import gy.gov.moh.nphrl.labplatform.config.internal.ReferenceFields.Row;
+import gy.gov.moh.nphrl.labplatform.config.internal.ReferenceFields.TargetList;
+import java.util.Arrays;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The declared reference table, pinned exactly against E22's "The references" (main-application plan, stage 6, 5e (a),
+ * added by Erratum 1 to 5e; step M6.4b): a missing, extra or retargeted row fails it. M6.4b declares rows 1 to 3; M6.6
+ * (rows 4 and 5), M6.7 (rows 6 to 10) and M6.8 (rows 11 to 17) each change the expected table as a named change.
+ * Whether a declared row's values reach the check is {@code ReferenceFieldsIT}'s question, not this class's.
+ */
+class ReferenceFieldsTest {
+
+    @Test
+    void theDeclaredTableIsRows1To3OfTheReferences() {
+        assertThat(ReferenceFields.ROWS)
+                .containsExactly(
+                        new Row(ReferenceKind.ORGANISMS, "organism", "groupCode", TargetList.ORGANISM_GROUP),
+                        new Row(ReferenceKind.ORGANISMS, "organism", "replacedBy", TargetList.ORGANISM),
+                        new Row(
+                                ReferenceKind.MARKERS,
+                                "resistance_marker_group",
+                                "eligibleGroups",
+                                TargetList.ORGANISM_GROUP));
+    }
+
+    /**
+     * The nine target lists of E22, each with the plural label the cross-kind message names (Erratum 1, E5's table) and
+     * the release kind whose files hold it: two lists for organisms and two for the expert vocabulary.
+     */
+    @Test
+    void theNineTargetListsCarryTheirLabelsAndKinds() {
+        assertThat(Arrays.stream(TargetList.values())
+                        .map(target -> target.name() + "|" + target.label() + "|" + target.kind())
+                        .toList())
+                .isEqualTo(List.of(
+                        "ANTIBIOTIC|antibiotics|ANTIBIOTICS",
+                        "FACILITY|facilities|FACILITIES",
+                        "ORGANISM|organisms|ORGANISMS",
+                        "ORGANISM_GROUP|organism groups|ORGANISMS",
+                        "RESISTANCE_MARKER|resistance markers|MARKERS",
+                        "SCREEN_TEST|screening tests|SCREENING_TESTS",
+                        "EXPERT_PHENOTYPE|expert phenotypes|EXPERT_VOCABULARY",
+                        "EXPERT_CONFIDENCE|expert confidence levels|EXPERT_VOCABULARY",
+                        "AST_CARD|cards|CARDS"));
+    }
+}
