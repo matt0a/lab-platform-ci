@@ -1,0 +1,243 @@
+# A light gate for one unit of work (plan.md D280, D281): the whole backend unit phase, or named test classes, or the
+# frontend checks, started by hand on a branch of the test repository. It is NOT the full suite: `ci.yml` is, and a
+# merge still needs a green full run. What each scope leaves out is written into the run's summary.
+#
+# It has no push or pull_request trigger, so it runs only when someone with write access starts it, and it costs
+# nothing where it is never started. It reads no secret and writes nothing but its own artefacts.
+name: gate
+
+run-name: "gate: ${{ inputs.scope }}${{ inputs.label != '' && format(' ({0})', inputs.label) || '' }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: "backend-unit (formatting and the whole unit phase), backend-classes (formatting and the named classes) or frontend (typecheck, lint, format check, tests)"
+        type: choice
+        options:
+          - backend-unit
+          - backend-classes
+          - frontend
+        default: backend-unit
+      backend_classes:
+        description: "backend-classes only (required there): test classes, simple names separated by commas, e.g. SomeServiceIT,SomeRuleTest. Names ending in IT run in Failsafe, all others in Surefire."
+        type: string
+        required: false
+        default: ""
+      label:
+        description: "Optional: a short name for the run's title, e.g. the unit (letters, digits, dots and hyphens)"
+        type: string
+        required: false
+        default: ""
+
+# Every run has its own group: a gate never cancels or replaces another, whatever its inputs (GitHub compares group
+# names without regard to case, so a group built from class names could let one run cancel another).
+concurrency:
+  group: gate-${{ github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: "backend (${{ inputs.scope == 'backend-unit' && 'the unit phase' || 'named classes' }})"
+    if: ${{ inputs.scope == 'backend-unit' || inputs.scope == 'backend-classes' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      # First, before any input is written anywhere: both free-text inputs against strict patterns.
+      - name: Check the inputs and say what this run does not run
+        working-directory: .
+        env:
+          SCOPE: ${{ inputs.scope }}
+          BACKEND_CLASSES: ${{ inputs.backend_classes }}
+          LABEL: ${{ inputs.label }}
+        run: |
+          set -euo pipefail
+          [[ "$LABEL" =~ ^[A-Za-z0-9.-]{0,40}$ ]] || { echo "::error::label may hold letters, digits, dots and hyphens only (at most 40)."; exit 1; }
+          if [ "$SCOPE" = "backend-classes" ]; then
+            [[ "$BACKEND_CLASSES" =~ ^[A-Z][A-Za-z0-9]*(,[A-Z][A-Za-z0-9]*)*$ ]] || { echo "::error::backend_classes is not a list of class names."; exit 1; }
+          else
+            [ -z "$BACKEND_CLASSES" ] || { echo "::error::backend_classes is only for the scope backend-classes."; exit 1; }
+          fi
+          {
+            echo "## Gate: $SCOPE"
+            echo ""
+            if [ "$SCOPE" = "backend-unit" ]; then
+              echo "Run here: the formatting check and the whole backend unit phase (\`./mvnw test\`)."
+              echo "Not run here: every integration test, the packaged jar, coverage, the API client check, the frontend and the browser suite."
+            else
+              echo "Run here: the formatting check and only the named test classes."
+              echo "Not run here: every other test, coverage, the API client check, the frontend and the browser suite."
+            fi
+            echo ""
+            echo "This is not the full suite. A merge needs a green run of \`ci.yml\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@v7
+
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Formatting, then the whole unit phase
+        if: ${{ inputs.scope == 'backend-unit' }}
+        run: |
+          set -euo pipefail
+          ./mvnw -B -ntp spotless:check
+          ./mvnw -B -ntp test -Dspotless.check.skip=true 2>&1 | tee gate-maven.log
+
+      # Names ending in IT go to Failsafe (it.test), all others to Surefire (test), so no class runs in the wrong
+      # plugin. With no class for one of the two plugins it is given a name that matches nothing and told not to fail
+      # for it; the next step then checks every named class.
+      - name: Formatting, then only the named test classes
+        id: named
+        if: ${{ inputs.scope == 'backend-classes' }}
+        env:
+          BACKEND_CLASSES: ${{ inputs.backend_classes }}
+        run: |
+          set -euo pipefail
+          [[ "$BACKEND_CLASSES" =~ ^[A-Z][A-Za-z0-9]*(,[A-Z][A-Za-z0-9]*)*$ ]] || { echo "::error::backend_classes is not a list of class names."; exit 1; }
+          unit=""
+          it=""
+          IFS=',' read -r -a names <<< "$BACKEND_CLASSES"
+          for n in "${names[@]}"; do
+            case "$n" in
+              *IT) it="${it:+$it,}$n" ;;
+              *) unit="${unit:+$unit,}$n" ;;
+            esac
+          done
+          if [ -n "$unit" ]; then
+            unit_args=("-Dtest=$unit")
+          else
+            unit_args=("-Dtest=NoUnitTestClassIsNamedInThisGate" "-Dsurefire.failIfNoSpecifiedTests=false")
+          fi
+          echo "Surefire: ${unit:-(none)}; Failsafe: ${it:-(none)}"
+          ./mvnw -B -ntp spotless:check
+          if [ -n "$it" ]; then
+            ./mvnw -B -ntp verify -Dspotless.check.skip=true "${unit_args[@]}" "-Dit.test=$it" 2>&1 | tee gate-maven.log
+          else
+            ./mvnw -B -ntp test -Dspotless.check.skip=true "${unit_args[@]}" 2>&1 | tee gate-maven.log
+          fi
+
+      # A name that matches no class must fail the job: every named class must have its own report, in the plugin its
+      # name belongs to, with at least one test that ran (not skipped). Runs after a test failure too.
+      - name: Fail unless every named class ran at least one test
+        if: ${{ !cancelled() && inputs.scope == 'backend-classes' && steps.named.outcome != 'skipped' }}
+        env:
+          BACKEND_CLASSES: ${{ inputs.backend_classes }}
+        run: |
+          set -uo pipefail
+          shopt -s nullglob
+          [[ "$BACKEND_CLASSES" =~ ^[A-Z][A-Za-z0-9]*(,[A-Z][A-Za-z0-9]*)*$ ]] || { echo "::error::backend_classes is not a list of class names."; exit 1; }
+          bad=0
+          {
+            echo "### Named test classes"
+            echo ""
+            echo "| Class | Plugin | Tests run (not skipped) |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          IFS=',' read -r -a names <<< "$BACKEND_CLASSES"
+          for n in "${names[@]}"; do
+            case "$n" in *IT) plugin=failsafe ;; *) plugin=surefire ;; esac
+            # Reports are named TEST-<package>.<Class>.xml (every test class is in a package); nested classes have their own.
+            files=("target/$plugin-reports/TEST-"*".$n.xml" "target/$plugin-reports/TEST-"*".$n\$"*".xml")
+            ran=0
+            for f in "${files[@]}"; do
+              head="$(grep -o -m1 '<testsuite [^>]*' "$f" || true)"
+              t="$(printf '%s' "$head" | grep -o ' tests="[0-9]*"' | grep -o '[0-9][0-9]*' || true)"
+              s="$(printf '%s' "$head" | grep -o ' skipped="[0-9]*"' | grep -o '[0-9][0-9]*' || true)"
+              ran=$((ran + ${t:-0} - ${s:-0}))
+            done
+            if [ "${#files[@]}" -eq 0 ]; then
+              echo "::error::No $plugin report for $n: the name matches no test class, or the tests never started (see the step before)."
+              echo "| $n | $plugin | no report |" >> "$GITHUB_STEP_SUMMARY"
+              bad=1
+            elif [ "$ran" -le 0 ]; then
+              echo "::error::$n ran no test (none found, or all skipped)."
+              echo "| $n | $plugin | 0 |" >> "$GITHUB_STEP_SUMMARY"
+              bad=1
+            else
+              echo "$n: $ran test(s) ran ($plugin)"
+              echo "| $n | $plugin | $ran |" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          exit "$bad"
+
+      # The count the builder states before the run is compared with these lines: the totals Maven itself printed at the
+      # end of each plugin's run. A tally of the per-class report files is not used: it undercounts classes with nested
+      # classes.
+      - name: Totals as Maven printed them
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f gate-maven.log ]; then
+            totals="$(grep -E '^\[(INFO|WARNING|ERROR)\] Tests run: [0-9]+, Failures: [0-9]+, Errors: [0-9]+, Skipped: [0-9]+$' gate-maven.log || true)"
+            {
+              echo "### Totals as Maven printed them"
+              echo ""
+              if [ -n "$totals" ]; then printf '%s\n' "$totals" | sed 's/^/    /'; else echo "    (no totals line: the tests did not start)"; fi
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No Maven log: the run stopped before the tests." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gate-backend-test-reports
+          path: |
+            backend/target/surefire-reports/
+            backend/target/failsafe-reports/
+          if-no-files-found: warn
+          retention-days: 7
+
+  frontend:
+    name: frontend (typecheck, lint, format check, tests)
+    if: ${{ inputs.scope == 'frontend' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Check the inputs and say what this run does not run
+        working-directory: .
+        env:
+          BACKEND_CLASSES: ${{ inputs.backend_classes }}
+          LABEL: ${{ inputs.label }}
+        run: |
+          set -euo pipefail
+          [[ "$LABEL" =~ ^[A-Za-z0-9.-]{0,40}$ ]] || { echo "::error::label may hold letters, digits, dots and hyphens only (at most 40)."; exit 1; }
+          [ -z "$BACKEND_CLASSES" ] || { echo "::error::backend_classes is only for the scope backend-classes."; exit 1; }
+          {
+            echo "## Gate: frontend"
+            echo ""
+            echo "Run here: npm ci, typecheck, lint, the format check and the Vitest suite."
+            echo "Not run here: the production build, the API client check, the backend and the browser suite."
+            echo ""
+            echo "This is not the full suite. A merge needs a green run of \`ci.yml\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@v7
+
+      - name: Set up Node (version from frontend/.nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run format:check
+      - name: Unit + component tests
+        run: npm test -- --maxWorkers=2
