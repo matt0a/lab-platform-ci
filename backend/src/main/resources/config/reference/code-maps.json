@@ -1,0 +1,23 @@
+{
+  "x-illustrative": "Illustrative values (Decision D12; plan stage 6, M6.8): the code maps hold only what is already recorded, the WHONET code of each of the 17 antibiotics of the antibiotic list, which is the antibiotic's own platform code (the antibiotic table describes its code as the WHONET code). No Vitek, DisaLab or other outside code is mapped until those lists are supplied. A map is never changed in place: a change is a new release.",
+  "x-release": { "number": 1, "approvedByRole": "BIOINFORMATICS_OFFICER", "approvedOn": "2026-12-25", "confirmed": false, "note": "Release 1 of the code maps (plan stage 6, M6.8): the WHONET code of each of the 17 antibiotics, equal to its platform code, compiled by the Bioinformatics Officer on 25 December 2026. The role and date name who compiled the list and when, not an approval. Not yet confirmed by the head of Microbiology." },
+  "maps": [
+    { "codeKind": "ANTIBIOTIC", "codeSystem": "WHONET", "externalValue": "AMP", "platformCode": "AMP", "direction": "BOTH" },
+    { "codeKind": "ANTIBIOTIC", "codeSystem": "WHONET", "externalValue": "OXA", "platformCode": "OXA", "direction": "BOTH" },
+    { "codeKind": "ANTIBIOTIC", "codeSystem": "WHONET", "externalValue": "TZP", "platformCode": "TZP", "direction": "BOTH" },
+    { "codeKind": "ANTIBIOTIC", "codeSystem": "WHONET", "externalValue": "CXM", "platformCode": "CXM", "direction": "BOTH" },
+    { "codeKind": "ANTIBIOTIC", "codeSystem": "WHONET", "externalValue": "CAZ", "platformCode": "CAZ", "direction": "BOTH" },
+    { "codeKind": "ANTIBIOTIC", "codeSystem": "WHONET", "externalValue": "IPM", "platformCode": "IPM", "direction": "BOTH" },
+    { "codeKind": "ANTIBIOTIC", "codeSystem": "WHONET", "externalValue": "GEN", "platformCode": "GEN", "direction": "BOTH" },
+    { "codeKind": "ANTIBIOTIC", "codeSystem": "WHONET", "externalValue": "AMK", "platformCode": "AMK", "direction": "BOTH" },
+    { "codeKind": "ANTIBIOTIC", "codeSystem": "WHONET", "externalValue": "CIP", "platformCode": "CIP", "direction": "BOTH" },
+    { "codeKind": "ANTIBIOTIC", "codeSystem": "WHONET", "externalValue": "NOR", "platformCode": "NOR", "direction": "BOTH" },
+    { "codeKind": "ANTIBIOTIC", "codeSystem": "WHONET", "externalValue": "SXT", "platformCode": "SXT", "direction": "BOTH" },
+    { "codeKind": "ANTIBIOTIC", "codeSystem": "WHONET", "externalValue": "NIT", "platformCode": "NIT", "direction": "BOTH" },
+    { "codeKind": "ANTIBIOTIC", "codeSystem": "WHONET", "externalValue": "FOS", "platformCode": "FOS", "direction": "BOTH" },
+    { "codeKind": "ANTIBIOTIC", "codeSystem": "WHONET", "externalValue": "ERY", "platformCode": "ERY", "direction": "BOTH" },
+    { "codeKind": "ANTIBIOTIC", "codeSystem": "WHONET", "externalValue": "CLI", "platformCode": "CLI", "direction": "BOTH" },
+    { "codeKind": "ANTIBIOTIC", "codeSystem": "WHONET", "externalValue": "VAN", "platformCode": "VAN", "direction": "BOTH" },
+    { "codeKind": "ANTIBIOTIC", "codeSystem": "WHONET", "externalValue": "LNZ", "platformCode": "LNZ", "direction": "BOTH" }
+  ]
+}
