@@ -1,0 +1,30 @@
+# D51 (figures only), for reference data: the words no text of a reference release may hold (main-application plan,
+# stage 6, 5e (h); step M6.1a). Every text field of every release file, names included (names, notes, labels, group
+# labels, expert wordings), is scanned with this list when the file is read, history copies too; a hit stops the start
+# with a fixed message naming the kind, the release and the field.
+#
+# This is the main-code copy of the backend and frontend tests' shared D51 lists (backend/src/test/resources/d51/):
+# treatment-words.txt whole, then the lines of banned-words.txt that are not antibiotic agent or class names (the
+# ranking and choice words). The agent names are left out on purpose, so that scanning names refuses no antibiotic,
+# organism or card. ReferenceWordListTest proves this copy equals those lists line for line, with the agent lines
+# named there as the only lines left out, so the copies cannot drift: change a test list and this file together.
+#
+# Same format as the test lists: one regular-expression alternative per line (letters, [- ], a group with |, ?, \b),
+# blank lines and lines starting with # ignored, the lines joined with | and matched case-insensitively.
+#
+# From treatment-words.txt (treatment, isolation, prescribing or other advice wording):
+\btreat(ment|ed|ing|s)?\b
+\bisolation\b
+\bprescrib(e|ed|es|ing)\b
+\bshould\b
+\bavoid(s|ed|ing)?\b
+\bempiric(al|ally)?\b
+\btherap(y|ies)\b
+\bregimens?\b
+\bdrug of choice\b
+\bof choice\b
+# From banned-words.txt, its lines that are not agent names (naming an antibiotic as a choice, ranking, recommending):
+recommend
+first[- ]choice
+first[- ]line
+best (drug|antibiotic)

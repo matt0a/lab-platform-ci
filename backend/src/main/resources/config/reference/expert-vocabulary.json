@@ -1,0 +1,6 @@
+{
+  "x-illustrative": "Illustrative values (Decision D12; plan stage 6, M6.6): the expert system's vocabulary, its phenotype wordings and confidence levels, holds no content until the instrument's own wordings are supplied (open question M7-Q5), so that no wording is invented. A code is never dropped or reused: set \"active\": false in a new release instead.",
+  "x-release": { "number": 1, "approvedByRole": "BIOINFORMATICS_OFFICER", "approvedOn": "2026-12-25", "confirmed": false, "note": "Release 1 of the expert system's vocabulary (plan stage 6, M6.6): no content, both lists empty until the instrument's own wordings are supplied (open question M7-Q5), compiled as an empty file by the Bioinformatics Officer on 25 December 2026. The role and date name who compiled the file and when, not an approval. Not yet confirmed by the head of Microbiology." },
+  "phenotypes": [],
+  "confidenceLevels": []
+}

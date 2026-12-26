@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nphrl:serology/syphilis_rpr/v1",
+  "x-illustrative": "Illustrative values (Decision D12): result codes, the titre steps (1:1 to 1:64), the rule that only reactive results carry a titre and the kit-lot format are placeholders until the Serology questionnaire answers are confirmed. Not NPHRL's SOP.",
+  "title": "Syphilis RPR",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["result", "kit_lot"],
+  "properties": {
+    "result": {
+      "type": "string",
+      "title": "Result",
+      "description": "Rapid plasma reagin (RPR) card test reading.",
+      "enum": ["REACTIVE", "NON_REACTIVE"],
+      "x-enum-labels": { "REACTIVE": "Reactive", "NON_REACTIVE": "Non-reactive" }
+    },
+    "titre": {
+      "type": "integer",
+      "title": "Titre (1:n)",
+      "description": "Highest dilution that is still reactive. Reactive results only; leave empty for non-reactive results.",
+      "enum": [1, 2, 4, 8, 16, 32, 64],
+      "x-enum-labels": {
+        "1": "1:1",
+        "2": "1:2",
+        "4": "1:4",
+        "8": "1:8",
+        "16": "1:16",
+        "32": "1:32",
+        "64": "1:64"
+      }
+    },
+    "kit_lot": {
+      "type": "string",
+      "title": "Kit lot number",
+      "pattern": "^[A-Z0-9-]{3,20}$",
+      "maxLength": 20
+    },
+    "comment": {
+      "type": "string",
+      "title": "Comment",
+      "description": "Technical notes only. Do not enter patient names or contact details.",
+      "maxLength": 500
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "result": { "const": "REACTIVE" } }, "required": ["result"] },
+      "then": { "properties": { "titre": true }, "required": ["titre"] },
+      "else": { "properties": { "titre": false } }
+    }
+  ]
+}

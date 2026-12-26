@@ -1,0 +1,380 @@
+package gy.gov.moh.nphrl.labplatform.identity.internal;
+
+import static gy.gov.moh.nphrl.labplatform.identity.internal.SessionTestSupport.as;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+
+import gy.gov.moh.nphrl.labplatform.DepartmentIsolationIT;
+import gy.gov.moh.nphrl.labplatform.identity.SessionEndReason;
+import gy.gov.moh.nphrl.labplatform.identity.SessionMethod;
+import gy.gov.moh.nphrl.labplatform.identity.internal.SessionResults.StartedSession;
+import gy.gov.moh.nphrl.labplatform.identity.internal.SessionTestSupport.Browser;
+import jakarta.servlet.http.Cookie;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.http.HttpHeaders;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.authority.AuthorityUtils;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContext;
+import org.springframework.security.core.context.SecurityContextImpl;
+import org.springframework.test.web.servlet.MvcResult;
+
+/**
+ * The security wiring of sessions (main-application plan M3.11 as Amendment 23 splits it): the session cookie alone
+ * rebuilds the context through {@link AppSecurityContextRepository}, {@code @PreAuthorize} works on the authorities
+ * {@link AccessContextFilter} gives an {@link AppRequestAuthentication}, a disabled user's session is refused, the
+ * repository's (s) rows for the types built here, {@code containsContext}, and Spring's default logout is off.
+ *
+ * <p>Sessions are started through {@link SessionService} itself (the sign-in endpoint is M3.11b's). Every request
+ * sends the session cookie, a CSRF cookie and header and the binding ({@link SessionTestSupport}), so the class stays
+ * valid when M3.12 turns both checks on. The base's {@code alwaysExpect} checks every answer for a servlet session and
+ * for cookies.
+ *
+ * <p>Planted faults (Amendment 23, M3.11): {@code logout} left at Spring's default turns
+ * {@link #theDefaultLogoutPathIsNotHandled} red (a redirect, not 404); no session branch in
+ * {@link AccessContextFilter} turns {@link #aSessionCookieAloneRebuildsTheContext} and the 200 case of
+ * {@link #preAuthorizeAnswersAsTheSessionUsersPermissionsSay} red; {@code saveContext} saving any type (writing a
+ * cookie) turns {@link #saveContextStoresNothingForTheOtherTypesAndWarnsOnce} red.
+ */
+@ExtendWith(OutputCaptureExtension.class)
+class SessionWiringIT extends DepartmentIsolationIT {
+
+    @Autowired
+    private SessionService sessions;
+
+    @Autowired
+    private SessionClock clock;
+
+    @Autowired
+    private AppSecurityContextRepository repository;
+
+    private final List<UUID> started = new ArrayList<>();
+
+    @AfterEach
+    void endSessionsStartedHere() {
+        for (UUID sessionId : started) {
+            sessions.end(sessionId, SessionEndReason.SIGNED_OUT, clock.now());
+        }
+        started.clear();
+    }
+
+    @Test
+    void aSessionCookieAloneRebuildsTheContext() throws Exception {
+        Browser browser = startFor(HAEM_CHEM_HEAD);
+
+        MvcResult result = mockMvc.perform(as(browser, get("/api/v1/me"))).andReturn();
+
+        assertThat(result.getResponse().getStatus()).isEqualTo(200);
+        assertThat(json(result).get("username").asString()).isEqualTo(HAEM_CHEM_HEAD);
+        assertThat(result.getRequest().getHeader(HttpHeaders.AUTHORIZATION)).isNull();
+        assertThat(result.getResponse().getHeaders(HttpHeaders.SET_COOKIE)).isEmpty();
+    }
+
+    @Test
+    void preAuthorizeAnswersAsTheSessionUsersPermissionsSay() throws Exception {
+        assertThat(mockMvc.perform(as(startFor(DIRECTOR), get("/api/v1/hub")))
+                        .andReturn()
+                        .getResponse()
+                        .getStatus())
+                .as("HUB_READ held")
+                .isEqualTo(200);
+        assertThat(mockMvc.perform(as(startFor(HAEM_CHEM_HEAD), get("/api/v1/hub")))
+                        .andReturn()
+                        .getResponse()
+                        .getStatus())
+                .as("HUB_READ not held")
+                .isEqualTo(403);
+    }
+
+    @Test
+    void aDisabledUsersSessionIsRefusedWithSessionEnded() throws Exception {
+        Browser browser = startFor(SEROLOGY_ENTRY);
+        UUID user = userId(SEROLOGY_ENTRY);
+        setEnabled(user, false);
+        try {
+            MvcResult result = mockMvc.perform(as(browser, get("/api/v1/me"))).andReturn();
+
+            assertThat(result.getResponse().getStatus()).isEqualTo(401);
+            assertThat(json(result).get("type").asString()).isEqualTo(SessionProblems.SESSION_ENDED_TYPE);
+            assertThat(result.getResponse().getHeader(HttpHeaders.WWW_AUTHENTICATE))
+                    .isNull();
+            assertThat(result.getResponse().getHeaders(HttpHeaders.SET_COOKIE)).isEmpty();
+        } finally {
+            setEnabled(user, true);
+        }
+    }
+
+    @Test
+    void anUnknownSessionCookieIsRefusedWithSessionEndedAndNoCookie() throws Exception {
+        // Well formed (32 random bytes, base64url) but never issued, so admit reads the table and finds nothing.
+        Browser stranger = new Browser(SessionTokens.newValue(), "unknown-binding", SessionTestSupport.TEST_CSRF_TOKEN);
+
+        MvcResult result = mockMvc.perform(as(stranger, get("/api/v1/me"))).andReturn();
+
+        assertThat(result.getResponse().getStatus()).isEqualTo(401);
+        assertThat(json(result).get("type").asString()).isEqualTo(SessionProblems.SESSION_ENDED_TYPE);
+        assertThat(result.getResponse().getHeaders(HttpHeaders.SET_COOKIE)).isEmpty();
+    }
+
+    /**
+     * Unit M3-U4's privacy review, duty "one answer for every refusal": an unknown token, a token that is not a token at
+     * all, a session found past its deadlines (ended by this request) and a live session whose user is not active all
+     * get the same status, the same headers that matter and byte for byte the same body, so a cookie cannot be used to
+     * learn whether an account is active. The bearer answer is the control: it differs, so the comparison can fail.
+     */
+    @Test
+    void everyRefusedSessionCookieGetsTheSameAnswer() throws Exception {
+        Browser unknown = new Browser(SessionTokens.newValue(), null, SessionTestSupport.TEST_CSRF_TOKEN);
+        Browser notAToken = new Browser("not-a-session-token-test-only", null, SessionTestSupport.TEST_CSRF_TOKEN);
+        StartedSession old = sessions.start(
+                userId(HAEM_CHEM_ENTRY), SessionMethod.LOCAL, null, clock.now().minus(java.time.Duration.ofHours(9)));
+        started.add(old.sessionId());
+        Browser expired = new Browser(old.token(), old.binding(), SessionTestSupport.TEST_CSRF_TOKEN);
+        Browser inactive = startFor(SEROLOGY_ENTRY);
+
+        List<MockHttpServletResponse> answers = new ArrayList<>();
+        answers.add(mockMvc.perform(as(unknown, get("/api/v1/me"))).andReturn().getResponse());
+        answers.add(
+                mockMvc.perform(as(notAToken, get("/api/v1/me"))).andReturn().getResponse());
+        answers.add(mockMvc.perform(as(expired, get("/api/v1/me"))).andReturn().getResponse());
+        UUID user = userId(SEROLOGY_ENTRY);
+        setEnabled(user, false);
+        try {
+            answers.add(
+                    mockMvc.perform(as(inactive, get("/api/v1/me"))).andReturn().getResponse());
+        } finally {
+            setEnabled(user, true);
+        }
+
+        assertThat(jdbc.sql("SELECT end_reason FROM user_session WHERE id = :id")
+                        .param("id", old.sessionId())
+                        .query(String.class)
+                        .single())
+                .as("the expired session was really found past its deadlines and ended")
+                .isEqualTo("IDLE");
+        MockHttpServletResponse first = answers.getFirst();
+        assertThat(first.getStatus()).isEqualTo(401);
+        assertThat(first.getContentAsString()).isEqualTo(SessionProblems.SESSION_ENDED_BODY);
+        for (MockHttpServletResponse answer : answers) {
+            assertThat(answer.getStatus()).isEqualTo(401);
+            assertThat(answer.getContentType()).isEqualTo(first.getContentType());
+            assertThat(answer.getContentAsString()).isEqualTo(first.getContentAsString());
+            assertThat(answer.getHeader(HttpHeaders.WWW_AUTHENTICATE)).isNull();
+            assertThat(answer.getHeaders(HttpHeaders.SET_COOKIE)).isEmpty();
+        }
+        MockHttpServletResponse bearer = mockMvc.perform(
+                        get("/api/v1/me").header(HttpHeaders.AUTHORIZATION, "Bearer not-a-valid-token-test-only"))
+                .andReturn()
+                .getResponse();
+        assertThat(bearer.getStatus()).isEqualTo(401);
+        assertThat(bearer.getContentAsString()).as("the control differs").isNotEqualTo(first.getContentAsString());
+    }
+
+    /**
+     * A request with both a session cookie and a bearer token is a session request (code review of unit M3-U4a, round
+     * 1, finding 7; compatibility C2 exempts from the binding only "a request with {@code Authorization: Bearer} and no
+     * session cookie"): the cookie decides and the bearer token is not read, so the commit guard covers its writes.
+     * A valid cookie with another user's valid token answers as the cookie's user; a valid cookie with an invalid token
+     * answers as the cookie's user; an ended cookie with a valid token answers {@code session-ended}.
+     */
+    @Test
+    void aRequestWithBothASessionCookieAndABearerTokenIsASessionRequest() throws Exception {
+        Browser cookie = startFor(HAEM_CHEM_HEAD);
+        String otherUsersToken = tokenFor(SEROLOGY_ENTRY);
+
+        MvcResult both = mockMvc.perform(
+                        as(cookie, get("/api/v1/me")).header(HttpHeaders.AUTHORIZATION, "Bearer " + otherUsersToken))
+                .andReturn();
+        MvcResult invalidToken = mockMvc.perform(as(cookie, get("/api/v1/me"))
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer not-a-valid-token-test-only"))
+                .andReturn();
+        sessions.end(started.getLast(), SessionEndReason.SIGNED_OUT, clock.now());
+        MvcResult endedCookie = mockMvc.perform(
+                        as(cookie, get("/api/v1/me")).header(HttpHeaders.AUTHORIZATION, "Bearer " + otherUsersToken))
+                .andReturn();
+        MvcResult tokenAlone = mockMvc.perform(
+                        get("/api/v1/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + otherUsersToken))
+                .andReturn();
+
+        assertThat(both.getResponse().getStatus()).isEqualTo(200);
+        assertThat(json(both).get("username").asString())
+                .as("the cookie decides")
+                .isEqualTo(HAEM_CHEM_HEAD);
+        assertThat(invalidToken.getResponse().getStatus())
+                .as("the token is not read")
+                .isEqualTo(200);
+        assertThat(json(invalidToken).get("username").asString()).isEqualTo(HAEM_CHEM_HEAD);
+        assertThat(endedCookie.getResponse().getStatus()).isEqualTo(401);
+        assertThat(endedCookie.getResponse().getContentAsString()).isEqualTo(SessionProblems.SESSION_ENDED_BODY);
+        assertThat(tokenAlone.getResponse().getStatus())
+                .as("the control: the token alone works")
+                .isEqualTo(200);
+        assertThat(json(tokenAlone).get("username").asString()).isEqualTo(SEROLOGY_ENTRY);
+    }
+
+    @Test
+    void anAppSessionAuthenticationIsNeverWrittenAndNoneIsNothing(CapturedOutput output) {
+        int linesBefore = warnings(output);
+        int rowsBefore = sessionRows();
+
+        for (Authentication nothingToWrite : new Authentication[] {
+            new AppSessionAuthentication(new AppPrincipal(userId(HAEM_CHEM_HEAD), UUID.randomUUID())),
+            new AnonymousAuthenticationToken(
+                    "synthetic-key", "anonymousUser", AuthorityUtils.createAuthorityList("ROLE_ANONYMOUS")),
+            null
+        }) {
+            MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/me");
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            repository.saveContext(new SecurityContextImpl(nothingToWrite), request, response);
+            assertThat(response.getHeaders(HttpHeaders.SET_COOKIE)).isEmpty();
+            assertThat(request.getSession(false)).isNull();
+        }
+        repository.saveContext(null, new MockHttpServletRequest(), new MockHttpServletResponse());
+
+        assertThat(sessionRows()).isEqualTo(rowsBefore);
+        assertThat(warnings(output)).isEqualTo(linesBefore);
+    }
+
+    @Test
+    void saveContextStoresNothingForTheOtherTypesAndWarnsOnce(CapturedOutput output) {
+        int rowsBefore = sessionRows();
+        AppPrincipal principal = new AppPrincipal(userId(HAEM_CHEM_HEAD), UUID.randomUUID());
+        List<Authentication> others = List.of(
+                new AppRequestAuthentication(principal, List.of(new SimpleGrantedAuthority("RESULT_READ"))),
+                UsernamePasswordAuthenticationToken.authenticated(
+                        HAEM_CHEM_HEAD, null, AuthorityUtils.createAuthorityList("RESULT_READ")),
+                new TestingOnlyAuthentication());
+
+        for (Authentication other : others) {
+            int before = warnings(output);
+            MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/results");
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            SecurityContext context = new SecurityContextImpl(other);
+
+            repository.saveContext(context, request, response);
+
+            assertThat(response.getHeaders(HttpHeaders.SET_COOKIE))
+                    .as(other.getClass().getSimpleName())
+                    .isEmpty();
+            assertThat(response.getCookies()).isEmpty();
+            assertThat(request.getSession(false)).isNull();
+            assertThat(warnings(output) - before)
+                    .as("one fixed WARN line for " + other.getClass().getSimpleName())
+                    .isEqualTo(1);
+        }
+        assertThat(sessionRows()).isEqualTo(rowsBefore);
+        assertThat(output.getAll())
+                .doesNotContain(HAEM_CHEM_HEAD)
+                .doesNotContain(principal.userId().toString());
+    }
+
+    @Test
+    void containsContextIsTrueOnlyForAnAdmittedSession() {
+        Browser browser = startFor(HAEM_CHEM_ENTRY);
+
+        assertThat(repository.containsContext(requestWith(browser.cookie()))).isTrue();
+        assertThat(repository.containsContext(new MockHttpServletRequest("GET", "/api/v1/me")))
+                .as("no cookie")
+                .isFalse();
+        assertThat(repository.containsContext(requestWith("bm90LWEtc2Vzc2lvbi0wMg")))
+                .as("unknown cookie")
+                .isFalse();
+
+        UUID user = userId(HAEM_CHEM_ENTRY);
+        setEnabled(user, false);
+        try {
+            assertThat(repository.containsContext(requestWith(browser.cookie())))
+                    .as("disabled user")
+                    .isFalse();
+        } finally {
+            setEnabled(user, true);
+        }
+    }
+
+    @Test
+    void theDefaultLogoutPathIsNotHandled() throws Exception {
+        Browser browser = startFor(HAEM_CHEM_HEAD);
+        UUID sessionId = started.getLast();
+
+        MvcResult result = mockMvc.perform(as(browser, post("/logout"))).andReturn();
+
+        assertThat(result.getResponse().getStatus()).isEqualTo(404);
+        assertThat(result.getResponse().getHeaders(HttpHeaders.SET_COOKIE)).isEmpty();
+        assertThat(jdbc.sql("SELECT ended_at IS NULL FROM user_session WHERE id = :id")
+                        .param("id", sessionId)
+                        .query(Boolean.class)
+                        .single())
+                .as("the session is still live")
+                .isTrue();
+        assertThat(mockMvc.perform(as(browser, get("/api/v1/me")))
+                        .andReturn()
+                        .getResponse()
+                        .getStatus())
+                .isEqualTo(200);
+    }
+
+    private Browser startFor(String username) {
+        StartedSession session = sessions.start(userId(username), SessionMethod.LOCAL, null, clock.now());
+        started.add(session.sessionId());
+        return new Browser(session.token(), session.binding(), SessionTestSupport.TEST_CSRF_TOKEN);
+    }
+
+    private static MockHttpServletRequest requestWith(String cookie) {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/me");
+        request.setCookies(new Cookie(SessionCookies.SESSION, cookie));
+        return request;
+    }
+
+    private void setEnabled(UUID user, boolean enabled) {
+        jdbc.sql("UPDATE app_user SET enabled = :enabled WHERE id = :id")
+                .param("enabled", enabled)
+                .param("id", user)
+                .update();
+        identityLookup.evict(user);
+    }
+
+    private int sessionRows() {
+        return jdbc.sql("SELECT count(*) FROM user_session")
+                .query(Integer.class)
+                .single();
+    }
+
+    private static int warnings(CapturedOutput output) {
+        return output.getAll().split(AppSecurityContextRepository.UNSAVED_WARNING, -1).length - 1;
+    }
+
+    /** Some other authentication type (as an OIDC token will be until M3.16 adds its rows). */
+    private static final class TestingOnlyAuthentication
+            extends org.springframework.security.authentication.AbstractAuthenticationToken {
+
+        private static final long serialVersionUID = 1L;
+
+        TestingOnlyAuthentication() {
+            super(List.of());
+            setAuthenticated(true);
+        }
+
+        @Override
+        public Object getCredentials() {
+            return null;
+        }
+
+        @Override
+        public Object getPrincipal() {
+            return "synthetic-principal";
+        }
+    }
+}
