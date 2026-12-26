@@ -1,0 +1,12 @@
+{
+  "x-illustrative": "Illustrative values (Decision D12; plan stage 6, M6.4): the resistance phenotypes of the culture form (the same six in its versions 1 to 3), with the form's labels, their standard names and the organism groups each applies to, until the head of Microbiology confirms them. A marker names a kind of resistance only (D51, D73, D75). A code is never dropped or reused: set \"active\": false in a new release instead.",
+  "x-release": { "number": 1, "approvedByRole": "BIOINFORMATICS_OFFICER", "approvedOn": "2026-12-24", "confirmed": false, "note": "Release 1 of the resistance markers (plan stage 6, M6.4): the six resistance phenotypes of the culture form (the same in its versions 1 to 3), with the form's labels, their standard names and the organism groups each applies to, compiled from that form by the Bioinformatics Officer on 24 December 2026. The role and date name who compiled the list and when, not an approval. Not yet confirmed by the head of Microbiology." },
+  "markers": [
+    { "code": "ESBL", "label": "ESBL (extended-spectrum beta-lactamase)", "standardName": "Extended-spectrum beta-lactamase", "eligibleGroups": [ "ENTEROBACTERALES" ], "active": true },
+    { "code": "CRE", "label": "CRE (carbapenemase or carbapenem resistance)", "standardName": "Carbapenem-resistant Enterobacterales", "eligibleGroups": [ "ENTEROBACTERALES" ], "active": true },
+    { "code": "MBL", "label": "MBL (metallo-beta-lactamase)", "standardName": "Metallo-beta-lactamase", "eligibleGroups": [ "ENTEROBACTERALES", "P_AERUGINOSA", "A_BAUMANNII" ], "active": true },
+    { "code": "MRSA", "label": "MRSA (methicillin-resistant Staphylococcus aureus)", "standardName": "Methicillin-resistant Staphylococcus aureus", "eligibleGroups": [ "S_AUREUS" ], "active": true },
+    { "code": "VRE", "label": "VRE (vancomycin-resistant enterococcus)", "standardName": "Vancomycin-resistant enterococcus", "eligibleGroups": [ "E_FAECALIS_FAECIUM" ], "active": true },
+    { "code": "ICR", "label": "Inducible clindamycin resistance", "standardName": "Inducible clindamycin resistance", "eligibleGroups": [ "S_AUREUS" ], "active": true }
+  ]
+}
