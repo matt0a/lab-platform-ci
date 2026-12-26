@@ -2334,6 +2334,7 @@ test.describe('accessibility on every route (S3.6)', () => {
       createdAt: minuteAgo(index),
       occurredAt: minuteAgo(index),
       actor: 'haemchem.entry',
+      actorKind: 'USER',
       action: 'RESULT_RECORDED',
       entityType: 'RESULT',
       department: { code: 'haem-chem', name: 'Haematology/Chemistry' },

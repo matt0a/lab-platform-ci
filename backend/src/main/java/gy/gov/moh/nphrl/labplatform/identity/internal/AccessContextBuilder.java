@@ -21,7 +21,8 @@ import org.springframework.stereotype.Component;
  * <p>The catalog is read through {@link DepartmentDirectory} and cached for {@value #CATALOG_TTL_SECONDS} s, like the
  * grants. Department rows change only at startup (migrations, then the config loader, both before the server accepts
  * requests), so the cache never serves a stale catalog in production; tests that insert a department call
- * {@link #evictDepartments()}. A department missing from a catalog counts as restricted (fail closed).
+ * {@link #evictDepartments()}. A department missing from a catalog counts as sealed (fail closed, main-application
+ * plan M3.6).
  *
  * <p>Final, and it implements no interface, so that no class builds contexts through a subclass or an interface type
  * that {@code ScopingArchitectureTest}'s rules would not name (code review of A27-U0, round 2, finding 2).

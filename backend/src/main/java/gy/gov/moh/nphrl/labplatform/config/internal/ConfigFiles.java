@@ -63,6 +63,10 @@ record ConfigFiles(
      *
      * @param restricted the required {@code restricted} flag (S3b.1): all-departments grants cover a restricted
      *     department only with {@code RESTRICTED_DEPARTMENT_ACCESS}
+     * @param sealed the required {@code sealed} flag (main-application plan M3.6): no all-departments grant covers a
+     *     sealed department; only with {@code restricted} (the reader refuses it otherwise)
+     * @param identifiedView the required {@code identifiedView} flag (main-application plan M3.8, D139): the identified
+     *     view is effective only through a department grant in a department that sets it
      * @param tests in file order
      * @param qc the {@code qc.tests} entries in file order (empty if the file has no QC section)
      * @param hubPanel the optional {@code hubPanel} flag (S3b.2, default true): false leaves the department off the
@@ -76,6 +80,8 @@ record ConfigFiles(
             String name,
             Sensitivity sensitivity,
             boolean restricted,
+            boolean sealed,
+            boolean identifiedView,
             boolean hubPanel,
             boolean facilityRequired,
             List<TestFile> tests,

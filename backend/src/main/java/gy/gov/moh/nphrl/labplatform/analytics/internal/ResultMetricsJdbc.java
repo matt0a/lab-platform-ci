@@ -241,8 +241,8 @@ class ResultMetricsJdbc {
 
     /**
      * The scope's departments: every department (reference data) only for scopes that cover restricted and unknown
-     * departments too ({@link AccessContext#allDepartments()}: the Director, a system scope); the explicit allowed list
-     * for every other scope, the Admin included (S3b.1).
+     * departments too ({@link AccessContext#allDepartments()}: a system scope only, main-application plan M3.6); the
+     * explicit allowed list for every other scope, the Director and the Admin included.
      */
     static UUID[] allowed(JdbcClient jdbc, AccessContext context) {
         if (context.allDepartments()) {

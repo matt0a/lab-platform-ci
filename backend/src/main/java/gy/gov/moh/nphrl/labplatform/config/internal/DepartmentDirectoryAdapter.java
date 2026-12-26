@@ -21,7 +21,12 @@ class DepartmentDirectoryAdapter implements DepartmentDirectory {
     public List<Department> findAll() {
         return departments.findAll(Sort.by("code")).stream()
                 .map(department -> new Department(
-                        department.getId(), department.getCode(), department.getName(), department.isRestricted()))
+                        department.getId(),
+                        department.getCode(),
+                        department.getName(),
+                        department.isRestricted(),
+                        department.isSealed(),
+                        department.isIdentifiedView()))
                 .toList();
     }
 }

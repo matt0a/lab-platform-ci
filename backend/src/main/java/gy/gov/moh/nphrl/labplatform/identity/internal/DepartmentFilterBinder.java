@@ -23,14 +23,14 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * {@link TransactionExecutionListener} bean is added to it).
  *
  * <ul>
- *   <li>Scope with specific departments (Lab head, Data entry, department task, and an all-departments grant
- *       without {@code RESTRICTED_DEPARTMENT_ACCESS}, i.e. the Admin, S3b.1): the filter is bound to the explicit
- *       allowed list {@link AccessContext#departmentIds()} ({@link DepartmentFilter#NO_DEPARTMENT} when there are
- *       none, so nothing matches). A department the catalog does not know yet is therefore never read.
- *   <li>Scope with all departments ({@link AccessContext#allDepartments()}: the Director and a system scope, which
- *       cover restricted and unknown departments too): the filter is <em>disabled</em> for the transaction rather
- *       than given a list of every department, so departments added later are included and queries stay simple.
- *       Tested in {@code AccessScopingIT} and {@code RestrictedDepartmentAccessIT}.
+ *   <li>Every user scope (the Director and the Admin included since main-application plan M3.6) and every
+ *       department task: the filter is bound to the explicit allowed list {@link AccessContext#departmentIds()}
+ *       ({@link DepartmentFilter#NO_DEPARTMENT} when there are none, so nothing matches). A department the catalog
+ *       does not know yet, and a sealed department outside the user's department grants, are therefore never read.
+ *   <li>A system scope ({@link AccessContext#allDepartments()}, which covers every department): the filter is
+ *       <em>disabled</em> for the transaction rather than given a list of every department, so departments added
+ *       later are included and queries stay simple. Tested in {@code AccessScopingIT},
+ *       {@code RestrictedDepartmentAccessIT} and {@code SealedDepartmentIT}.
  *   <li>No scope: nothing is bound. The filter stays auto-enabled with its fail-closed resolver, so the first
  *       query on a department-owned table throws {@link IllegalStateException}; reference and identity tables
  *       (login, {@code IdentityLookup}) keep working.

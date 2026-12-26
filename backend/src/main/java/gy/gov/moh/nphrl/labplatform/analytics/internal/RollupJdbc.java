@@ -409,8 +409,8 @@ class RollupJdbc {
 
     /**
      * The scope's departments: every department (reference data, not department-owned) only for scopes that cover
-     * restricted and unknown departments too ({@link AccessContext#allDepartments()}); the explicit allowed list
-     * otherwise (S3b.1).
+     * restricted, sealed and unknown departments too ({@link AccessContext#allDepartments()}: a system scope only,
+     * main-application plan M3.6); the explicit allowed list otherwise, the Director's and the Admin's included.
      */
     private UUID[] allowed(AccessContext context) {
         if (context.allDepartments()) {

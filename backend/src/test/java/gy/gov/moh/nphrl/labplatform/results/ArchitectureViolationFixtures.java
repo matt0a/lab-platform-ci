@@ -6,6 +6,7 @@ import gy.gov.moh.nphrl.labplatform.identity.AccessContext;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
 import gy.gov.moh.nphrl.labplatform.identity.DepartmentCatalog;
 import gy.gov.moh.nphrl.labplatform.identity.DepartmentFilter;
+import gy.gov.moh.nphrl.labplatform.identity.IdentifiedViewGate;
 import gy.gov.moh.nphrl.labplatform.identity.Permission;
 import gy.gov.moh.nphrl.labplatform.identity.UserLogins;
 import gy.gov.moh.nphrl.labplatform.identity.UserPermissions;
@@ -291,6 +292,62 @@ public final class ArchitectureViolationFixtures {
     public static class LoginReader {
         Object run(UserLogins logins, UUID userId) {
             return logins.loginsOf(Set.of(userId));
+        }
+    }
+
+    /** Wrong: asks the identified view gate (main-application plan M3.8) without being on its allow-list. */
+    public static class IdentifiedViewReader {
+        void run(UUID departmentId) {
+            IdentifiedViewGate.require(departmentId);
+        }
+    }
+
+    /** Wrong too: asks the access context directly, around the gate. */
+    public static class IdentifiedViewChecker {
+        boolean run(UUID departmentId) {
+            return AccessContextHolder.require().canSeeIdentified(departmentId);
+        }
+    }
+
+    /**
+     * Wrong (unit M3-U3, review 1, finding 3): reads the constant around the gate, as
+     * {@code hasPermission(dept, IDENTIFIED_VIEW)} would.
+     */
+    public static class IdentifiedViewPermissionReader {
+        boolean run(UUID departmentId) {
+            return AccessContextHolder.require().hasPermission(departmentId, Permission.IDENTIFIED_VIEW);
+        }
+    }
+
+    /** Wrong too: a user-wide authority check that names the identified view. */
+    public static class IdentifiedViewAuthorityCheck {
+        @org.springframework.security.access.prepost.PreAuthorize("hasAuthority('IDENTIFIED_VIEW')")
+        void run() {}
+    }
+
+    /** Wrong too (code confirm round 2, suggestion 4): the same user-wide check through {@code @Secured}. */
+    public static class IdentifiedViewSecuredCheck {
+        @org.springframework.security.access.annotation.Secured("IDENTIFIED_VIEW")
+        void run() {}
+    }
+
+    /** Wrong too: the same user-wide check through {@code @RolesAllowed}. */
+    public static class IdentifiedViewRolesAllowedCheck {
+        @jakarta.annotation.security.RolesAllowed("IDENTIFIED_VIEW")
+        void run() {}
+    }
+
+    /** Wrong too: names a permission by text, which reaches the identified view without reading the field. */
+    public static class PermissionByName {
+        Permission run(String name) {
+            return Permission.valueOf(name);
+        }
+    }
+
+    /** Wrong too: the same by a method reference. */
+    public static class PermissionByNameReference {
+        java.util.function.Function<String, Permission> run() {
+            return Permission::valueOf;
         }
     }
 

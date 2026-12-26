@@ -9,6 +9,7 @@ import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.ReleaseFile;
 import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.TestFile;
 import gy.gov.moh.nphrl.labplatform.config.internal.ImportProfileReader.ProfileFile;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
+import gy.gov.moh.nphrl.labplatform.identity.DepartmentCatalogCache;
 import gy.gov.moh.nphrl.labplatform.shared.SyntheticProfiles;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -29,6 +30,8 @@ import org.springframework.core.io.support.ResourcePatternResolver;
 import org.springframework.core.io.support.ResourcePatternUtils;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -39,8 +42,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <ul>
  *   <li>Departments are reference data (migration V4): a department file must match a seeded department by code,
- *       otherwise startup fails. Its name, sensitivity and {@code restricted} flag (S3b.1) are taken from the file.
- *       Conversely every department row needs its file (S3b.2): a row without one fails startup.
+ *       otherwise startup fails. Its name, sensitivity, {@code restricted} flag (S3b.1), {@code sealed} flag
+ *       (main-application plan M3.6) and {@code identifiedView} flag (main-application plan M3.8) are taken from the
+ *       file. Conversely every department row needs its file (S3b.2): a row without one fails startup.
  *   <li>Tests are created or updated by (department, code): name, and for numeric tests unit and display decimals
  *       from the value field's {@code x-unit}/{@code x-decimals} of the current version (qualitative tests have
  *       none). A test's result type never changes.
@@ -77,7 +81,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  *       audit row).
  * </ul>
  *
- * Afterwards the {@link ConfigCatalog} cache is replaced. Logs counts only.
+ * Afterwards the {@link ConfigCatalog} cache is replaced. Once the write of the department rows has committed, the
+ * identity module's cached department catalog is dropped ({@link DepartmentCatalogCache}; unit M3-U3, review 1,
+ * finding 9), so the next access context reads the flags just written. Logs counts only.
  */
 @Component
 @EnableConfigurationProperties(ConfigProperties.class)
@@ -99,6 +105,7 @@ class ConfigLoader implements SmartInitializingSingleton {
     private final ReferenceReleaseLoader releaseLoader;
     private final TransactionTemplate transaction;
     private final ImportProfilesCatalog importProfiles;
+    private final DepartmentCatalogCache departmentCatalog;
 
     ConfigLoader(
             ConfigProperties properties,
@@ -109,7 +116,8 @@ class ConfigLoader implements SmartInitializingSingleton {
             ConfigCatalog catalog,
             ReferenceReleaseLoader releaseLoader,
             PlatformTransactionManager transactionManager,
-            ImportProfilesCatalog importProfiles) {
+            ImportProfilesCatalog importProfiles,
+            DepartmentCatalogCache departmentCatalog) {
         this.properties = properties;
         this.resourceLoader = resourceLoader;
         this.departments = departments;
@@ -119,6 +127,7 @@ class ConfigLoader implements SmartInitializingSingleton {
         this.releaseLoader = releaseLoader;
         this.transaction = new TransactionTemplate(transactionManager);
         this.importProfiles = importProfiles;
+        this.departmentCatalog = departmentCatalog;
     }
 
     @Override
@@ -158,10 +167,21 @@ class ConfigLoader implements SmartInitializingSingleton {
 
     /**
      * Writes {@code files} in one transaction under the current scope (no scope: fails closed, the department
-     * filter refuses the first read of a department-owned table).
+     * filter refuses the first read of a department-owned table). When that transaction commits (the loader's own, or
+     * the caller's if one is running), the identity module's cached department catalog is dropped, so the next access
+     * context reads the department flags just written, not a catalog read before them (unit M3-U3, review 1, finding
+     * 9). A rolled-back write drops nothing: the cached catalog is then still the database's.
      */
     LoadSummary write(ConfigFiles files) {
-        return Objects.requireNonNull(transaction.execute(status -> writeInTransaction(files)));
+        return Objects.requireNonNull(transaction.execute(status -> {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    departmentCatalog.forget();
+                }
+            });
+            return writeInTransaction(files);
+        }));
     }
 
     /**
@@ -197,8 +217,11 @@ class ConfigLoader implements SmartInitializingSingleton {
                             + " department that does not exist. Departments are reference data (migration V4)."));
             if (!department.getName().equals(file.name())
                     || department.getSensitivity() != file.sensitivity()
-                    || department.isRestricted() != file.restricted()) {
-                department.update(file.name(), file.sensitivity(), file.restricted());
+                    || department.isRestricted() != file.restricted()
+                    || department.isSealed() != file.sealed()
+                    || department.isIdentifiedView() != file.identifiedView()) {
+                department.update(
+                        file.name(), file.sensitivity(), file.restricted(), file.sealed(), file.identifiedView());
             }
             for (TestFile testFile : file.tests()) {
                 TestDefinition test = tests.findByDepartmentIdAndCode(department.getId(), testFile.code())

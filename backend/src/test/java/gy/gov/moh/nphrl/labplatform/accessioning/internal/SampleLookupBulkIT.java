@@ -12,6 +12,7 @@ import gy.gov.moh.nphrl.labplatform.identity.AccessContext;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContext.Grant;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
 import gy.gov.moh.nphrl.labplatform.identity.DepartmentCatalog;
+import gy.gov.moh.nphrl.labplatform.identity.ExecutionScope;
 import gy.gov.moh.nphrl.labplatform.identity.Permission;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -168,17 +169,25 @@ class SampleLookupBulkIT {
                 UUID.randomUUID(),
                 List.of(Grant.allDepartments(EnumSet.of(Permission.RESULT_READ))),
                 DepartmentCatalog.unrestricted(List.of(haemChem, serology, micro)));
-        // A grant that bypasses database scoping (AccessContext.allDepartments()): the allowed set written into the
-        // statement is the department asked for.
-        AccessContext bypassing = AccessContext.forUser(
+        // The Director's own grant, with restricted-department access: since the sealed tier (main-application plan
+        // M3.6) no user context bypasses database scoping, so it too reads through its explicit allowed list.
+        AccessContext withRestrictedAccess = AccessContext.forUser(
                 UUID.randomUUID(),
                 List.of(Grant.allDepartments(
                         EnumSet.of(Permission.RESULT_READ, Permission.RESTRICTED_DEPARTMENT_ACCESS))),
                 DepartmentCatalog.unrestricted(List.of(haemChem, serology, micro)));
         assertThat(everyDepartment.allDepartments()).isFalse();
-        assertThat(bypassing.allDepartments()).isTrue();
-        for (AccessContext caller : List.of(everyDepartment, bypassing)) {
-            inRolledBackTransaction(() -> AccessContextHolder.openUserScope(caller), () -> {
+        assertThat(withRestrictedAccess.allDepartments()).isFalse();
+        List<Supplier<AccessContextHolder.OpenScope>> callers = List.of(
+                () -> AccessContextHolder.openUserScope(everyDepartment),
+                () -> AccessContextHolder.openUserScope(withRestrictedAccess),
+                // The only scope that bypasses database scoping (AccessContext.allDepartments()): the allowed set
+                // written into the statement is then the department asked for.
+                () -> AccessContextHolder.openSystemScope("s5-7-test"));
+        for (Supplier<AccessContextHolder.OpenScope> caller : callers) {
+            inRolledBackTransaction(caller, () -> {
+                assertThat(AccessContextHolder.require().allDepartments())
+                        .isEqualTo(AccessContextHolder.require().scope() instanceof ExecutionScope.SystemScope);
                 insertSample(number(DAY, 5), haemChem, "F", 5);
                 insertSample(number(DAY, 6), serology, "F", 6);
 
@@ -189,6 +198,54 @@ class SampleLookupBulkIT {
                 return null;
             });
         }
+    }
+
+    /**
+     * The sealed tier (main-application plan M3.6) reaches the bulk lookup through {@code canSeeDepartment}: in a
+     * catalog where Serology is sealed, the Director's kinds of grant find nothing of it, while the same callers still
+     * find Haem/Chem's sample and a Serology department grant finds Serology's (added at the merge of unit S5-U3 into
+     * unit M3-U3).
+     */
+    @Test
+    void aSealedDepartmentsSamplesAreFoundOnlyThroughItsOwnGrants() {
+        DepartmentCatalog serologySealed =
+                new DepartmentCatalog(Set.of(haemChem, serology, micro), Set.of(serology, micro), Set.of(serology));
+        List<AccessContext> directorKinds = List.of(
+                AccessContext.forUser(
+                        UUID.randomUUID(),
+                        List.of(Grant.allDepartments(EnumSet.of(Permission.RESULT_READ))),
+                        serologySealed),
+                AccessContext.forUser(
+                        UUID.randomUUID(),
+                        List.of(Grant.allDepartments(
+                                EnumSet.of(Permission.RESULT_READ, Permission.RESTRICTED_DEPARTMENT_ACCESS))),
+                        serologySealed));
+        for (AccessContext outsider : directorKinds) {
+            inRolledBackTransaction(() -> AccessContextHolder.openUserScope(outsider), () -> {
+                insertSample(number(DAY, 7), serology, "F", 7);
+                insertSample(number(DAY, 8), haemChem, "M", 8);
+
+                assertThat(lookup.findAllInDepartment(serology, List.of(number(DAY, 7))))
+                        .as("a sealed department, to an outsider")
+                        .isEmpty();
+                assertThat(lookup.findAllInDepartment(haemChem, List.of(number(DAY, 8))))
+                        .as("positive control: the same caller in an unsealed department")
+                        .containsOnlyKeys(number(DAY, 8));
+                return null;
+            });
+        }
+        AccessContext insider = AccessContext.forUser(
+                UUID.randomUUID(),
+                List.of(Grant.inDepartment(serology, EnumSet.of(Permission.RESULT_READ))),
+                serologySealed);
+        inRolledBackTransaction(() -> AccessContextHolder.openUserScope(insider), () -> {
+            insertSample(number(DAY, 7), serology, "F", 7);
+
+            assertThat(lookup.findAllInDepartment(serology, List.of(number(DAY, 7))))
+                    .as("positive control: the sealed department's own grant")
+                    .containsOnlyKeys(number(DAY, 7));
+            return null;
+        });
     }
 
     @Test

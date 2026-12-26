@@ -45,6 +45,8 @@ interface AuditPageBody {
   items: {
     occurredAt: string
     actor: string | null
+    /** Who acted (M3.7a): `actor` is set only for USER. */
+    actorKind: 'USER' | 'WITHHELD' | 'SYSTEM'
     action: string
     entityType: string
     department: { code: string; name: string } | null
@@ -143,7 +145,12 @@ function expectedRecords(body: AuditPageBody): string[] {
   return body.items.map((item) =>
     [
       guyanaDateTime(item.occurredAt),
-      item.actor ?? 'System',
+      // Chosen by the actor kind, never by a missing login (M3.7a).
+      item.actorKind === 'USER'
+        ? item.actor
+        : item.actorKind === 'WITHHELD'
+          ? 'User not shown'
+          : 'System',
       item.department?.name ?? '–No department',
     ].join(' | '),
   )
@@ -486,6 +493,7 @@ test.describe('audit log', () => {
         createdAt: at,
         occurredAt: at,
         actor: 'haemchem.entry',
+        actorKind: 'USER',
         action: 'RESULT_RECORDED',
         entityType: 'RESULT',
         department: { code: 'haem-chem', name: 'Haematology/Chemistry' },

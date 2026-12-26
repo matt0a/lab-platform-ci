@@ -58,6 +58,7 @@ const ROWS: AuditEvent[] = [
   {
     occurredAt: '2026-11-18T15:10:00Z',
     actor: 'serology.entry',
+    actorKind: 'USER',
     action: 'RESULT_RECORDED',
     entityType: 'RESULT',
     department: { code: 'serology', name: 'Serology' },
@@ -65,6 +66,7 @@ const ROWS: AuditEvent[] = [
   {
     occurredAt: '2026-11-18T14:00:00Z',
     actor: null,
+    actorKind: 'SYSTEM',
     action: 'QC_RUN_REJECT_RULES_ADDED',
     entityType: 'QC_RUN',
     department: { code: 'micro', name: 'Microbiology' },
@@ -72,6 +74,7 @@ const ROWS: AuditEvent[] = [
   {
     occurredAt: '2026-11-17T13:05:00Z',
     actor: 'admin',
+    actorKind: 'USER',
     action: 'USER_DISABLED',
     entityType: 'USER',
     department: null,
@@ -105,6 +108,7 @@ const recordsOf = (count: number): AuditEvent[] =>
   Array.from({ length: count }, (_, index) => ({
     occurredAt: new Date(NOW.getTime() - (index + 1) * 60_000).toISOString(),
     actor: 'serology.entry',
+    actorKind: 'USER' as const,
     action: 'RESULT_RECORDED',
     entityType: 'RESULT',
     department: { code: 'serology', name: 'Serology' },
@@ -288,6 +292,48 @@ describe('/admin/audit audit log', () => {
       },
     )
 
+    it('names the user column by the row’s actor kind: a withheld user is never shown as "System" (M3.7a)', async () => {
+      const rows: AuditEvent[] = [
+        {
+          occurredAt: '2026-11-18T15:30:00Z',
+          actor: null,
+          // WITHHELD appears only on a row with a visible department: a row of no department whose actor is
+          // withheld is never listed (unit M3-U3, review 1, point 1).
+          actorKind: 'WITHHELD',
+          action: 'QC_RUN_REOPENED',
+          entityType: 'QC_RUN',
+          department: { code: 'haem-chem', name: 'Haematology/Chemistry' },
+        },
+        {
+          occurredAt: '2026-11-18T15:20:00Z',
+          actor: null,
+          actorKind: 'SYSTEM',
+          action: 'QC_RUN_REOPENED',
+          entityType: 'QC_RUN',
+          department: null,
+        },
+        {
+          occurredAt: '2026-11-18T15:10:00Z',
+          actor: 'serology.entry',
+          actorKind: 'USER',
+          action: 'RESULT_RECORDED',
+          entityType: 'RESULT',
+          department: { code: 'serology', name: 'Serology' },
+        },
+      ]
+      asUser('director', { audit: () => jsonResponse(200, auditPage(rows)) })
+      await openAudit()
+      const grid = await table()
+      const [withheld, system, user] = within(grid).getAllByRole('row').slice(1)
+      const userCell = (row: HTMLElement) => within(row).getAllByRole('cell')[0]!
+
+      expect(userCell(withheld!)).toHaveTextContent(/^User not shown$/)
+      expect(within(withheld!).queryByText('System')).toBeNull()
+      expect(userCell(system!)).toHaveTextContent(/^System$/)
+      expect(within(system!).queryByText('User not shown')).toBeNull()
+      expect(userCell(user!)).toHaveTextContent(/^serology\.entry$/)
+    })
+
     it('shows a reference list loaded at start-up as a system record of no department (main-application plan M6.1c)', async () => {
       asUser('director', {
         audit: () =>
@@ -297,6 +343,8 @@ describe('/admin/audit audit log', () => {
               {
                 occurredAt: '2026-11-18T11:00:00Z',
                 actor: null,
+                // M3.7a (merged with unit M3-U3): a row with no user is answered as SYSTEM.
+                actorKind: 'SYSTEM',
                 action: 'REFERENCE_RELEASE_LOADED',
                 entityType: 'REFERENCE_RELEASE',
                 department: null,
@@ -308,8 +356,10 @@ describe('/admin/audit audit log', () => {
       const grid = await table()
       const rows = within(grid).getAllByRole('row').slice(1)
       expect(rows).toHaveLength(1)
-      expect(rows[0]).toHaveTextContent('Reference list loaded')
-      expect(rows[0]).toHaveTextContent('Reference release')
+      const cells = within(rows[0]!).getAllByRole('cell')
+      expect(cells[1]).toHaveTextContent(/^Reference list loaded$/)
+      // The record type in the same words as the action (UI review of unit M3-U3, finding 2).
+      expect(cells[2]).toHaveTextContent(/^Reference list$/)
       expect(within(rows[0]!).getByText('System')).toBeVisible()
       expect(within(rows[0]!).getByText('No department')).toHaveClass('sr-only')
     })

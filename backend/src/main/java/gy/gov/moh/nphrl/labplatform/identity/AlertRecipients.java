@@ -10,7 +10,9 @@ import java.util.UUID;
  * people who must act (the department's head) and the Director, not everyone who happens to hold {@code ALERT_READ}
  * (Admin holds it but is not notified). Disabled accounts are never recipients; lab heads of other departments never are.
  * For a restricted department (S3b.1) a Director account is a recipient only if its role holds
- * {@link Permission#RESTRICTED_DEPARTMENT_ACCESS}, the rule of the effective permissions.
+ * {@link Permission#RESTRICTED_DEPARTMENT_ACCESS}, the rule of the effective permissions. For a sealed department
+ * (main-application plan M3.7), or one the department catalog does not know (counted as sealed), no Director account
+ * is a recipient: only its own enabled lab heads are.
  *
  * <p>Only the alerts listener's department task calls it: the current scope must be a
  * {@link ExecutionScope.DepartmentTaskScope} of that department holding {@link Permission#ALERT_READ}, otherwise it

@@ -189,7 +189,8 @@ class MeEndpointIT extends SeededUsersIntegrationTest {
                     .forEach(d ->
                             assertThat(strings(d.get("permissions"))).doesNotContainAnyElementsOf(LAB_DATA_WRITES));
         }
-        // M3.4, plan (e): the identified view is off for every role, at the top level and in every department.
+        // M3.4, plan (e): the identified view is off for every role, at the top level and in every department (since
+        // M3.8 through the department flag, off in every shipped department).
         assertThat(strings(me.get("permissions"))).doesNotContain("IDENTIFIED_VIEW", "IDENTITY_STORE_READ");
         me.get("departments")
                 .forEach(d -> assertThat(strings(d.get("permissions"))).doesNotContain("IDENTIFIED_VIEW"));
@@ -200,7 +201,8 @@ class MeEndpointIT extends SeededUsersIntegrationTest {
      * but holds no export, alert or AI permission, and its role's IDENTIFIED_VIEW is not shown (off); the Viewer sees
      * dashboards only. A user holding both Senior scientist and Data entry is shown as Senior scientist (the broader).
      * Positive control: the same grant read straight from the database holds IDENTIFIED_VIEW, so its absence from
-     * {@code /me} is the switch, not a missing row.
+     * {@code /me} is the department's identified-view flag (off in every shipped department since M3.8), not a missing
+     * row.
      */
     @Test
     void theNewRolesShowTheirPermissionsWithTheIdentifiedViewOff() throws Exception {

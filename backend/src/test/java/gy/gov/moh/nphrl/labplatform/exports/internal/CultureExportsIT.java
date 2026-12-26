@@ -239,8 +239,8 @@ class CultureExportsIT extends SamplesAndResultsApiSupport {
         culture(at(d0, 9), patient("F"), "GPH", "BLOOD", null, "NO_GROWTH");
         String period = period(d0, 2);
         jdbc.sql("""
-                        INSERT INTO department (id, code, name, sensitivity, restricted)
-                        VALUES (:id, 'restricted-fixture', 'Restricted fixture (test only)', 'SENSITIVE', true)
+                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed, identified_view)
+                        VALUES (:id, 'restricted-fixture', 'Restricted fixture (test only)', 'SENSITIVE', true, false, false)
                         ON CONFLICT (id) DO NOTHING
                         """)
                 .param("id", UUID.fromString("01900000-0000-7000-8000-0000000001f1"))

@@ -7,6 +7,8 @@ import type { components, operations } from './schema'
 export type AuditEvent = components['schemas']['AuditEvent']
 export type AuditEventPage = components['schemas']['AuditEventPage']
 export type AuditDepartment = components['schemas']['AuditEventDepartment']
+/** Who acted, as the API states it (M3.7a): a named login, a user not shown to this reader, or no user. */
+export type AuditActorKind = AuditEvent['actorKind']
 
 /** Query parameters of `GET /audit-events` (operation `listAuditEvents`, plan S3.5). */
 export type AuditEventsQuery = NonNullable<operations['listAuditEvents']['parameters']['query']>

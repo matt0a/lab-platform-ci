@@ -24,8 +24,9 @@ import org.springframework.security.access.AccessDeniedException;
  *   <li>A department grant (Lab head, Data entry) <em>covers</em> only its department.
  *   <li>An all-departments grant (Admin, Director) covers every department that is not restricted, and the restricted
  *       ones (Microbiology, D54) only if its role holds {@link Permission#RESTRICTED_DEPARTMENT_ACCESS} (the
- *       Director; not the Admin). A department missing from the {@link DepartmentCatalog} the context was built with
- *       counts as restricted (fail closed).
+ *       Director; not the Admin). It never covers a <em>sealed</em> department (main-application plan M3.6): only
+ *       department grants in it do. A department missing from the {@link DepartmentCatalog} the context was built
+ *       with counts as sealed (fail closed): no all-departments grant covers it.
  *   <li>The permissions held in a department are the union of the permissions of the grants that cover it. A user who
  *       is Lab head in one department and Data entry in another therefore cannot record a corrective action in the
  *       second; an all-departments reader who also holds a Data entry grant in a restricted department has exactly
@@ -33,13 +34,17 @@ import org.springframework.security.access.AccessDeniedException;
  *   <li>Separation of duties (main-application plan M3.5, {@link SeparationOfDuties}): a user whose grants break a
  *       rule holds neither side of it. An Admin who also holds a Data entry grant keeps the reads but loses
  *       {@code USER_ADMIN} and every lab-data write, in every department.
- *   <li>The allowed departments are those with any effective permission. {@link #allDepartments()} is true only if
- *       an all-departments grant covers every department, restricted and unknown ones included, which takes
- *       {@code RESTRICTED_DEPARTMENT_ACCESS} (Director: yes; Admin: never, also while no department is restricted).
- *       Only then are the department filter and the native SQL scoping bypassed; every other context reads through
- *       its explicit allowed list (S3b.1 review: a department the catalog does not know yet must never be read).
- *       {@link #coversEveryKnownDepartment()} says whether the grants cover every department of the catalog (what
- *       {@code /me} shows as "all departments").
+ *   <li>The identified view (D139, main-application plan M3.8): {@link Permission#IDENTIFIED_VIEW} is effective only
+ *       through a department grant in a department whose configuration switches it on ({@code identified_view}); never
+ *       through an all-departments grant. {@link #canSeeIdentified} is the check, asked through
+ *       {@link IdentifiedViewGate}.
+ *   <li>The allowed departments are those with any effective permission. No user context has
+ *       {@link #allDepartments()} (main-application plan M3.6, section 5a (e)): only a system scope does. The
+ *       Director, like every user, reads through the explicit allowed list (every unsealed catalog department), so
+ *       the department filter and the native SQL scoping are never bypassed for a person, and a department the
+ *       catalog does not know yet is never read. {@link #coversEveryKnownDepartment()} says whether the
+ *       all-departments grants cover every unsealed department of the catalog (what {@code /me} shows as "all
+ *       departments").
  * </ul>
  *
  * <p>Service checks: {@link #requireDepartment(UUID, Permission)} before reading or writing one department's
@@ -61,7 +66,7 @@ public final class AccessContext {
      */
     private final Set<Permission> global;
 
-    /** Permissions held in every department, restricted and unknown ones included (system scope, Director). */
+    /** Permissions held in every department, unknown ones included: a system scope only (empty for users, M3.6). */
     private final Set<Permission> everywhere;
 
     /** Effective permissions per catalog department and per department of a department grant. */
@@ -109,9 +114,11 @@ public final class AccessContext {
      *     permission covers nothing; a department grant never gives a {@link Permission#GLOBAL_ONLY} permission
      *     ({@code AUDIT_READ}, {@code RESTRICTED_DEPARTMENT_ACCESS}, {@code USER_ADMIN}), an all-departments grant
      *     never gives a {@link Permission#DEPARTMENT_ONLY} one ({@code IDENTIFIED_VIEW}, {@code IMPORT_LOAD},
-     *     {@code IMPORT_ACCEPT}), and no grant gives {@code IDENTIFIED_VIEW} (off until
-     *     M3.8), whatever its role holds
-     * @param catalog the departments that exist and which are restricted, read when the context is built
+     *     {@code IMPORT_ACCEPT}), and a department grant gives {@code IDENTIFIED_VIEW} only in a department of
+     *     {@code catalog} with the identified view switched on (M3.8), whatever its role holds; the flag touches no
+     *     other permission (the import permissions are given wherever a department grant holds them)
+     * @param catalog the departments that exist, which are restricted or sealed and which have the identified view,
+     *     read when the context is built
      */
     public static AccessContext forUser(UUID userId, Collection<Grant> grants, DepartmentCatalog catalog) {
         Objects.requireNonNull(userId, "userId");
@@ -124,7 +131,8 @@ public final class AccessContext {
         // Separation of duties (M3.5, D36, D40): a user whose grants break a rule holds neither side of it.
         for (Grant grant : SeparationOfDuties.enforce(grants)) {
             boolean global = grant.departmentId() == null;
-            EnumSet<Permission> granted = usable(grant);
+            // The identified view (M3.8, D139): only a department grant, only where its department switches it on.
+            EnumSet<Permission> granted = usable(grant, !global && catalog.hasIdentifiedView(grant.departmentId()));
             if (granted.isEmpty()) {
                 continue; // fails closed: a grant that allows nothing covers nothing
             }
@@ -150,27 +158,36 @@ public final class AccessContext {
         Set<UUID> departments = new HashSet<>(catalog.departments());
         departments.addAll(perDepartment.keySet());
         for (UUID department : departments) {
-            EnumSet<Permission> held = EnumSet.copyOf(coveringAll);
-            if (catalog.isUnrestricted(department)) {
-                held.addAll(departmentLevelUnrestricted);
+            EnumSet<Permission> held = EnumSet.noneOf(Permission.class);
+            // Sealed, or unknown to the catalog (counted as sealed): department grants only (M3.6).
+            if (!catalog.isSealed(department)) {
+                if (restrictedAccess) {
+                    held.addAll(coveringAll);
+                }
+                if (catalog.isUnrestricted(department)) {
+                    held.addAll(departmentLevelUnrestricted);
+                }
             }
             held.addAll(perDepartment.getOrDefault(department, EnumSet.noneOf(Permission.class)));
             effective.put(department, held);
         }
-        // Only a grant with RESTRICTED_DEPARTMENT_ACCESS covers every department, also restricted ones and ones the
-        // catalog does not know (yet): only then may database scoping be bypassed. Any all-departments grant covers
-        // every catalog department while none is restricted (shown by /me, never used for scoping).
-        boolean allDepartments = restrictedAccess && !coveringAll.isEmpty();
-        boolean coversEveryKnownDepartment = allDepartments
-                || (!departmentLevelUnrestricted.isEmpty()
-                        && catalog.restricted().isEmpty());
+        // No user context bypasses database scoping any more (M3.6, section 5a (e)): only a system scope has
+        // allDepartments(). For display (/me's "all departments"): the all-departments grants cover every unsealed
+        // department of the catalog.
+        boolean anyAllDepartmentsGrant = !coveringAll.isEmpty() || !departmentLevelUnrestricted.isEmpty();
+        boolean coversEveryKnownDepartment = anyAllDepartmentsGrant
+                && catalog.departments().stream()
+                        .filter(department -> !catalog.isSealed(department))
+                        .allMatch(department -> catalog.isUnrestricted(department)
+                                ? !(coveringAll.isEmpty() && departmentLevelUnrestricted.isEmpty())
+                                : !coveringAll.isEmpty());
         return new AccessContext(
                 new ExecutionScope.UserScope(userId),
-                allDepartments,
+                false,
                 coversEveryKnownDepartment,
                 coveringUnrestricted,
                 catalog,
-                coveringAll,
+                Set.of(),
                 effective,
                 union);
     }
@@ -223,18 +240,18 @@ public final class AccessContext {
     }
 
     /**
-     * True if every department is visible, restricted ones and ones the catalog does not know included (the Director
-     * through RESTRICTED_DEPARTMENT_ACCESS, a system scope; never the Admin). Only then are the department filter
-     * disabled and native SQL allowed to read every department; otherwise both use {@link #departmentIds()}.
+     * True only for a system scope, which sees every department, sealed and unknown ones included (main-application
+     * plan M3.6: no user context, the Director's included, has it). Only then are the department filter disabled and
+     * native SQL allowed to read every department; otherwise both use {@link #departmentIds()}.
      */
     public boolean allDepartments() {
         return allDepartments;
     }
 
     /**
-     * True if the grants cover every department of the catalog the context was built with (the Director; the Admin
-     * while no department is restricted). For display only ({@code /me}'s "all departments"): never a reason to bypass
-     * database scoping, which follows {@link #allDepartments()}.
+     * True if the all-departments grants cover every unsealed department of the catalog the context was built with
+     * (the Director; the Admin while no unsealed department is restricted). For display only ({@code /me}'s "all
+     * departments"): never a reason to bypass database scoping, which follows {@link #allDepartments()}.
      */
     public boolean coversEveryKnownDepartment() {
         return coversEveryKnownDepartment;
@@ -248,6 +265,24 @@ public final class AccessContext {
         return departmentIds;
     }
 
+    /**
+     * The departments of the {@link DepartmentCatalog} this context was built with that are not sealed
+     * (main-application plan M3.7, erratum F2): what exists and is not hidden from everyone outside it, as the catalog
+     * said when the context was built, so a department added since is not in it (missing counts as sealed). Not a
+     * coverage check: it says nothing about what the caller may read (that is {@link #canSeeDepartment} and
+     * {@link #permissionsIn}). Empty for task and system scopes, which are built with no catalog. Read by the audit page,
+     * whose readers hold a global {@code AUDIT_READ}, for the departments whose rows it may list.
+     */
+    public Set<UUID> catalogDepartmentsNotSealed() {
+        Set<UUID> notSealed = new HashSet<>();
+        for (UUID department : catalog.departments()) {
+            if (!catalog.isSealed(department)) {
+                notSealed.add(department);
+            }
+        }
+        return Set.copyOf(notSealed);
+    }
+
     /** True if rows of {@code departmentId} are visible: any effective permission there. */
     public boolean canSeeDepartment(UUID departmentId) {
         return !permissionsIn(departmentId).isEmpty();
@@ -257,11 +292,15 @@ public final class AccessContext {
      * True if the caller may be told that {@code departmentId} exists although it cannot see it: a restricted
      * department withheld from the caller's all-departments grant (the Admin in Microbiology). Department endpoints
      * then answer 403 instead of the 404 of an unknown department (plan S3b.1); records of it stay 404, and lists such
-     * as {@code /me} and {@code /departments} still leave it out.
+     * as {@code /me} and {@code /departments} still leave it out. Never a sealed department (main-application plan
+     * M3.6): to everyone outside it, a sealed department is unknown (404).
      */
     public boolean isWithheldByRestriction(UUID departmentId) {
         Objects.requireNonNull(departmentId, "departmentId");
-        return !global.isEmpty() && catalog.isRestricted(departmentId) && !canSeeDepartment(departmentId);
+        return !global.isEmpty()
+                && catalog.isRestricted(departmentId)
+                && !catalog.isSealed(departmentId)
+                && !canSeeDepartment(departmentId);
     }
 
     /**
@@ -340,26 +379,55 @@ public final class AccessContext {
         }
     }
 
+    /**
+     * The scope's kind, the department count and the permissions, never {@link Permission#IDENTIFIED_VIEW} (unit
+     * M3-U3, review 1, finding 6): as {@code DepartmentCatalog.toString()} (decision 14 of the unit), nothing printed
+     * says whether the identified view is open to anyone. Left out of the set rather than counted, so the number of
+     * permissions printed does not tell it either.
+     */
     @Override
     public String toString() {
+        EnumSet<Permission> shown = EnumSet.noneOf(Permission.class);
+        shown.addAll(union);
+        shown.remove(Permission.IDENTIFIED_VIEW);
         return "AccessContext[scope=" + scope.getClass().getSimpleName() + ", allDepartments=" + allDepartments
-                + ", departments=" + departmentIds.size() + ", permissions=" + union + "]";
+                + ", departments=" + departmentIds.size() + ", permissions=" + shown + "]";
     }
 
     /**
-     * What one grant can give at all, before any department is looked at (main-application plan M3.4): a department
-     * grant never gives a {@link Permission#GLOBAL_ONLY} permission (D55, S3b.1; {@code USER_ADMIN} included), an
-     * all-departments grant never gives a {@link Permission#DEPARTMENT_ONLY} one ({@code IDENTIFIED_VIEW}, and from
-     * stage 5 {@code IMPORT_LOAD} and {@code IMPORT_ACCEPT}), and no grant
-     * gives {@link Permission#IDENTIFIED_VIEW} while {@link #identifiedViewSwitchedOn()} is false.
+     * True if the identified view (D139) is open to the caller in {@code departmentId} (main-application plan M3.8): a
+     * user scope that holds {@link Permission#IDENTIFIED_VIEW} there, which only a department grant (Lab head, Data
+     * entry, Senior scientist) gives, and only in a department whose configuration switches the view on. False for
+     * every all-departments grant (the Director, the Admin), a department task (which never holds it), a system scope
+     * (which holds every department-level permission but is no person; Amendment 23, decision 7), and a department
+     * without the flag. Callers go through {@link IdentifiedViewGate}; the classes allowed to are listed in
+     * {@code DataAccessArchitectureTest} (none yet).
+     */
+    public boolean canSeeIdentified(UUID departmentId) {
+        Objects.requireNonNull(departmentId, "departmentId");
+        return scope instanceof ExecutionScope.UserScope
+                && catalog.hasIdentifiedView(departmentId)
+                && permissionsIn(departmentId).contains(Permission.IDENTIFIED_VIEW);
+    }
+
+    /**
+     * What one grant gives in a department <em>without</em> the identified view (main-application plan M3.4): a
+     * department grant never gives a {@link Permission#GLOBAL_ONLY} permission (D55, S3b.1; {@code USER_ADMIN}
+     * included), an all-departments grant never gives a {@link Permission#DEPARTMENT_ONLY} one
+     * ({@code IDENTIFIED_VIEW}, and from stage 5 {@code IMPORT_LOAD} and {@code IMPORT_ACCEPT}), and
+     * {@link Permission#IDENTIFIED_VIEW} alone is left out (the import permissions stay). Every shipped department is
+     * such a department; {@link #forUser} decides per grant with {@link #usable(Grant, boolean)} (M3.8).
      */
     static EnumSet<Permission> usable(Grant grant) {
-        return usable(grant, identifiedViewSwitchedOn());
+        return usable(grant, false);
     }
 
     /**
-     * {@link #usable(Grant)} with the identified-view switch given: a seam so a test proves the
-     * {@link Permission#DEPARTMENT_ONLY} rule on its own, which the switch (off) would otherwise hide until M3.8.
+     * What one grant can give with the identified view switched on or off in its department (main-application plan
+     * M3.8 replaced M3.4's constant "off" by the department's flag): the shape rules of {@link #usable(Grant)}, and
+     * {@link Permission#IDENTIFIED_VIEW} only if {@code identifiedViewOn}. With it on, an all-departments grant still
+     * never gives it ({@link Permission#DEPARTMENT_ONLY}). {@link SeparationOfDuties} reduces grants with it on, since
+     * the identified view is in no separation rule, and leaves the per-department decision to {@link #forUser}.
      */
     static EnumSet<Permission> usable(Grant grant, boolean identifiedViewOn) {
         EnumSet<Permission> granted = EnumSet.noneOf(Permission.class);
@@ -373,19 +441,6 @@ public final class AccessContext {
             granted.remove(Permission.IDENTIFIED_VIEW);
         }
         return granted;
-    }
-
-    /**
-     * The identified view (D139) is off for every user: a constant, so no role yields
-     * {@link Permission#IDENTIFIED_VIEW} in a user context ({@code /me}, the authorities, any check made on a user's
-     * context), whatever the roles hold (plan (e): fail closed from the first step). It applies to user contexts only:
-     * a system scope holds every permission ({@link #forSystem}), {@code IDENTIFIED_VIEW} included, until M3.8's
-     * {@code canSeeIdentified} and {@code IdentifiedViewGate} refuse it there (privacy review of unit M3-U2, P5); no
-     * code checks it in a system scope today. Main-application plan M3.8 replaces this constant by the department's
-     * {@code identified_view} flag.
-     */
-    private static boolean identifiedViewSwitchedOn() {
-        return false;
     }
 
     private static Set<Permission> immutable(Set<Permission> permissions) {

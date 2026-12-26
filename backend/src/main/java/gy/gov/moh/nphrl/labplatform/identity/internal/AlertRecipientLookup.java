@@ -3,6 +3,7 @@ package gy.gov.moh.nphrl.labplatform.identity.internal;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContext;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
 import gy.gov.moh.nphrl.labplatform.identity.AlertRecipients;
+import gy.gov.moh.nphrl.labplatform.identity.DepartmentCatalog;
 import gy.gov.moh.nphrl.labplatform.identity.ExecutionScope;
 import gy.gov.moh.nphrl.labplatform.identity.Permission;
 import java.util.List;
@@ -24,6 +25,12 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * {@code RESTRICTED_DEPARTMENT_ACCESS}, the same rule as {@link AccessContext}'s effective permissions. The department's
  * restricted flag comes from the {@code DepartmentCatalog} the access contexts are built with; a department the
  * catalog does not know counts as restricted (fail closed). Lab heads are recipients through their department grant.
+ *
+ * <p><b>Sealed departments</b> (main-application plan M3.7, section 5a (e)). No all-departments grant covers a sealed
+ * department, so a Director account is never a recipient of its alerts, whatever its role holds; its lab heads still
+ * are, through their department grant. A department the catalog does not know counts as sealed (fail closed), the
+ * rule of {@link AccessContext#forUser}. M2.9's dispatch recheck ({@code AlertEmailJobHandler}) calls this same lookup,
+ * so a Director's email queued before a department was sealed is not sent.
  */
 @Component
 class AlertRecipientLookup implements AlertRecipients {
@@ -36,6 +43,7 @@ class AlertRecipientLookup implements AlertRecipients {
              WHERE u.enabled
                AND ((r.code = 'LAB_HEAD' AND g.department_id = :department)
                     OR (r.code = 'DIRECTOR' AND g.department_id IS NULL
+                        AND NOT :sealed
                         AND (NOT :restricted
                              OR EXISTS (SELECT 1 FROM role_permission rp
                                           JOIN permission p ON p.id = rp.permission_id
@@ -63,9 +71,13 @@ class AlertRecipientLookup implements AlertRecipients {
         if (!TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("Alert recipients are read inside the alert's transaction.");
         }
-        boolean restricted = !accessContexts.catalog().isUnrestricted(departmentId);
+        DepartmentCatalog catalog = accessContexts.catalog();
+        // Missing from the catalog: sealed (and restricted), so only the department's own lab heads (M3.7).
+        boolean sealed = catalog.isSealed(departmentId);
+        boolean restricted = !catalog.isUnrestricted(departmentId);
         return jdbc.sql(RECIPIENTS_SQL)
                 .param("department", departmentId)
+                .param("sealed", sealed)
                 .param("restricted", restricted)
                 .query((rs, row) -> new Recipient(rs.getObject("user_id", UUID.class), rs.getString("role_code")))
                 .list();

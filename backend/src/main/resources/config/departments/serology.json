@@ -4,6 +4,8 @@
   "name": "Serology",
   "sensitivity": "standard",
   "restricted": false,
+  "sealed": false,
+  "identifiedView": false,
   "tests": [
     {
       "code": "dengue_igm",

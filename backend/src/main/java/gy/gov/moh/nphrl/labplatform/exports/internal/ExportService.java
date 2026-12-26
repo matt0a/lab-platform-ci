@@ -242,9 +242,13 @@ class ExportService {
             throw Problems.invalid(errors);
         }
         // 2. Unknown department: 404. 3. No EXPORT there: 403. Both before the facility is looked at, so a caller
-        // without access cannot probe facility codes (plan S3b.12, the dashboard's order).
+        // without access cannot probe facility codes (plan S3b.12, the dashboard's order). A sealed department the
+        // caller cannot see is unknown to it (main-application plan M3.6, section 5a (e)): the same 404 as a code that
+        // does not exist, with nothing audited, never the 403 that would confirm it. Every other department keeps its
+        // 403.
         Department department = directory.findAll().stream()
                 .filter(candidate -> candidate.code().equals(departmentCode))
+                .filter(candidate -> !candidate.sealed() || access.canSeeDepartment(candidate.id()))
                 .findFirst()
                 .orElseThrow(() -> Problems.notFound(ExportProblems.DEPARTMENT_NOT_FOUND));
         access.requireDepartment(department.id(), Permission.EXPORT);

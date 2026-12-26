@@ -254,7 +254,10 @@ class AccessContextFilterIT extends DepartmentIsolationIT {
         }
 
         assertThat(seen.get().userId()).contains(director);
-        assertThat(seen.get().allDepartments()).isTrue();
+        // The Director's real context: his grants cover every unsealed department (main-application plan M3.6: through
+        // the explicit list; no user context bypasses scoping, so allDepartments() is false).
+        assertThat(seen.get().coversEveryKnownDepartment()).isTrue();
+        assertThat(seen.get().allDepartments()).isFalse();
     }
 
     /**
@@ -313,7 +316,10 @@ class AccessContextFilterIT extends DepartmentIsolationIT {
                 .as("the downstream chain ran inside a user scope")
                 .isNotNull();
         assertThat(seen.get().userId()).contains(director);
-        assertThat(seen.get().allDepartments()).isTrue();
+        // The Director's real context: his grants cover every unsealed department (main-application plan M3.6: through
+        // the explicit list; no user context bypasses scoping, so allDepartments() is false).
+        assertThat(seen.get().coversEveryKnownDepartment()).isTrue();
+        assertThat(seen.get().allDepartments()).isFalse();
         assertThat(response.getStatus()).isEqualTo(200);
     }
 

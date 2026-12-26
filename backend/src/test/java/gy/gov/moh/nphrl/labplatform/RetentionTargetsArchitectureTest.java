@@ -102,21 +102,30 @@ import org.springframework.asm.SpringAsmInfo;
  * refused through {@code CLASS_B} as well), and the reference tables the stored releases are projected onto from step
  * M6.4: {@code organism_group}, {@code organism} and {@code resistance_marker} (stable rows, one per code, never
  * deleted; retired instead) and {@code resistance_marker_group} (one complete set per markers release, never updated or
- * deleted). A test checks that each is a table the migrations create. The created
- * tables are read from every {@code CREATE TABLE} of the migration folder and its subfolders (Flyway scans them all);
- * the reading does not follow a rename or a drop, so a migration that renames a table ({@code ALTER TABLE ... RENAME
+ * deleted). A test checks that each is a table the migrations create. The created tables are read from every
+ * {@code CREATE TABLE} of the migration folder and its subfolders (Flyway scans them all), in the raw text: a plain
+ * {@code CREATE TABLE name} inside a comment, a literal or a body that never runs counts as created too (it fails
+ * closed: the name must be classified), so this reading and the reading of the forms below do not see the same text.
+ * The reading does not follow a rename or a drop, so a migration that renames a table ({@code ALTER TABLE ... RENAME
  * TO}) or drops one ({@code DROP TABLE}) is a finding of its own, as is one that creates a table in a form the reading
  * does not take (unlogged or temporary, a quoted or schema-qualified name, {@code SELECT ... INTO}): each stays red
  * until the reading is taught that form, so a renamed or dropped table cannot leave a stale name behind unseen; so is
- * a migration that drops a schema or what a role owns ({@code DROP SCHEMA}, {@code DROP OWNED}). These forms are looked
- * for outside SQL comments and string literals (single-quoted, and {@code E'...'} with its backslash escapes), so a
- * form only named in a comment or a literal is no finding, and a {@code --} or {@code /*} inside a literal hides
- * nothing after it. A dollar-quoted body ({@code DO $$ ... $$}, which runs during the migration, or a function's body)
- * is read as SQL of its own, its comments and literals blanked the same way and a body nested in it read in turn, so a
- * form inside a body is a finding (register item 159; a PL/pgSQL {@code SELECT ... INTO} a variable in a later body
- * would be a false red, read by hand). The staged rows of a load ({@code import_row}) are not refused: they are copies
- * of what a file held, and stage 5's {@code import-staging} target ({@code ImportStagingRetention}, not built yet)
- * removes them after their keeping time.
+ * a migration that drops a schema or what a role owns ({@code DROP SCHEMA}, {@code DROP OWNED}), and one that holds a
+ * nested block comment (PostgreSQL nests {@code /* ... *}{@code /}; this reading ends a comment at its first end, so a
+ * {@code /*} inside one is a finding to read by hand). These forms are looked for outside SQL comments (a {@code --}
+ * comment ends at a line feed or a carriage return) and string literals (single-quoted, read with
+ * {@code standard_conforming_strings} on, and {@code E'...'} with its backslash escapes), so a form only named in a
+ * comment or a literal is no finding, and a {@code --} or {@code /*} inside a literal hides nothing after it; a
+ * double-quoted identifier is read as one name, so a quote, a comment marker or a dollar sign inside it starts
+ * nothing, and a quoted table name is still the form above. A dollar-quoted body ({@code DO $$ ... $$}, which runs
+ * during the migration, or a function's body) is read as SQL of its own, its comments, literals and identifiers read
+ * the same way and a body nested in it read in turn, so a form inside a body is a finding (register item 159). That
+ * fails closed in three ways, each a false red to read by hand: a dollar-quoted string used as plain text (a
+ * {@code COMMENT ... IS $$...$$}) is read as SQL; a function body that is defined and never run is read as if it ran
+ * (a {@code CREATE TEMP TABLE} or {@code DROP TABLE IF EXISTS} of a scratch table in it is a finding); and a PL/pgSQL
+ * {@code SELECT ... INTO} a variable is the form {@code SELECT ... INTO}. The staged rows of a load
+ * ({@code import_row}) are not refused: they are copies of what a file held, and stage 5's {@code import-staging}
+ * target ({@code ImportStagingRetention}, not built yet) removes them after their keeping time.
  *
  * <p><b>Refused is not protected.</b> Refused means only that no listed purge's text may name the table; nothing in the
  * database refuses deleting a kept row (register item 128), and a deletion outside the listed classes or the forms read
@@ -159,12 +168,17 @@ import org.springframework.asm.SpringAsmInfo;
  *       {@code DROP}, that overwrites rows of a kept table (blanking a result, say) is not seen;
  *   <li>a table classified wrongly (put on {@link #NOT_PURGED_YET} or in an entry's tables when the plan keeps it) is
  *       held by review only;
- *   <li>in the migrations: a table created, renamed or dropped by SQL a {@code DO} block runs with {@code EXECUTE}
- *       (a literal or a text joined at run time: a literal is blanked, inside a body as outside), or by a Java
- *       migration, or moved by {@code ALTER TABLE ... SET SCHEMA}, is not read;
- *   <li>in the migrations: an apostrophe inside a double-quoted identifier ({@code "it's"}) pairs the quotes wrongly,
- *       so the text up to the next apostrophe is read as a literal and blanked, statements in it included (it fails
- *       open; none exists today, and review of the migration that adds one holds it);
+ *   <li>in the migrations: a table renamed or dropped by SQL that a {@code DO} block or a function body runs with
+ *       {@code EXECUTE} of a single-quoted literal or of a text joined at run time ({@code EXECUTE format('...')}: the
+ *       literal is blanked, inside a body as outside), or a table created that way other than by a plain
+ *       {@code CREATE TABLE name} in the literal (which the created-table reading, on the raw text, does see), is not
+ *       read; {@code EXECUTE} of a dollar-quoted string is read like any body. Nor is a table created, renamed or
+ *       dropped by a Java migration, or moved by {@code ALTER TABLE ... SET SCHEMA};
+ *   <li>in the migrations, texts that fail open and none of which exists today (review of the migration that adds one
+ *       holds them): a plain literal written with a backslash-escaped quote after
+ *       {@code SET standard_conforming_strings = off}, and an {@code e'...'} escape string directly after an identifier
+ *       ending in {@code $} (Java's word boundary does not take {@code $} as part of a word, so it is read as an escape
+ *       string where PostgreSQL reads the {@code e} as part of the name);
  *   <li>deletion words split across separate constants ({@code .append("DELETE ").append("FROM sample")},
  *       {@code String.join(" ", "DELETE", "FROM", table)}), text read from another class's static field that is not a
  *       compile-time constant, and text loaded from a resource file are not read; a part that is a constant of its own
@@ -330,23 +344,37 @@ class RetentionTargetsArchitectureTest {
             Pattern.compile("(?i)\\bcreate\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?([a-z_][a-z0-9_]*+)(?!\\s*\\.)");
 
     /**
+     * What {@link #statementsOf} puts where a block comment holding a further {@code /*} stood: a control character no
+     * migration text holds, so only that replacement can match the form "holds a nested block comment". Declared
+     * before {@link #UNREAD_MIGRATION_FORMS}, which reads it while the class is initialised.
+     */
+    private static final String NESTED_BLOCK_COMMENT = String.valueOf((char) 3);
+
+    /**
      * The migration forms {@link #createdTables} does not follow, each a finding of its own (step M4.16c's review):
      * what the form does, then how it is found. {@code RENAME COLUMN}, {@code RENAME CONSTRAINT} and a column renamed
      * without the word {@code COLUMN} are not table renames, and none matches.
      */
     private static final Map<String, Pattern> UNREAD_MIGRATION_FORMS = unreadMigrationForms();
 
+    /** What {@link #statementsOf} puts where a double-quoted identifier stood: still a quoted name, holding nothing. */
+    private static final String QUOTED_IDENTIFIER = "\"q\"";
+
     /**
      * What {@link #statementsOf} takes apart, found in one pass from left to right, so whichever starts first wins (a
      * {@code --} inside a string literal is text, an apostrophe inside a comment is comment): an SQL comment
-     * ({@code --} to the end of its line, or {@code /* ... *}{@code /}), an escape string literal ({@code E'...'}, with
-     * backslash escapes and {@code ''} inside it; register item 159), a single-quoted string literal (with {@code ''}
-     * inside it), and a dollar-quoted body ({@code $$ ... $$} or {@code $tag$ ... $tag$}; group {@code body}). Review
-     * round 2, finding 3.
+     * ({@code --} to the end of its line, ended by a line feed or a carriage return, or {@code /* ... *}{@code /}, to
+     * its first end; group {@code block}), an escape string literal ({@code E'...'}, with backslash escapes and
+     * {@code ''} inside it; register item 159), a single-quoted string literal (read with
+     * {@code standard_conforming_strings} on, so a backslash is an ordinary character), a double-quoted identifier
+     * (with {@code ""} inside it; group {@code identifier}), and a dollar-quoted body ({@code $$ ... $$} or
+     * {@code $tag$ ... $tag$}; group {@code body}). Review round 2, finding 3; register item 159's review round 1.
      */
-    private static final Pattern SQL_COMMENT_OR_TEXT = Pattern.compile("--[^\\n]*+|/\\*(?s:.*?)\\*/"
+    private static final Pattern SQL_COMMENT_OR_TEXT = Pattern.compile("--[^\\r\\n]*+"
+            + "|(?<block>/\\*(?s:.*?)\\*/)"
             + "|\\b[eE]'(?:[^'\\\\]|(?s:\\\\.)|'')*+'"
             + "|'(?:[^']|'')*+'"
+            + "|(?<identifier>\"(?:[^\"]|\"\")*+\")"
             + "|\\$(?<tag>[A-Za-z_][A-Za-z0-9_]*+|)\\$(?<body>(?s:.*?))\\$\\k<tag>\\$");
 
     private static Map<String, Pattern> unreadMigrationForms() {
@@ -368,6 +396,10 @@ class RetentionTargetsArchitectureTest {
         forms.put(
                 "may create a table by SELECT ... INTO",
                 Pattern.compile("(?i)\\bselect\\b(?:(?!\\binsert\\b)[^;])*?\\binto\\b"));
+        forms.put(
+                "holds a nested block comment (a /* inside a /* ... */ comment), which PostgreSQL nests and this"
+                        + " reading does not follow",
+                Pattern.compile(Pattern.quote(NESTED_BLOCK_COMMENT)));
         return Collections.unmodifiableMap(forms);
     }
 
@@ -780,8 +812,7 @@ class RetentionTargetsArchitectureTest {
 
     /**
      * Review round 2, finding 3, and register item 159 (a): a form written only inside a string literal is not looked
-     * at, and a doubled quote stays inside its literal; a form inside a dollar-quoted body (a {@code DO} block runs
-     * during the migration) is a finding.
+     * at; a form inside a dollar-quoted body (a {@code DO} block runs during the migration) is a finding.
      */
     @Test
     void aFormInsideALiteralIsNotSeenButOneInsideADollarQuotedBodyIs() {
@@ -827,6 +858,13 @@ class RetentionTargetsArchitectureTest {
                 .contains("V901__planted_nested.sql")
                 .contains("drops a table");
         assertThat(readMigrations(Map.of(
+                                "V901__planted_quiet_nested.sql",
+                                "DO $o$ BEGIN EXECUTE $i$ SELECT 1 -- it's DROP TABLE planted_q\n"
+                                        + "$i$; EXECUTE $i$ SELECT 'DROP TABLE planted_p' $i$; END $o$;"))
+                        .findings())
+                .as("forms only in a nested body's comment and literal")
+                .isEmpty();
+        assertThat(readMigrations(Map.of(
                                 "V902__planted_function.sql",
                                 "CREATE FUNCTION planted_f() RETURNS void LANGUAGE sql AS $$ DROP TABLE planted_e $$;"))
                         .findings())
@@ -865,16 +903,97 @@ class RetentionTargetsArchitectureTest {
                 .singleElement()
                 .asString()
                 .contains("drops a table");
-        assertThat(readMigrations(Map.of(
-                                "V902__planted_lower_escape.sql",
-                                "COMMENT ON TABLE sample IS e'a\\\\';\n"
-                                        + "DROP TABLE planted_y;\n"
-                                        + "COMMENT ON TABLE sample IS 'b';"))
+        assertOneFinding(
+                "a lower-case e",
+                "COMMENT ON TABLE sample IS e'it\\'s';\nDROP TABLE planted_y;\nCOMMENT ON TABLE sample IS 'b';",
+                "drops a table");
+        assertOneFinding(
+                "an escaped backslash at the end of an escape string",
+                "COMMENT ON TABLE sample IS e'a\\\\';\nDROP TABLE planted_w;\nCOMMENT ON TABLE sample IS 'b';",
+                "drops a table");
+        assertOneFinding(
+                "a doubled quote and an escaped quote in one escape string",
+                "COMMENT ON TABLE sample IS E'a''b\\'c';\nDROP TABLE planted_u;\nSELECT 'd';",
+                "drops a table");
+        // An e right after a word character starts no escape string: date'a\' is a plain literal ending at its
+        // backslash, so the DROP after it is seen.
+        assertOneFinding(
+                "an e at the end of a word", "SELECT date'a\\'; DROP TABLE planted_v; SELECT 'b';", "drops a table");
+    }
+
+    /**
+     * Register item 159's review round 1: a double-quoted identifier is read as one name, so a quote, a comment marker
+     * or a dollar sign inside it starts nothing; a quoted table name is still the form "creates a table with a quoted
+     * name".
+     */
+    @Test
+    void aDoubleQuotedIdentifierIsReadAsOneName() {
+        assertOneFinding("a -- inside an identifier", "ALTER TABLE \"a--b\" RENAME TO planted_c;", "renames a table");
+        assertOneFinding(
+                "a /* inside an identifier",
+                "COMMENT ON COLUMN sample.\"x/*y\" IS 'z'; DROP TABLE planted_s; /* end */",
+                "drops a table");
+        assertOneFinding(
+                "an apostrophe inside an identifier",
+                "ALTER TABLE \"it's\" RENAME TO planted_t; COMMENT ON TABLE planted_t IS 'x';",
+                "renames a table");
+        assertOneFinding(
+                "a dollar tag inside an identifier",
+                "COMMENT ON COLUMN sample.\"a$q$b\" IS 'x $q$ y'; DROP TABLE planted_z; SELECT 'w';",
+                "drops a table");
+        assertOneFinding(
+                "a doubled double quote inside an identifier",
+                "ALTER TABLE \"a\"\"--\" RENAME TO planted_d;",
+                "renames a table");
+        for (String text : List.of(
+                "CREATE TABLE \"planted_c\" (id uuid);",
+                "CREATE TABLE IF NOT EXISTS \"it's\" (id uuid);",
+                "CREATE TABLE \"planted_s\".planted_h (id uuid);")) {
+            assertOneFinding(text, text, "creates a table with a quoted or schema-qualified name");
+        }
+    }
+
+    /**
+     * Register item 159's review round 1: a {@code --} comment ends at a carriage return as well as a line feed, as in
+     * PostgreSQL.
+     */
+    @Test
+    void aLineCommentEndsAtACarriageReturn() {
+        assertOneFinding("a comment ended by a carriage return", "-- note\rDROP TABLE planted_r;", "drops a table");
+        assertThat(readMigrations(Map.of("V901__planted_crlf.sql", "-- DROP TABLE planted_a\r\nSELECT 1;"))
                         .findings())
-                .as("a lower-case e and an escaped backslash at the end")
+                .as("a form only in a comment ended by a carriage return and a line feed")
+                .isEmpty();
+    }
+
+    /**
+     * Register item 159's review round 1: PostgreSQL nests block comments and this reading ends one at its first end,
+     * so a block comment holding a further {@code /*} is a finding to read by hand (it fails closed); an ordinary one
+     * is quiet.
+     */
+    @Test
+    void aNestedBlockCommentIsFlagged() {
+        assertOneFinding(
+                "a nested block comment",
+                "/* a /* b */ it's */ DROP TABLE planted_x; SELECT 'y';",
+                "holds a nested block comment");
+        assertThat(readMigrations(Map.of(
+                                "V901__planted_plain_comments.sql",
+                                "/* an ordinary comment, it's fine; DROP TABLE named only here */ SELECT 1; /**/\n"
+                                        + "/* one */ SELECT 2; /* two, after a slash: / */"))
+                        .findings())
+                .as("ordinary block comments")
+                .isEmpty();
+    }
+
+    /** One migration of {@code text} gives exactly one finding, of {@code form}. */
+    private static void assertOneFinding(String what, String text, String form) {
+        assertThat(readMigrations(Map.of("V900__planted.sql", text)).findings())
+                .as(what)
                 .singleElement()
                 .asString()
-                .contains("drops a table");
+                .contains("V900__planted.sql")
+                .contains(form);
     }
 
     /** Review round 1, finding 3: each created-table form the reading does not take is one finding, naming it. */
@@ -1044,9 +1163,9 @@ class RetentionTargetsArchitectureTest {
             while (matcher.find()) {
                 created.add(matcher.group(1).toLowerCase(Locale.ROOT));
             }
-            // The forms are looked for outside SQL comments and string literals, and inside dollar-quoted bodies:
-            // prose in a comment ("holds SELECT only ... into READ") is not a statement, a "--" inside a literal hides
-            // nothing, and a DO block's body runs during the migration.
+            // The forms are looked for outside SQL comments, string literals and quoted identifiers, and inside
+            // dollar-quoted bodies: prose in a comment ("holds SELECT only ... into READ") is not a statement, a "--"
+            // inside a literal or an identifier hides nothing, and a DO block's body runs during the migration.
             String statements = statementsOf(migration.getValue());
             UNREAD_MIGRATION_FORMS.forEach((form, pattern) -> {
                 if (pattern.matcher(statements).find()) {
@@ -1059,19 +1178,30 @@ class RetentionTargetsArchitectureTest {
     }
 
     /**
-     * The statements of {@code sql} as the migration forms are looked for in them (register item 159): every comment
-     * and string literal of {@link #SQL_COMMENT_OR_TEXT} becomes a space, and every dollar-quoted body is replaced by
-     * its own statements, read the same way, so a body nested in a body is read too.
+     * The statements of {@code sql} as the migration forms are looked for in them (register item 159 and its review):
+     * every comment and string literal of {@link #SQL_COMMENT_OR_TEXT} becomes a space; a block comment that holds a
+     * further {@code /*} becomes {@link #NESTED_BLOCK_COMMENT}, a finding to read by hand, since PostgreSQL nests block
+     * comments and this reading ends one at its first end; a double-quoted identifier becomes
+     * {@link #QUOTED_IDENTIFIER}, so the form "creates a table with a quoted name" still sees it, but a quote, a
+     * comment marker or a dollar sign inside it starts nothing; and every dollar-quoted body is replaced by its own
+     * statements, read the same way, so a body nested in a body is read too.
      */
     static String statementsOf(String sql) {
         Matcher matcher = SQL_COMMENT_OR_TEXT.matcher(sql);
         StringBuilder statements = new StringBuilder(sql.length());
         int from = 0;
         while (matcher.find()) {
-            statements.append(sql, from, matcher.start()).append(' ');
+            statements.append(sql, from, matcher.start());
+            String block = matcher.group("block");
             String body = matcher.group("body");
-            if (body != null) {
-                statements.append(statementsOf(body)).append(' ');
+            if (matcher.group("identifier") != null) {
+                statements.append(QUOTED_IDENTIFIER);
+            } else if (block != null && block.substring(2).contains("/*")) {
+                statements.append(' ').append(NESTED_BLOCK_COMMENT).append(' ');
+            } else if (body != null) {
+                statements.append(' ').append(statementsOf(body)).append(' ');
+            } else {
+                statements.append(' ');
             }
             from = matcher.end();
         }

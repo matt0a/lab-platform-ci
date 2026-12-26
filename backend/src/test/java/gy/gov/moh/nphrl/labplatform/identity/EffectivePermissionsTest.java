@@ -100,11 +100,13 @@ class EffectivePermissionsTest {
 
     @Test
     void directorSeesEveryDepartmentWithTheSamePermissionsIncludingTheRestrictedOne() {
-        assertThat(director.allDepartments()).isTrue();
+        // Main-application plan M3.6: no user context has allDepartments(); the Director reads through the explicit
+        // list, which is every unsealed catalog department.
+        assertThat(director.allDepartments()).isFalse();
         assertThat(director.departmentIds())
-                .as("all departments: no explicit list")
-                .isEmpty();
-        for (UUID department : List.of(HAEM_CHEM, SEROLOGY, RESTRICTED, UUID.randomUUID())) {
+                .as("the explicit list: every unsealed catalog department")
+                .containsExactlyInAnyOrder(HAEM_CHEM, SEROLOGY, RESTRICTED);
+        for (UUID department : List.of(HAEM_CHEM, SEROLOGY, RESTRICTED)) {
             assertThat(director.permissionsIn(department))
                     .as("Director in %s", department)
                     .isEqualTo(DIRECTOR_IN_DEPARTMENT);
@@ -212,7 +214,8 @@ class EffectivePermissionsTest {
         union.addAll(DATA_ENTRY);
         assertThat(mixed.permissionsIn(RESTRICTED)).isEqualTo(union);
         assertThat(mixed.permissionsIn(SEROLOGY)).isEqualTo(DIRECTOR_IN_DEPARTMENT);
-        assertThat(mixed.allDepartments()).isTrue();
+        assertThat(mixed.allDepartments()).isFalse();
+        assertThat(mixed.departmentIds()).containsExactlyInAnyOrder(HAEM_CHEM, SEROLOGY, RESTRICTED);
     }
 
     @Test
@@ -220,7 +223,8 @@ class EffectivePermissionsTest {
         AccessContext both =
                 user(AccessContext.Grant.allDepartments(ADMIN), AccessContext.Grant.allDepartments(DIRECTOR));
 
-        assertThat(both.allDepartments()).isTrue();
+        assertThat(both.allDepartments()).isFalse();
+        assertThat(both.departmentIds()).containsExactlyInAnyOrder(HAEM_CHEM, SEROLOGY, RESTRICTED);
         assertThat(both.permissionsIn(RESTRICTED))
                 .as("the Admin grant does not cover the restricted department: the Director's permissions only")
                 .isEqualTo(DIRECTOR_IN_DEPARTMENT);
@@ -308,12 +312,22 @@ class EffectivePermissionsTest {
     // ---- fail closed ----
 
     @Test
-    void aDepartmentMissingFromTheCatalogCountsAsRestricted() {
+    void aDepartmentMissingFromTheCatalogCountsAsSealed() {
         UUID unknown = UUID.randomUUID();
 
         assertThat(admin.permissionsIn(unknown)).isEmpty();
         assertThat(admin.canSeeDepartment(unknown)).isFalse();
-        assertThat(director.permissionsIn(unknown)).isEqualTo(DIRECTOR_IN_DEPARTMENT);
+        // Main-application plan M3.6: missing = sealed, so not even the Director covers it.
+        assertThat(director.permissionsIn(unknown)).isEmpty();
+        assertThat(director.canSeeDepartment(unknown)).isFalse();
+        assertThat(director.knowsDepartment(unknown))
+                .as("unknown to the Director: 404")
+                .isFalse();
+        // Where the rule shows beyond an empty set: a Director who also holds a department grant in a department the
+        // catalog does not know (yet) gets only that grant there, as in a sealed department.
+        AccessContext directorAndEntry = user(
+                AccessContext.Grant.allDepartments(DIRECTOR), AccessContext.Grant.inDepartment(unknown, DATA_ENTRY));
+        assertThat(directorAndEntry.permissionsIn(unknown)).isEqualTo(DATA_ENTRY);
     }
 
     /**
@@ -354,8 +368,9 @@ class EffectivePermissionsTest {
     }
 
     @Test
-    void onlyAGrantWithRestrictedDepartmentAccessBypassesScopingAndCoversEveryDepartment() {
-        assertThat(director.allDepartments()).isTrue();
+    void noUserBypassesScopingAndOnlyAGrantWithRestrictedDepartmentAccessCoversEveryUnsealedDepartment() {
+        // Main-application plan M3.6: the Director no longer bypasses scoping; /me's "all departments" stays.
+        assertThat(director.allDepartments()).isFalse();
         assertThat(director.coversEveryKnownDepartment()).isTrue();
         assertThat(admin.allDepartments()).isFalse();
         assertThat(admin.coversEveryKnownDepartment())
@@ -364,8 +379,80 @@ class EffectivePermissionsTest {
         assertThat(serologyEntry.coversEveryKnownDepartment()).isFalse();
         AccessContext directorEmptyCatalog = AccessContext.forUser(
                 UUID.randomUUID(), List.of(AccessContext.Grant.allDepartments(DIRECTOR)), DepartmentCatalog.EMPTY);
-        assertThat(directorEmptyCatalog.allDepartments()).isTrue();
-        assertThat(directorEmptyCatalog.canSeeDepartment(RESTRICTED)).isTrue();
+        assertThat(directorEmptyCatalog.allDepartments()).isFalse();
+        assertThat(directorEmptyCatalog.departmentIds()).isEmpty();
+        assertThat(directorEmptyCatalog.canSeeDepartment(RESTRICTED))
+                .as("a department the catalog does not know is sealed to the Director")
+                .isFalse();
+    }
+
+    // ---- the sealed tier (main-application plan M3.6, section 5a (e)) ----
+
+    /** A catalog in which the restricted department is also sealed. */
+    private static final DepartmentCatalog SEALED_CATALOG =
+            new DepartmentCatalog(Set.of(HAEM_CHEM, SEROLOGY, RESTRICTED), Set.of(RESTRICTED), Set.of(RESTRICTED));
+
+    private static AccessContext sealedUser(AccessContext.Grant... grants) {
+        return AccessContext.forUser(UUID.randomUUID(), List.of(grants), SEALED_CATALOG);
+    }
+
+    @Test
+    void noAllDepartmentsGrantCoversASealedDepartmentAndItIsUnknownToThem() {
+        for (AccessContext context : List.of(
+                sealedUser(AccessContext.Grant.allDepartments(DIRECTOR)),
+                sealedUser(AccessContext.Grant.allDepartments(ADMIN)),
+                sealedUser(AccessContext.Grant.allDepartments(ADMIN), AccessContext.Grant.allDepartments(DIRECTOR)))) {
+            assertThat(context.allDepartments()).isFalse();
+            assertThat(context.departmentIds()).containsExactlyInAnyOrder(HAEM_CHEM, SEROLOGY);
+            assertThat(context.permissionsIn(RESTRICTED)).isEmpty();
+            assertThat(context.canSeeDepartment(RESTRICTED)).isFalse();
+            assertThat(context.isWithheldByRestriction(RESTRICTED))
+                    .as("sealed: 404, never the 403 of a restricted department")
+                    .isFalse();
+            assertThat(context.knowsDepartment(RESTRICTED)).isFalse();
+        }
+        assertThat(sealedUser(AccessContext.Grant.allDepartments(DIRECTOR)).coversEveryKnownDepartment())
+                .as("\"all departments\" means every unsealed one")
+                .isTrue();
+    }
+
+    @Test
+    void aDepartmentGrantInASealedDepartmentReadsItAndTheDirectorsGrantAddsNothingThere() {
+        AccessContext head = sealedUser(AccessContext.Grant.inDepartment(RESTRICTED, LAB_HEAD));
+        AccessContext directorAndEntry = sealedUser(
+                AccessContext.Grant.allDepartments(DIRECTOR), AccessContext.Grant.inDepartment(RESTRICTED, DATA_ENTRY));
+
+        assertThat(head.permissionsIn(RESTRICTED)).isEqualTo(LAB_HEAD);
+        assertThat(head.departmentIds()).containsExactly(RESTRICTED);
+        assertThat(directorAndEntry.permissionsIn(RESTRICTED))
+                .as("only the department grant counts in a sealed department")
+                .isEqualTo(DATA_ENTRY);
+        assertThat(directorAndEntry.permissionsIn(SEROLOGY)).isEqualTo(DIRECTOR_IN_DEPARTMENT);
+        assertThat(directorAndEntry.departmentIds()).containsExactlyInAnyOrder(HAEM_CHEM, SEROLOGY, RESTRICTED);
+    }
+
+    @Test
+    void theCatalogRefusesASealedDepartmentThatIsNotRestrictedAndCountsAnUnknownOneAsSealed() {
+        assertThatThrownBy(() -> new DepartmentCatalog(Set.of(HAEM_CHEM, SEROLOGY), Set.of(), Set.of(SEROLOGY)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(SEALED_CATALOG.isSealed(RESTRICTED)).isTrue();
+        assertThat(SEALED_CATALOG.isSealed(SEROLOGY)).isFalse();
+        assertThat(SEALED_CATALOG.isSealed(UUID.randomUUID()))
+                .as("missing = sealed")
+                .isTrue();
+        assertThat(DepartmentCatalog.of(List.of(
+                                new DepartmentDirectory.Department(HAEM_CHEM, "haem-chem", "Haem/Chem", false, false),
+                                new DepartmentDirectory.Department(RESTRICTED, "sealedtest", "Sealed", true, true)))
+                        .sealed())
+                .containsExactly(RESTRICTED);
+    }
+
+    @Test
+    void aSystemScopeStillCoversAnUnknownDepartment() {
+        AccessContext system = AccessContextHolder.callInSystemScope("scope-test", AccessContextHolder::require);
+
+        assertThat(system.allDepartments()).isTrue();
+        assertThat(system.canSeeDepartment(UUID.randomUUID())).isTrue();
     }
 
     /** Privacy review S3b.1, finding 6: visibility comes from department-level permissions only. */
@@ -425,10 +512,12 @@ class EffectivePermissionsTest {
     // ---- main-application plan M3.4: the identified view off, DEPARTMENT_ONLY and USER_ADMIN ----
 
     /**
-     * No Lab head, Data entry or Senior scientist grant yields IDENTIFIED_VIEW in any department (the constant "off" of
-     * plan (e)), restricted or not, in the department's set, the union or the global set. Positive control: each grant
-     * really holds IDENTIFIED_VIEW, and the same grant's RESULT_VERIFY (Lab head, Senior scientist) or RESULT_ENTER
-     * (Data entry) does reach the department, so the absence is the switch, not a grant that passes nothing.
+     * No Lab head, Data entry or Senior scientist grant yields IDENTIFIED_VIEW in any department without the
+     * identified-view flag (M3.4's constant "off" of plan (e), the department's flag since M3.8; no department of
+     * {@code CATALOG} has it), restricted or not, in the department's set, the union or the global set. Positive
+     * control: each grant really holds IDENTIFIED_VIEW, and the same grant's RESULT_VERIFY (Lab head, Senior scientist)
+     * or RESULT_ENTER (Data entry) does reach the department, so the absence is the flag, not a grant that passes
+     * nothing.
      */
     @Test
     void noDepartmentRoleYieldsTheIdentifiedViewInAnyDepartment() {
@@ -482,15 +571,16 @@ class EffectivePermissionsTest {
                 .isFalse();
         AccessContext directorWithTheView =
                 user(AccessContext.Grant.allDepartments(withAlso(DIRECTOR, IDENTIFIED_VIEW)));
-        for (UUID department : List.of(HAEM_CHEM, SEROLOGY, RESTRICTED, UUID.randomUUID())) {
+        // M3.6: an unknown department is no longer covered by the Director (missing = sealed), so not in this loop.
+        for (UUID department : List.of(HAEM_CHEM, SEROLOGY, RESTRICTED)) {
             assertThat(directorWithTheView.permissionsIn(department)).isEqualTo(DIRECTOR_IN_DEPARTMENT);
         }
     }
 
     /**
-     * The DEPARTMENT_ONLY rule on its own, behind the identified-view switch (which is off, so it would hide a broken
-     * rule until M3.8): with the switch on, an all-departments grant still never gives IDENTIFIED_VIEW, while a
-     * department grant does (the positive control).
+     * The DEPARTMENT_ONLY rule on its own, apart from the department's identified-view flag (M3.8): with the view on
+     * ({@code usable(grant, true)}, as {@code SeparationOfDuties} reduces grants), an all-departments grant still never
+     * gives IDENTIFIED_VIEW, while a department grant does (the positive control); without it, neither does.
      */
     @Test
     void theDepartmentOnlyRuleHoldsOnItsOwnBehindTheSwitch() {
@@ -502,7 +592,7 @@ class EffectivePermissionsTest {
                 .as("positive control")
                 .containsExactlyInAnyOrder(RESULT_READ, IDENTIFIED_VIEW);
         assertThat(AccessContext.usable(AccessContext.Grant.inDepartment(SEROLOGY, withTheView)))
-                .as("the switch as shipped: off")
+                .as("a department without the flag (every shipped one)")
                 .containsExactly(RESULT_READ);
     }
 
@@ -593,10 +683,180 @@ class EffectivePermissionsTest {
         assertThat(CATALOG.isUnrestricted(SEROLOGY)).isTrue();
         assertThat(CATALOG.isUnrestricted(UUID.randomUUID())).isFalse();
         assertThat(DepartmentCatalog.of(List.of(
-                        new DepartmentDirectory.Department(HAEM_CHEM, "haem-chem", "Haem/Chem", false),
-                        new DepartmentDirectory.Department(RESTRICTED, "restricted-lab", "Restricted", true))))
+                        new DepartmentDirectory.Department(HAEM_CHEM, "haem-chem", "Haem/Chem", false, false),
+                        new DepartmentDirectory.Department(RESTRICTED, "restricted-lab", "Restricted", true, false))))
                 .isEqualTo(new DepartmentCatalog(Set.of(HAEM_CHEM, RESTRICTED), Set.of(RESTRICTED)));
         assertThat(CATALOG.toString()).doesNotContain(RESTRICTED.toString());
+    }
+
+    // ---- main-application plan M3.8: the identified view gate ----
+
+    /** A catalog in which Serology has the identified view switched on, and Haem/Chem and the restricted one do not. */
+    private static final DepartmentCatalog IDENTIFIED_CATALOG = new DepartmentCatalog(
+            Set.of(HAEM_CHEM, SEROLOGY, RESTRICTED), Set.of(RESTRICTED), Set.of(), Set.of(SEROLOGY));
+
+    private static AccessContext identifiedUser(AccessContext.Grant... grants) {
+        return AccessContext.forUser(UUID.randomUUID(), List.of(grants), IDENTIFIED_CATALOG);
+    }
+
+    /**
+     * {@code AccessContext.toString()} never names the identified view (unit M3-U3, review 1, finding 6): not for a Lab
+     * head who holds it in Serology (the flag on; the positive control: {@code permissions()} holds it), and not for a
+     * system scope, which holds it everywhere; the other permissions are still printed (the set is not simply empty).
+     */
+    @Test
+    void theContextsTextNeverNamesTheIdentifiedView() {
+        AccessContext labHead = identifiedUser(AccessContext.Grant.inDepartment(SEROLOGY, LAB_HEAD_ROLE));
+        assertThat(labHead.permissions())
+                .as("positive control: it holds the view")
+                .contains(IDENTIFIED_VIEW);
+        assertThat(labHead.toString())
+                .doesNotContain(IDENTIFIED_VIEW.name())
+                .contains(RESULT_READ.name())
+                .contains("departments=1");
+
+        AccessContextHolder.runInSystemScope("scope-test", () -> {
+            AccessContext system = AccessContextHolder.require();
+            assertThat(system.permissions())
+                    .as("positive control: the system scope holds it")
+                    .contains(IDENTIFIED_VIEW);
+            assertThat(system.toString()).doesNotContain(IDENTIFIED_VIEW.name()).contains(RESULT_READ.name());
+        });
+    }
+
+    /**
+     * {@code canSeeIdentified} is true only for a department grant holding IDENTIFIED_VIEW (Lab head, Data entry,
+     * Senior scientist) in a department with the flag, and there only: the same grant in Haem/Chem (no flag), the
+     * restricted department and an unknown department give nothing, and a department grant whose role does not hold
+     * the permission gives nothing in Serology either.
+     */
+    @Test
+    void theIdentifiedViewIsOpenOnlyToADepartmentGrantInADepartmentWithTheFlag() {
+        for (Set<Permission> role : List.of(LAB_HEAD_ROLE, DATA_ENTRY_ROLE, SENIOR_SCIENTIST_ROLE)) {
+            AccessContext context = identifiedUser(
+                    AccessContext.Grant.inDepartment(SEROLOGY, role),
+                    AccessContext.Grant.inDepartment(HAEM_CHEM, role),
+                    AccessContext.Grant.inDepartment(RESTRICTED, role));
+
+            assertThat(context.canSeeIdentified(SEROLOGY)).as("the flag is on").isTrue();
+            assertThat(context.hasPermission(SEROLOGY, IDENTIFIED_VIEW)).isTrue();
+            assertThat(context.permissionsIn(SEROLOGY)).contains(IDENTIFIED_VIEW);
+            for (UUID without : List.of(HAEM_CHEM, RESTRICTED, UUID.randomUUID())) {
+                assertThat(context.canSeeIdentified(without)).as("no flag").isFalse();
+                assertThat(context.permissionsIn(without)).doesNotContain(IDENTIFIED_VIEW);
+            }
+            assertThat(context.hasGlobalPermission(IDENTIFIED_VIEW)).isFalse();
+        }
+        AccessContext viewer =
+                identifiedUser(AccessContext.Grant.inDepartment(SEROLOGY, EnumSet.of(Permission.DASHBOARD_READ)));
+        assertThat(viewer.hasPermission(SEROLOGY, Permission.DASHBOARD_READ))
+                .as("positive control")
+                .isTrue();
+        assertThat(viewer.canSeeIdentified(SEROLOGY))
+                .as("a role without the permission")
+                .isFalse();
+    }
+
+    /**
+     * The Director and the Admin never have it, also where the flag is on, also with a role that holds it.
+     * Positive control: they do read Serology.
+     */
+    @Test
+    void theDirectorAndTheAdminNeverHaveTheIdentifiedViewEvenWhereTheFlagIsOn() {
+        for (AccessContext context : List.of(
+                identifiedUser(AccessContext.Grant.allDepartments(DIRECTOR)),
+                identifiedUser(AccessContext.Grant.allDepartments(ADMIN)),
+                identifiedUser(AccessContext.Grant.allDepartments(withAlso(DIRECTOR, IDENTIFIED_VIEW))))) {
+            assertThat(context.hasPermission(SEROLOGY, RESULT_READ))
+                    .as("positive control")
+                    .isTrue();
+            assertThat(context.canSeeIdentified(SEROLOGY)).isFalse();
+            assertThat(context.permissionsIn(SEROLOGY)).doesNotContain(IDENTIFIED_VIEW);
+            assertThat(context.permissions()).doesNotContain(IDENTIFIED_VIEW);
+        }
+    }
+
+    /**
+     * A department task never holds it (DEPARTMENT_LEVEL), and a system scope, which holds every department-level
+     * permission including IDENTIFIED_VIEW (the positive control: {@code hasPermission} is true), is still refused:
+     * it is no person (Amendment 23, decision 7). Neither has a catalog with the flag; the scope decides first.
+     *
+     * <p>Why the positive control is not a way to the view (unit M3-U3, review 1, finding 3): the gate,
+     * {@code IdentifiedViewGate} through {@code canSeeIdentified}, is the only door. {@code DataAccessArchitectureTest}
+     * forbids every production class outside the identity module to read the constant {@code Permission.IDENTIFIED_VIEW}
+     * (so no {@code hasPermission(dept, IDENTIFIED_VIEW)} or {@code permissionsIn(...).contains(IDENTIFIED_VIEW)} can be
+     * written there) and forbids any {@code @PreAuthorize} or {@code @PostAuthorize} expression in production code to
+     * name it, while only allow-listed classes (none yet) may ask the gate. So the system scope's holding is reachable
+     * from no screen; this test may read the constant because tests are outside that rule.
+     */
+    @Test
+    void aTaskScopeAndASystemScopeNeverHaveTheIdentifiedView() {
+        assertThat(AccessContextHolder.callInDepartmentTask(
+                        SEROLOGY,
+                        "scope-test",
+                        Permission.DEPARTMENT_LEVEL,
+                        () -> AccessContextHolder.require().canSeeIdentified(SEROLOGY)))
+                .isFalse();
+        AccessContextHolder.runInSystemScope("scope-test", () -> {
+            AccessContext system = AccessContextHolder.require();
+            assertThat(system.hasPermission(SEROLOGY, IDENTIFIED_VIEW))
+                    .as("positive control: the system scope holds it")
+                    .isTrue();
+            assertThat(system.canSeeIdentified(SEROLOGY)).isFalse();
+        });
+    }
+
+    /**
+     * As shipped (no department with the flag), M3.4's "off" holds through the flag: a Lab head grant in Serology
+     * gives nothing. The catalog reads the flag from the directory, refuses it for a department it does not list, and
+     * counts an unknown department as off.
+     */
+    @Test
+    void withoutTheFlagNoGrantHasItAndTheCatalogReadsTheFlag() {
+        AccessContext shipped = user(AccessContext.Grant.inDepartment(SEROLOGY, LAB_HEAD_ROLE));
+        assertThat(shipped.canSeeIdentified(SEROLOGY)).isFalse();
+        assertThat(shipped.permissionsIn(SEROLOGY)).isEqualTo(LAB_HEAD);
+
+        assertThat(IDENTIFIED_CATALOG.hasIdentifiedView(SEROLOGY)).isTrue();
+        assertThat(IDENTIFIED_CATALOG.hasIdentifiedView(HAEM_CHEM)).isFalse();
+        assertThat(IDENTIFIED_CATALOG.hasIdentifiedView(UUID.randomUUID())).isFalse();
+        assertThat(CATALOG.hasIdentifiedView(SEROLOGY)).isFalse();
+        assertThat(DepartmentCatalog.of(List.of(
+                                new DepartmentDirectory.Department(HAEM_CHEM, "haem-chem", "Haem/Chem", false, false),
+                                new DepartmentDirectory.Department(
+                                        SEROLOGY, "identtest", "Identified", false, false, true)))
+                        .identifiedView())
+                .containsExactly(SEROLOGY);
+        assertThatThrownBy(() -> new DepartmentCatalog(Set.of(HAEM_CHEM), Set.of(), Set.of(), Set.of(SEROLOGY)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /**
+     * The identified-view flag touches IDENTIFIED_VIEW alone (Errata 2 to section 5a, H5 Old (2); stage 5's import
+     * permissions share DEPARTMENT_ONLY with it): a Senior scientist holds both import permissions in a department with
+     * the view off (Haem/Chem in this catalog) exactly as in one with it on (Serology), and Data entry its IMPORT_LOAD;
+     * only IDENTIFIED_VIEW differs between the two departments.
+     */
+    @Test
+    void theIdentifiedViewFlagLeavesTheImportPermissionsAlone() {
+        AccessContext seniorOff = identifiedUser(AccessContext.Grant.inDepartment(HAEM_CHEM, SENIOR_SCIENTIST_ROLE));
+        AccessContext seniorOn = identifiedUser(AccessContext.Grant.inDepartment(SEROLOGY, SENIOR_SCIENTIST_ROLE));
+
+        assertThat(seniorOff.permissionsIn(HAEM_CHEM))
+                .as("the view off: the Senior scientist's set, both import permissions included")
+                .isEqualTo(PermissionMatrixTest.SENIOR_SCIENTIST)
+                .contains(IMPORT_LOAD, IMPORT_ACCEPT)
+                .doesNotContain(IDENTIFIED_VIEW);
+        Set<Permission> withTheView = EnumSet.copyOf(PermissionMatrixTest.SENIOR_SCIENTIST);
+        withTheView.add(IDENTIFIED_VIEW);
+        assertThat(seniorOn.permissionsIn(SEROLOGY))
+                .as("the view on: the same set and the view")
+                .isEqualTo(withTheView);
+        assertThat(identifiedUser(AccessContext.Grant.inDepartment(HAEM_CHEM, DATA_ENTRY_ROLE))
+                        .permissionsIn(HAEM_CHEM))
+                .as("Data entry, the view off")
+                .isEqualTo(DATA_ENTRY)
+                .contains(IMPORT_LOAD);
     }
 
     private static AccessContext user(AccessContext.Grant... grants) {

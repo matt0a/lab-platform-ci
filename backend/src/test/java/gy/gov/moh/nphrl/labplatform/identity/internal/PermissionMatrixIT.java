@@ -31,7 +31,8 @@ import org.springframework.transaction.annotation.Transactional;
  * {@code create_import_batch_and_row}) must equal plan §2.4 with main-application plan M3.4 and stage 5's S5.3
  * exactly: no missing grant, no extra grant, no extra permission or role. The expected matrix is written out here
  * independently of the migrations. It is the matrix as stored: the three department roles hold IDENTIFIED_VIEW, which
- * the access context switches off until M3.8 ({@code EffectivePermissionsTest}, {@code MeEndpointIT}).
+ * the access context gives only where the department switches the identified view on, which no shipped department
+ * does (M3.8; {@code EffectivePermissionsTest}, {@code MeEndpointIT}, {@code IdentifiedViewIT}).
  */
 @DataJpaTest
 @Import(TestcontainersConfiguration.class)

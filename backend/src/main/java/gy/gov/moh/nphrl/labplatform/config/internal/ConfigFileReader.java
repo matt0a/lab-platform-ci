@@ -501,6 +501,8 @@ final class ConfigFileReader {
                         "Department sensitivity must be \"standard\" or \"sensitive\": " + path + ".");
         };
         boolean restricted = restricted(root, path);
+        boolean sealed = sealed(root, restricted, path);
+        boolean identifiedView = identifiedView(root, path);
         boolean hubPanel = optionalFlag(root, "hubPanel", true, path);
         boolean facilityRequired = optionalFlag(root, "facilityRequired", false, path);
         JsonNode tests = root.path("tests");
@@ -521,6 +523,8 @@ final class ConfigFileReader {
                 name,
                 sensitivity,
                 restricted,
+                sealed,
+                identifiedView,
                 hubPanel,
                 facilityRequired,
                 testFiles,
@@ -539,6 +543,38 @@ final class ConfigFileReader {
                     "Department file needs \"restricted\": true or false (a JSON boolean): " + path + ".");
         }
         return restricted.booleanValue();
+    }
+
+    /**
+     * The required {@code sealed} flag (main-application plan M3.6): a JSON boolean, as {@code restricted}. A sealed
+     * department must also be restricted (the CHECK of migration add_department_sealed), so {@code true} without
+     * {@code "restricted": true} stops startup with its own message rather than a database error.
+     */
+    private static boolean sealed(JsonNode root, boolean restricted, String path) {
+        JsonNode sealed = root.get("sealed");
+        if (sealed == null || !sealed.isBoolean()) {
+            throw new ConfigLoadException(
+                    "Department file needs \"sealed\": true or false (a JSON boolean): " + path + ".");
+        }
+        if (sealed.booleanValue() && !restricted) {
+            throw new ConfigLoadException(
+                    "A sealed department must also be restricted (\"restricted\": true): " + path + ".");
+        }
+        return sealed.booleanValue();
+    }
+
+    /**
+     * The required {@code identifiedView} flag (main-application plan M3.8, D139): a JSON boolean, as {@code restricted}
+     * and {@code sealed}. Missing, null or any other type stops startup, so the identified view is never switched on or
+     * left in doubt by a typo.
+     */
+    private static boolean identifiedView(JsonNode root, String path) {
+        JsonNode identifiedView = root.get("identifiedView");
+        if (identifiedView == null || !identifiedView.isBoolean()) {
+            throw new ConfigLoadException(
+                    "Department file needs \"identifiedView\": true or false (a JSON boolean): " + path + ".");
+        }
+        return identifiedView.booleanValue();
     }
 
     /**

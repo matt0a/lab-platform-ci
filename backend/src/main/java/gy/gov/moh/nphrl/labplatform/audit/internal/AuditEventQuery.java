@@ -48,8 +48,10 @@ record AuditEventQuery(UUID departmentId, AuditAction action, Instant from, Inst
     private static final Pattern DATE = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
 
     /**
-     * @param departmentsByCode every department (code to id), restricted ones included: holders of {@code AUDIT_READ}
-     *     read every department's audit rows (D55)
+     * @param departmentsByCode every department a reader may name (code to id), restricted ones included: holders of
+     *     {@code AUDIT_READ} read every unsealed department's audit rows (D55). Sealed departments, and departments the
+     *     reader's catalog does not know, are not in it (main-application plan M3.7), so their code is refused like a
+     *     code that does not exist
      * @param page the removed page-number parameter as received (null when not sent): refused when sent, with any value
      *     ({@link KeysetCursor#refuseOffsetPage}; M1.19)
      * @param cursor a cursor from {@code nextCursor} or {@code previousCursor}; blank for none (the first page)

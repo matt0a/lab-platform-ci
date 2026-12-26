@@ -31,8 +31,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 /**
  * The export SQL's department scoping under the effective-permissions model (plan S3b.1, privacy review finding 5),
  * without a database: the {@code allowed} list bound to every statement is the Admin's explicit list of the
- * departments it covers (never "every department"), a restricted department is refused before any SQL, and only a
- * context covering every department (the Director) reads the department list. The SQL itself is proven against
+ * departments it covers (never "every department"), a restricted department is refused before any SQL, and the
+ * Director too binds an explicit list (main-application plan M3.6: only a system scope reads the department list; the
+ * older Director case below still passes because its list holds the same three departments). The SQL is proven against
  * PostgreSQL in {@code ExportsIT} and {@code RestrictedDepartmentAccessIT}.
  */
 class ExportJdbcScopingTest {
@@ -124,6 +125,31 @@ class ExportJdbcScopingTest {
                 CATALOG);
 
         assertThat(allowedFor(mixed, RESTRICTED)).containsExactlyInAnyOrder(HAEM_CHEM, SEROLOGY, RESTRICTED);
+        verify(jdbc, never()).sql("SELECT id FROM department");
+    }
+
+    /**
+     * Main-application plan M3.6: the Director binds the explicit list of every unsealed catalog department, never the
+     * department list (only a system scope reads it), and is refused a sealed department before any SQL. Positive
+     * control: the sealed department's own grant binds it.
+     */
+    @Test
+    void theDirectorBindsTheExplicitListOfTheUnsealedDepartmentsAndIsRefusedASealedOneBeforeAnySql() {
+        DepartmentCatalog sealedCatalog =
+                new DepartmentCatalog(Set.of(HAEM_CHEM, SEROLOGY, RESTRICTED), Set.of(RESTRICTED), Set.of(RESTRICTED));
+        AccessContext director = user(DIRECTOR, sealedCatalog);
+
+        assertThatThrownBy(() -> within(director, () -> exportJdbc.count(RESTRICTED, Instant.EPOCH, Instant.now())))
+                .isInstanceOf(AccessDeniedException.class);
+        verify(jdbc, never()).sql(anyString());
+
+        stubStatements();
+        assertThat(allowedFor(director, HAEM_CHEM)).containsExactlyInAnyOrder(HAEM_CHEM, SEROLOGY);
+        AccessContext sealedHead = AccessContext.forUser(
+                UUID.randomUUID(),
+                List.of(AccessContext.Grant.inDepartment(RESTRICTED, EnumSet.of(Permission.RESULT_READ))),
+                sealedCatalog);
+        assertThat(allowedFor(sealedHead, RESTRICTED)).containsExactly(RESTRICTED);
         verify(jdbc, never()).sql("SELECT id FROM department");
     }
 

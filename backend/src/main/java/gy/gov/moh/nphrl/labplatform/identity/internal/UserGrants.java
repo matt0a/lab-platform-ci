@@ -39,9 +39,10 @@ public record UserGrants(UUID userId, String username, String displayName, boole
     /**
      * Union of the permission codes of all grants as stored, sorted: BEFORE scoping. It ignores what a grant can give
      * (a department grant's {@code USER_ADMIN}, an all-departments grant's {@code IDENTIFIED_VIEW}), the
-     * separation-of-duties rules and the identified-view switch, all of which {@link #toAccessContext} applies. So it
-     * holds what M3.4 and M3.5 withhold (privacy review of unit M3-U2, P3). <strong>It must never feed a response, a
-     * claim or an access check</strong>; only the effective context does. Tests use it to see the stored rows.
+     * separation-of-duties rules and each department's identified-view flag (M3.8), all of which
+     * {@link #toAccessContext} applies. So it holds what M3.4, M3.5 and M3.8 withhold (privacy review of unit M3-U2,
+     * P3). <strong>It must never feed a response, a claim or an access check</strong>; only the effective context does.
+     * Tests use it to see the stored rows.
      */
     public Set<String> grantedCodesBeforeScoping() {
         return grants.stream()

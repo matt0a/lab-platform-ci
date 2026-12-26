@@ -12,7 +12,7 @@ import {
 } from '@/components/ui/table'
 import { formatDateTime } from '@/lib/format'
 
-import { actionText, entityText } from './auditDisplay'
+import { ACTOR_KIND_LABELS, actionText, entityText } from './auditDisplay'
 
 interface AuditTableProps {
   events: readonly AuditEvent[]
@@ -36,8 +36,9 @@ function missing(words: string) {
 
 /**
  * One page of the audit log (plan S3.5, ui-standards "Tables"): when, who
- * (role login, or "System" for automatic work), what, the kind of record and
- * the department. Metadata only: the API never returns changed values or
+ * (role login; "System" for automatic work; "User not shown" for a user this
+ * reader may not see named, M3.7a), what, the kind of record and the
+ * department. Metadata only: the API never returns changed values or
  * record ids, so none can appear here.
  */
 export function AuditTable({ events, caption, first }: AuditTableProps) {
@@ -62,7 +63,11 @@ export function AuditTable({ events, caption, first }: AuditTableProps) {
               {formatDateTime(event.occurredAt)}
             </TableHead>
             <TableCell className="whitespace-nowrap">
-              {event.actor ?? <span className="text-muted">System</span>}
+              {event.actorKind === 'USER' ? (
+                event.actor
+              ) : (
+                <span className="text-muted">{ACTOR_KIND_LABELS[event.actorKind]}</span>
+              )}
             </TableCell>
             <TableCell>{actionText(event.action)}</TableCell>
             <TableCell className="whitespace-nowrap">{entityText(event.entityType)}</TableCell>

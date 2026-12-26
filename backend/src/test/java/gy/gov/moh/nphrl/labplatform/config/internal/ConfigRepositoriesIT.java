@@ -120,8 +120,8 @@ class ConfigRepositoriesIT {
 
     @Test
     void departmentIsSavedWithAUuidV7AndReloaded() {
-        Department saved =
-                departments.saveAndFlush(new Department("microbiology", "Microbiology", Sensitivity.SENSITIVE, true));
+        Department saved = departments.saveAndFlush(
+                new Department("microbiology", "Microbiology", Sensitivity.SENSITIVE, true, false));
         entityManager.clear();
 
         Department reloaded = departments.findById(saved.getId()).orElseThrow();
@@ -129,6 +129,7 @@ class ConfigRepositoriesIT {
         assertThat(reloaded.getCode()).isEqualTo("microbiology");
         assertThat(reloaded.getSensitivity()).isEqualTo(Sensitivity.SENSITIVE);
         assertThat(reloaded.isRestricted()).isTrue();
+        assertThat(reloaded.isSealed()).isFalse();
         assertThat(reloaded.getVersion()).isZero();
     }
 
@@ -137,7 +138,7 @@ class ConfigRepositoriesIT {
         Department haem = departments.findById(haemChem).orElseThrow();
         long before = haem.getVersion();
 
-        haem.update("Haematology and Chemistry", Sensitivity.STANDARD, false);
+        haem.update("Haematology and Chemistry", Sensitivity.STANDARD, false, false, false);
         departments.saveAndFlush(haem);
         entityManager.clear();
 
@@ -428,15 +429,17 @@ class ConfigRepositoriesIT {
     void departmentCodeAndSensitivityAreChecked() {
         assertViolates(
                 "department_code_format_check",
-                () -> departments.saveAndFlush(new Department("Haem Chem", "Haem/Chem", Sensitivity.STANDARD, false)));
+                () -> departments.saveAndFlush(
+                        new Department("Haem Chem", "Haem/Chem", Sensitivity.STANDARD, false, false)));
     }
 
     @Test
     void unknownSensitivityIsRejected() {
         assertViolates(
                 "department_sensitivity_check",
-                () -> jdbc.sql("INSERT INTO department (id, code, name, sensitivity, restricted)"
-                                + " VALUES (:id, 'hla', 'HLA', 'secret', false)")
+                () -> jdbc.sql("INSERT INTO department"
+                                + " (id, code, name, sensitivity, restricted, sealed, identified_view)"
+                                + " VALUES (:id, 'hla', 'HLA', 'secret', false, false, false)")
                         .param("id", UUID.randomUUID())
                         .update());
     }
@@ -453,12 +456,97 @@ class ConfigRepositoriesIT {
                         .update());
     }
 
+    /**
+     * Migration add_department_sealed drops the default after filling the existing rows: every new department states
+     * whether it is sealed.
+     */
+    @Test
+    void aDepartmentWithoutTheSealedFlagIsRejected() {
+        // PostgreSQL names the column of a NOT NULL violation: null value in column "sealed".
+        assertViolates(
+                "sealed",
+                () -> jdbc.sql("INSERT INTO department (id, code, name, sensitivity, restricted)"
+                                + " VALUES (:id, 'hla', 'HLA', 'SENSITIVE', true)")
+                        .param("id", UUID.randomUUID())
+                        .update());
+    }
+
+    /**
+     * Migration add_department_sealed: a sealed department is also restricted. The entity refuses it first (no
+     * database call); the violation comes last, because it aborts this test's transaction.
+     */
+    @Test
+    void aSealedDepartmentMustBeRestricted() {
+        assertThatThrownBy(() -> new Department("hla", "HLA", Sensitivity.SENSITIVE, false, true))
+                .as("the entity refuses it before the database does")
+                .isInstanceOf(IllegalArgumentException.class);
+        assertViolates(
+                "department_sealed_is_restricted",
+                () -> jdbc.sql("INSERT INTO department"
+                                + " (id, code, name, sensitivity, restricted, sealed, identified_view)"
+                                + " VALUES (:id, 'hla', 'HLA', 'SENSITIVE', false, true, false)")
+                        .param("id", UUID.randomUUID())
+                        .update());
+    }
+
+    /**
+     * The identified-view migration (working name M3.8) drops its default after filling the existing rows: every new
+     * department states whether the identified view is switched on.
+     */
+    @Test
+    void aDepartmentWithoutTheIdentifiedViewFlagIsRejected() {
+        // PostgreSQL names the column of a NOT NULL violation: null value in column "identified_view".
+        assertViolates(
+                "identified_view",
+                () -> jdbc.sql("INSERT INTO department (id, code, name, sensitivity, restricted, sealed)"
+                                + " VALUES (:id, 'hla', 'HLA', 'SENSITIVE', false, false)")
+                        .param("id", UUID.randomUUID())
+                        .update());
+    }
+
+    /** M3.8: the flag is saved and reloaded; the seeded departments have it off (the migration's fill). */
+    @Test
+    void theIdentifiedViewFlagIsSavedAndReloadedAndOffForTheSeededDepartments() {
+        Department saved = departments.saveAndFlush(
+                new Department("identtest", "Identified fixture", Sensitivity.SENSITIVE, false, false, true));
+        entityManager.clear();
+
+        assertThat(departments.findById(saved.getId()).orElseThrow().isIdentifiedView())
+                .isTrue();
+        assertThat(departments
+                        .findByCode(SeededDepartments.HAEM_CHEM_CODE)
+                        .orElseThrow()
+                        .isIdentifiedView())
+                .isFalse();
+        assertThat(departments
+                        .findByCode(SeededDepartments.SEROLOGY_CODE)
+                        .orElseThrow()
+                        .isIdentifiedView())
+                .isFalse();
+        assertThat(departments
+                        .findByCode(SeededDepartments.MICRO_CODE)
+                        .orElseThrow()
+                        .isIdentifiedView())
+                .isFalse();
+    }
+
+    /** The positive control of the case above, in its own transaction: a sealed, restricted department is saved. */
+    @Test
+    void aSealedRestrictedDepartmentIsSavedAndReloaded() {
+        Department sealed = departments.saveAndFlush(new Department("hla", "HLA", Sensitivity.SENSITIVE, true, true));
+        entityManager.clear();
+
+        Department reloaded = departments.findById(sealed.getId()).orElseThrow();
+        assertThat(reloaded.isRestricted()).isTrue();
+        assertThat(reloaded.isSealed()).isTrue();
+    }
+
     @Test
     void duplicateDepartmentCodeIsRejected() {
         assertViolates(
                 "department_code_key",
                 () -> departments.saveAndFlush(
-                        new Department("serology", "Serology again", Sensitivity.STANDARD, false)));
+                        new Department("serology", "Serology again", Sensitivity.STANDARD, false, false)));
     }
 
     @Test

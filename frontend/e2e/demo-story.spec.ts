@@ -377,6 +377,11 @@ interface Notification {
   subject: { type: string; runId: string | null; resultId: string | null }
 }
 
+/**
+ * An audit row as this story reads it. Here `actor !== null` means "a user acted": true for the story, whose seed has
+ * no sealed department, so no row is `WITHHELD` (main-application plan M3.7a; the API's `actorKind` tells the three
+ * kinds apart elsewhere).
+ */
 interface AuditRow {
   actor: string | null
   action: string

@@ -1,13 +1,16 @@
 package gy.gov.moh.nphrl.labplatform.audit.internal;
 
+import gy.gov.moh.nphrl.labplatform.identity.AccessContext;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
 import gy.gov.moh.nphrl.labplatform.identity.DepartmentDirectory;
+import gy.gov.moh.nphrl.labplatform.identity.DepartmentFilter;
 import gy.gov.moh.nphrl.labplatform.identity.Permission;
 import gy.gov.moh.nphrl.labplatform.identity.UserLogins;
 import gy.gov.moh.nphrl.labplatform.shared.KeysetCursor;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -27,17 +30,39 @@ import org.springframework.transaction.annotation.Transactional;
  * The audit log page (plan S3.5, D55): the only production reader of {@code audit_event} (allow-listed in
  * {@code DataAccessArchitectureTest}).
  *
- * <p><b>Who.</b> Holders of {@code AUDIT_READ} through an all-departments grant (the Admin and the Director),
+ * <p><b>Who.</b> Holders of {@code AUDIT_READ} through an all-departments grant (today the Admin and the Director;
+ * the reader is decided by the permission, never by the role, so a later role that holds it reads the same page),
  * checked first with {@code AccessContext.requireGlobalPermission}: a department grant never gives it, and it is not
- * narrowed by restricted departments, so holders read every department's rows, Microbiology and other restricted
- * departments included, and the rows that belong to no department. The audit table has no department filter, by
- * design (S1.6).
+ * narrowed by restricted departments, so holders read every unsealed department's rows, Microbiology and other
+ * restricted departments included, and the rows that belong to no department. The audit table has no department
+ * filter, by design (S1.6). Every holder sees the same departments (decision D321: there is no quality assurance role;
+ * quality assurance staff who read the audit log hold the Admin role); a reading ever narrowed per department would
+ * change {@link #visibleDepartments}'s input, not the queries.
  *
  * <p><b>What.</b> Metadata only: time, the actor's role login, action, entity type and department. The {@code diff},
  * entity ids and event ids are never returned, so no value, patient code or accession number can reach the page. A
  * cursor ({@code nextCursor}, {@code previousCursor}) carries the audit row's own id: a key generated for the audit row
  * (a UUIDv7, random apart from its time), not the entity id or the event id, and accepted by no endpoint (M1-U5 privacy
  * review, note 1).
+ *
+ * <p><b>Sealed departments</b> (main-application plan M3.7, erratum F2; an exception to D55 that decision row 15 must
+ * confirm before any department is sealed). For every reader, the Admin and the Director alike, the page names only
+ * the departments the reader's catalog knows and that are not sealed (in the catalog and in the table): a sealed
+ * department, or one the catalog does not know yet (counted as sealed), is not offered for the filter, its code is
+ * refused like a code that does not exist (400), and its rows are neither listed nor counted. Without a department
+ * filter the queries themselves carry {@code (department_id IS NULL OR department_id IN (:visible))}, the count in the
+ * same query, so a total counts exactly the rows a reader can page through and a cursor is made only from a returned,
+ * visible row. Rows of no department stay listed, except those whose actor's login the reader is not shown (unit
+ * M3-U3, review 1, finding 1): such a row (a sealed department's staff member's refused accession lookup, from M3.10
+ * their sign-ins) would tell every reader that a sealed department exists and when its staff work, so it is neither
+ * listed nor counted, by a second predicate in the same eight queries,
+ * {@code (department_id IS NOT NULL OR actor_id IS NULL OR actor_id NOT IN (:withheld))}, with {@code :withheld} read
+ * once per request from {@link UserLogins#withheldUsers}. These rows stay in the table but have no reader in the
+ * application until decision row 15 names one (register item 138); meanwhile decision D318's ground that each timed
+ * look-up attempt writes an audit entry does not hold for staff granted only in a sealed department, since nobody can
+ * read those entries here. An actor whose login {@link UserLogins} leaves out, on a row
+ * that is still listed (one with a visible department, for example written before the user's grants moved to a sealed
+ * department), is shown as {@code WITHHELD} (M3.7a), with no login and never by id.
  */
 @Service
 class AuditEventService {
@@ -76,8 +101,14 @@ class AuditEventService {
     @Transactional(readOnly = true)
     public AuditEventPageResponse list(
             String department, String action, String from, String to, String page, String cursor) {
-        AccessContextHolder.require().requireGlobalPermission(Permission.AUDIT_READ);
-        List<DepartmentDirectory.Department> all = departments.findAll();
+        AccessContext access = AccessContextHolder.require();
+        access.requireGlobalPermission(Permission.AUDIT_READ);
+        // M3.7 (erratum F2): only departments the reader's catalog knows and that are not sealed, in the catalog and in
+        // the table alike, are named, offered or listed; the rest is unknown to the page (its code a 400).
+        Set<UUID> catalogUnsealed = access.catalogDepartmentsNotSealed();
+        List<DepartmentDirectory.Department> all = departments.findAll().stream()
+                .filter(each -> !each.sealed() && catalogUnsealed.contains(each.id()))
+                .toList();
         Map<String, UUID> byCode = new HashMap<>();
         Map<UUID, AuditEventResponse.Department> byId = new HashMap<>();
         for (DepartmentDirectory.Department each : all) {
@@ -85,11 +116,16 @@ class AuditEventService {
             byId.put(each.id(), new AuditEventResponse.Department(each.code(), each.name()));
         }
         AuditEventQuery query = AuditEventQuery.parse(department, action, from, to, page, cursor, byCode);
+        // Unit M3-U3, review 1, finding 1: the users whose login this reader is not shown, read once per request and
+        // bound to every query without a department filter, so their rows of no department are neither listed nor
+        // counted (a row of no department carrying such a user would otherwise say a sealed department has staff).
         Filter filter = new Filter(
                 query.departmentId(),
                 query.action() == null ? null : query.action().name(),
                 query.from() == null ? OPEN_FROM : query.from(),
-                query.to() == null ? OPEN_TO : query.to());
+                query.to() == null ? OPEN_TO : query.to(),
+                visibleDepartments(byId.keySet()),
+                query.departmentId() == null ? withheldActors(logins.withheldUsers()) : Set.of(NO_USER));
 
         List<AuditEvent> rows;
         long totalItems;
@@ -103,18 +139,18 @@ class AuditEventService {
             nextCursor = !rows.isEmpty() && found.hasNext() ? text(afterRow(rows.getLast())) : null;
             previousCursor = null;
         } else {
-            Window<AuditEvent> window = scroll(filter, query.cursor(), AuditEventQuery.PAGE_SIZE);
-            rows = window.getContent();
+            Rows read = scroll(filter, query.cursor(), AuditEventQuery.PAGE_SIZE);
+            rows = read.rows();
             totalItems = count(filter);
             if (rows.isEmpty()) {
                 nextCursor = null;
                 previousCursor = null;
             } else if (query.cursor().direction() == KeysetCursor.Direction.AFTER) {
-                // Window.hasNext() is "more rows in the reading direction" (Spring Data reads limit + 1).
-                nextCursor = window.hasNext() ? text(afterRow(rows.getLast())) : null;
+                // more is "more rows in the reading direction" (limit + 1 rows are read).
+                nextCursor = read.more() ? text(afterRow(rows.getLast())) : null;
                 previousCursor = anyBeyond(filter, beforeRow(rows.getFirst()));
             } else {
-                previousCursor = window.hasNext() ? text(beforeRow(rows.getFirst())) : null;
+                previousCursor = read.more() ? text(beforeRow(rows.getFirst())) : null;
                 nextCursor = anyBeyond(filter, afterRow(rows.getLast()));
             }
         }
@@ -125,12 +161,20 @@ class AuditEventService {
                 .collect(Collectors.toSet());
         Map<UUID, String> actors = logins.loginsOf(actorIds);
         List<AuditEventResponse> items = rows.stream()
-                .map(event -> new AuditEventResponse(
-                        event.getOccurredAt(),
-                        event.getActorId() == null ? null : login(actors, event.getActorId()),
-                        event.getAction(),
-                        event.getEntityType(),
-                        event.getDepartmentId() == null ? null : department(byId, event.getDepartmentId())))
+                .map(event -> {
+                    // M3.7a: who acted in one of three kinds. A login UserLogins leaves out (a user granted only in
+                    // sealed departments, M3.7) is WITHHELD: no login and no id, never shown as a system action.
+                    AuditEventResponse.Actor actor = AuditEventResponse.actorOf(
+                            event.getActorId() != null,
+                            event.getActorId() == null ? null : actors.get(event.getActorId()));
+                    return new AuditEventResponse(
+                            event.getOccurredAt(),
+                            actor.login(),
+                            actor.kind(),
+                            event.getAction(),
+                            event.getEntityType(),
+                            event.getDepartmentId() == null ? null : department(byId, event.getDepartmentId()));
+                })
                 .toList();
         return new AuditEventPageResponse(
                 items,
@@ -146,21 +190,56 @@ class AuditEventService {
      * read below runs the repository query of their combination: one query per combination, so each keeps its own plan
      * and index (S3.5).
      *
-     * @param departmentId null for every department and the rows of none
+     * @param departmentId null for every visible department and the rows of none
      * @param action null for every action
+     * @param visible the departments whose rows may be listed when no department is asked for ({@link
+     *     #visibleDepartments}); never empty
+     * @param withheld the users whose rows of no department are left out when no department is asked for ({@link
+     *     #withheldActors}); never empty
      */
-    private record Filter(UUID departmentId, String action, Instant from, Instant to) {
+    private record Filter(
+            UUID departmentId, String action, Instant from, Instant to, Set<UUID> visible, Set<UUID> withheld) {
 
         Filter within(Instant narrowedFrom, Instant narrowedTo) {
-            return new Filter(departmentId, action, narrowedFrom, narrowedTo);
+            return new Filter(departmentId, action, narrowedFrom, narrowedTo, visible, withheld);
         }
+    }
+
+    /**
+     * An id no user has (users get random UUIDv7 ids), so the withheld set is never empty and no query binds an empty
+     * {@code NOT IN ()}.
+     */
+    static final UUID NO_USER = new UUID(0L, 0L);
+
+    /**
+     * The users whose rows of no department the page leaves out (unit M3-U3, review 1, finding 1): {@code withheld}, the
+     * users whose login the reader is not shown ({@link UserLogins#withheldUsers}), plus {@link #NO_USER}, so the set is
+     * never empty. Rows with no actor (system actions) are kept by their own branch ({@code actor_id IS NULL}).
+     */
+    static Set<UUID> withheldActors(Set<UUID> withheld) {
+        Set<UUID> actors = new HashSet<>(withheld);
+        actors.add(NO_USER);
+        return Set.copyOf(actors);
+    }
+
+    /**
+     * The departments whose rows the page may list (main-application plan M3.7, erratum F2): {@code listed}, the
+     * departments the reader's catalog knows and that are not sealed, plus {@link DepartmentFilter#NO_DEPARTMENT}, so
+     * the set is never empty and no query binds an empty {@code IN ()} (an id no department has, so it matches nothing).
+     * Rows of no department are listed by their own branch ({@code department_id IS NULL}).
+     */
+    static Set<UUID> visibleDepartments(Set<UUID> listed) {
+        Set<UUID> visible = new HashSet<>(listed);
+        visible.add(DepartmentFilter.NO_DEPARTMENT);
+        return Set.copyOf(visible);
     }
 
     private Page<AuditEvent> filterPage(Filter filter, PageRequest request) {
         if (filter.departmentId() == null) {
             return filter.action() == null
-                    ? events.findPage(filter.from(), filter.to(), request)
-                    : events.findPageWithAction(filter.action(), filter.from(), filter.to(), request);
+                    ? events.findPage(filter.from(), filter.to(), filter.visible(), filter.withheld(), request)
+                    : events.findPageWithAction(
+                            filter.action(), filter.from(), filter.to(), filter.visible(), filter.withheld(), request);
         }
         return filter.action() == null
                 ? events.findPageInDepartment(filter.departmentId(), filter.from(), filter.to(), request)
@@ -171,9 +250,9 @@ class AuditEventService {
     private long count(Filter filter) {
         if (filter.departmentId() == null) {
             return filter.action() == null
-                    ? events.countByOccurredAtGreaterThanEqualAndOccurredAtLessThan(filter.from(), filter.to())
-                    : events.countByActionAndOccurredAtGreaterThanEqualAndOccurredAtLessThan(
-                            filter.action(), filter.from(), filter.to());
+                    ? events.countPage(filter.from(), filter.to(), filter.visible(), filter.withheld())
+                    : events.countPageWithAction(
+                            filter.action(), filter.from(), filter.to(), filter.visible(), filter.withheld());
         }
         return filter.action() == null
                 ? events.countByDepartmentIdAndOccurredAtGreaterThanEqualAndOccurredAtLessThan(
@@ -183,12 +262,27 @@ class AuditEventService {
     }
 
     /**
-     * Keyset paging (plan M1.12, as M1.10 for results) with Spring Data's scrolling API: at most {@code limit} rows of
-     * {@code filter} after or before the cursor's {@code (occurredAt, id)} in the list's order (time, then id, newest
-     * first), returned in that order. Spring Data adds the keyset predicate ({@code occurredAt < t or (occurredAt = t
-     * and id < id)} for "after", mirrored for "before"), reads {@code limit + 1} rows to tell whether there are more,
-     * and for "before" reads in the reverse order and turns the rows back. The cursor is only a position: the filters
-     * and days apply as on any page, and the caller holds a global {@code AUDIT_READ}, checked before this runs.
+     * At most {@code limit} rows of a keyset read, in the list's order (newest first).
+     *
+     * @param more true if at least one more row lies beyond them in the reading direction
+     */
+    private record Rows(List<AuditEvent> rows, boolean more) {
+
+        boolean isEmpty() {
+            return rows.isEmpty();
+        }
+    }
+
+    /**
+     * Keyset paging (plan M1.12, as M1.10 for results): at most {@code limit} rows of {@code filter} after or before the
+     * cursor's {@code (occurredAt, id)} in the list's order (time, then id, newest first), returned in that order. The
+     * keyset predicate is {@code occurredAt < t or (occurredAt = t and id < id)} for "after", mirrored for "before";
+     * {@code limit + 1} rows are read to tell whether there are more, and "before" reads in the reverse order and turns
+     * the rows back. For one department this is Spring Data's scrolling API on the derived queries; without a department
+     * (main-application plan M3.7, erratum F2's fallback) it is the repository's written-out queries, which carry the
+     * visible departments ({@link AuditEventRepository#findPageAfter} and the three like it). The cursor is only a
+     * position: the filters and days apply as on any page, and the caller holds a global {@code AUDIT_READ}, checked
+     * before this runs.
      *
      * <p>The time range is narrowed to the cursor's side, which changes no row (the keyset predicate implies it) but
      * lets PostgreSQL read one range of the V28 index (or the V5 department index) from the cursor, at any depth:
@@ -201,7 +295,7 @@ class AuditEventService {
      * review, finding 1: a forged time with nanoseconds was rounded by the JDBC driver as a key but truncated as a
      * bound, so the two disagreed at the boundary).
      */
-    private Window<AuditEvent> scroll(Filter filter, KeysetCursor cursor, int limit) {
+    private Rows scroll(Filter filter, KeysetCursor cursor, int limit) {
         boolean forward = cursor.direction() == KeysetCursor.Direction.AFTER;
         Instant at = cursor.atMicroseconds();
         Filter side;
@@ -211,21 +305,43 @@ class AuditEventService {
         } else {
             side = filter.within(at.isAfter(filter.from()) ? at : filter.from(), filter.to());
         }
+        if (side.departmentId() == null) {
+            return visibleRows(side, forward, at, cursor.id(), limit);
+        }
         Map<String, Object> keys = Map.of("occurredAt", at, "id", cursor.id());
         ScrollPosition position = forward ? ScrollPosition.forward(keys) : ScrollPosition.backward(keys);
         Limit max = Limit.of(limit);
-        if (side.departmentId() == null) {
-            return side.action() == null
-                    ? events.findByOccurredAtGreaterThanEqualAndOccurredAtLessThan(
-                            side.from(), side.to(), position, NEWEST_FIRST, max)
-                    : events.findByActionAndOccurredAtGreaterThanEqualAndOccurredAtLessThan(
-                            side.action(), side.from(), side.to(), position, NEWEST_FIRST, max);
-        }
-        return side.action() == null
+        Window<AuditEvent> window = side.action() == null
                 ? events.findByDepartmentIdAndOccurredAtGreaterThanEqualAndOccurredAtLessThan(
                         side.departmentId(), side.from(), side.to(), position, NEWEST_FIRST, max)
                 : events.findByDepartmentIdAndActionAndOccurredAtGreaterThanEqualAndOccurredAtLessThan(
                         side.departmentId(), side.action(), side.from(), side.to(), position, NEWEST_FIRST, max);
+        // Window.hasNext() is "more rows in the reading direction" (Spring Data reads limit + 1).
+        return new Rows(window.getContent(), window.hasNext());
+    }
+
+    /**
+     * The keyset read without a department (M3.7, erratum F2's fallback): {@code limit + 1} rows of the visible
+     * departments and of no department, nearest the cursor first; the extra row only says there are more and is
+     * dropped; a "before" read is turned back to the list's order.
+     */
+    private Rows visibleRows(Filter side, boolean forward, Instant at, UUID id, int limit) {
+        PageRequest firstRows = PageRequest.of(0, limit + 1);
+        List<AuditEvent> nearestFirst;
+        if (forward) {
+            nearestFirst = side.action() == null
+                    ? events.findPageAfter(side.from(), side.to(), side.visible(), side.withheld(), at, id, firstRows)
+                    : events.findPageWithActionAfter(
+                            side.action(), side.from(), side.to(), side.visible(), side.withheld(), at, id, firstRows);
+        } else {
+            nearestFirst = side.action() == null
+                    ? events.findPageBefore(side.from(), side.to(), side.visible(), side.withheld(), at, id, firstRows)
+                    : events.findPageWithActionBefore(
+                            side.action(), side.from(), side.to(), side.visible(), side.withheld(), at, id, firstRows);
+        }
+        boolean more = nearestFirst.size() > limit;
+        List<AuditEvent> page = nearestFirst.subList(0, Math.min(limit, nearestFirst.size()));
+        return new Rows(List.copyOf(forward ? page : page.reversed()), more);
     }
 
     /**
@@ -260,15 +376,6 @@ class AuditEventService {
     /** The cursor's text; null for no cursor. */
     private static String text(KeysetCursor cursor) {
         return cursor == null ? null : cursor.encode();
-    }
-
-    /** The actor's login; users are disabled, never deleted (foreign key with ON DELETE RESTRICT). */
-    private static String login(Map<UUID, String> actors, UUID actorId) {
-        String login = actors.get(actorId);
-        if (login == null) {
-            throw new IllegalStateException("An audit row names a user that does not exist.");
-        }
-        return login;
     }
 
     /** The department; departments are never deleted (foreign key with ON DELETE RESTRICT). */

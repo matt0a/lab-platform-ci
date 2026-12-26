@@ -5,6 +5,8 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Ticker;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -13,6 +15,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
@@ -25,18 +28,46 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>This is the <strong>one deliberately unscoped read</strong> in the system: a read-only {@link JdbcClient}
  * query (no JPA entities, so the department filter does not apply) that takes only the validated JWT subject
  * and returns only that user's enabled flag, role grants and permissions ({@code WHERE u.id = :userId}). It
- * accepts no other parameter and is not a general user service.
+ * accepts no other parameter and is not a general user service; its two other reads, {@link #grantScopesOf} and
+ * {@link #usersGrantedOnlyOutside}, are described below.
  *
  * <p>Results are cached per user id for {@value #CACHE_TTL_SECONDS} s (Caffeine, at most
  * {@value #MAX_CACHED_USERS} users): disabling a user or changing grants takes effect at the latest after that
  * time, or at once after {@link #evict(UUID)}. A missing user is cached as empty, so a token for a deleted user
  * keeps failing without a query per request.
+ *
+ * <p><b>The one other read</b> (main-application plan M3.7, erratum F8): {@link #grantScopesOf}, package-private, for
+ * {@code UserLoginLookup} only, which has already required a global {@code AUDIT_READ}. It answers where the given
+ * users hold grants (all departments, or which departments), never their roles or permissions, so the audit page can
+ * leave out the logins of users granted only in sealed departments. One SQL, not cached.
+ *
+ * <p><b>And its pair</b> (unit M3-U3, review 1, finding 1): {@link #usersGrantedOnlyOutside}, package-private, for the
+ * same caller after the same check: the ids of the users whose every grant is a department grant outside the given
+ * departments, so the audit page can leave out, in SQL, the rows of no department whose actor's login is withheld. It
+ * answers user ids only, never a department, role or permission. One SQL, not cached.
  */
 @Component
 public class IdentityLookup {
 
     static final long CACHE_TTL_SECONDS = 60;
     static final long MAX_CACHED_USERS = 10_000;
+
+    private static final String GRANT_SCOPES_SQL = """
+            SELECT g.user_id, g.department_id
+              FROM user_department_role g
+             WHERE g.user_id = ANY(:userIds)
+            """;
+
+    /**
+     * The users with at least one grant, none of them an all-departments one ({@code department_id} null) and none in
+     * {@code :departments}: exactly the users {@link GrantScopes#onlyIn} accepts for "not one of the departments".
+     */
+    private static final String GRANTED_ONLY_OUTSIDE_SQL = """
+            SELECT g.user_id
+              FROM user_department_role g
+             GROUP BY g.user_id
+            HAVING bool_and(g.department_id IS NOT NULL AND g.department_id <> ALL(:departments))
+            """;
 
     private static final String GRANTS_SQL = """
             SELECT u.username, u.display_name, u.enabled,
@@ -88,6 +119,82 @@ public class IdentityLookup {
     /** Forgets all cached grants. */
     public void evictAll() {
         cache.invalidateAll();
+    }
+
+    /**
+     * Where each of {@code userIds} holds grants (main-application plan M3.7, erratum F8): whether any grant is an
+     * all-departments one ({@code department_id} null), and the departments of the department grants. A user without
+     * any grant, or unknown, is not in the answer. Only for {@code UserLoginLookup}, after its {@code AUDIT_READ} check;
+     * read fresh, not from the cache.
+     */
+    Map<UUID, GrantScopes> grantScopesOf(Collection<UUID> userIds) {
+        Objects.requireNonNull(userIds, "userIds");
+        if (userIds.isEmpty()) {
+            return Map.of();
+        }
+        UUID[] ids = userIds.toArray(UUID[]::new);
+        List<GrantRow> rows = readOnly.execute(status -> jdbc.sql(GRANT_SCOPES_SQL)
+                .param("userIds", ids)
+                .query((rs, rowNum) ->
+                        new GrantRow(rs.getObject("user_id", UUID.class), rs.getObject("department_id", UUID.class)))
+                .list());
+        Set<UUID> withAllDepartments = new HashSet<>();
+        Map<UUID, Set<UUID>> departments = new HashMap<>();
+        for (GrantRow row : rows == null ? List.<GrantRow>of() : rows) {
+            Set<UUID> held = departments.computeIfAbsent(row.userId(), id -> new HashSet<>());
+            if (row.departmentId() == null) {
+                withAllDepartments.add(row.userId());
+            } else {
+                held.add(row.departmentId());
+            }
+        }
+        Map<UUID, GrantScopes> scopes = new HashMap<>();
+        departments.forEach((user, held) -> scopes.put(user, new GrantScopes(withAllDepartments.contains(user), held)));
+        return Map.copyOf(scopes);
+    }
+
+    private record GrantRow(UUID userId, UUID departmentId) {}
+
+    /**
+     * The ids of the users whose every grant is a department grant in a department not in {@code departments}, with at
+     * least one grant (unit M3-U3, review 1, finding 1): the users {@link GrantScopes#onlyIn} accepts for the predicate
+     * "not one of {@code departments}". A user with an all-departments grant, with any grant in one of
+     * {@code departments}, or with no grant at all is not in the answer. Only for {@code UserLoginLookup}, after its
+     * {@code AUDIT_READ} check; read fresh, not from the cache.
+     *
+     * @param departments the departments a grant in which keeps a user named (the catalog's unsealed departments)
+     */
+    Set<UUID> usersGrantedOnlyOutside(Collection<UUID> departments) {
+        Objects.requireNonNull(departments, "departments");
+        UUID[] shown = departments.toArray(UUID[]::new);
+        List<UUID> ids = readOnly.execute(status -> jdbc.sql(GRANTED_ONLY_OUTSIDE_SQL)
+                .param("departments", shown)
+                .query(UUID.class)
+                .list());
+        return ids == null ? Set.of() : Set.copyOf(ids);
+    }
+
+    /**
+     * Where one user holds grants.
+     *
+     * @param allDepartments true if any grant is an all-departments one (Admin, Director)
+     * @param departments the departments of the department grants (Lab head, Data entry, ...)
+     */
+    record GrantScopes(boolean allDepartments, Set<UUID> departments) {
+
+        GrantScopes {
+            departments = Set.copyOf(departments);
+        }
+
+        /**
+         * True if every grant is a department grant in a department {@code sealed} accepts, and there is at least one
+         * grant. A user with an all-departments grant, or with any department grant elsewhere, is not.
+         */
+        boolean onlyIn(Predicate<UUID> sealed) {
+            return !allDepartments
+                    && !departments.isEmpty()
+                    && departments.stream().allMatch(sealed);
+        }
     }
 
     private Optional<UserGrants> query(UUID userId) {

@@ -24,6 +24,17 @@ public interface DepartmentDirectory {
      * @param name display name, e.g. {@code Haematology/Chemistry}
      * @param restricted true for a restricted department (S3b.1, D54): all-departments grants cover it only with
      *     {@link Permission#RESTRICTED_DEPARTMENT_ACCESS}
+     * @param sealed true for a sealed department (main-application plan M3.6, migration add_department_sealed):
+     *     always also restricted; no all-departments grant covers it, only department grants in it do
+     * @param identifiedView true where the identified view is switched on (main-application plan M3.8, migration
+     *     add_department_identified_view, D139): {@link Permission#IDENTIFIED_VIEW} is effective only through a
+     *     department grant in such a department
      */
-    record Department(UUID id, String code, String name, boolean restricted) {}
+    record Department(UUID id, String code, String name, boolean restricted, boolean sealed, boolean identifiedView) {
+
+        /** A department with the identified view off (every shipped one; tests and tools). */
+        public Department(UUID id, String code, String name, boolean restricted, boolean sealed) {
+            this(id, code, name, restricted, sealed, false);
+        }
+    }
 }

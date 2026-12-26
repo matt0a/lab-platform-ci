@@ -42,9 +42,10 @@ class UserPermissionsAdapterTest {
     UserPermissionsAdapterTest() {
         when(directory.findAll())
                 .thenReturn(List.of(
-                        new DepartmentDirectory.Department(HAEM, "haem-chem", "Haematology and Chemistry", false),
-                        new DepartmentDirectory.Department(SERO, "serology", "Serology", false),
-                        new DepartmentDirectory.Department(MICRO, "micro", "Microbiology", true)));
+                        new DepartmentDirectory.Department(
+                                HAEM, "haem-chem", "Haematology and Chemistry", false, false),
+                        new DepartmentDirectory.Department(SERO, "serology", "Serology", false, false),
+                        new DepartmentDirectory.Department(MICRO, "micro", "Microbiology", true, false)));
         when(lookup.loadGrants(UNKNOWN)).thenReturn(Optional.empty());
         when(lookup.loadGrants(LAB_HEAD))
                 .thenReturn(Optional.of(user(
@@ -98,14 +99,19 @@ class UserPermissionsAdapterTest {
     }
 
     /**
-     * A department the catalog does not know counts as restricted (fail closed), as for the user's own request: of the
-     * grants covering every department, only one with restricted access included holds there (code review of A27-U0,
-     * round 1, finding 5a); a grant naming another department does not.
+     * A department the catalog does not know counts as sealed (fail closed), as for the user's own request
+     * (main-application plan M3.6; before it, as restricted, which the Director's grant covered: code review of A27-U0,
+     * round 1, finding 5a): no grant covering every department holds there, the Director's included, and a grant naming
+     * another department does not either. Positive control: the Director holds the same permission in the restricted,
+     * catalogued Microbiology.
      */
     @Test
-    void aDepartmentTheCatalogDoesNotKnowCountsAsRestricted() {
-        assertThat(permissions.holds(DIRECTOR, Permission.RESULT_READ, UNCATALOGUED))
+    void aDepartmentTheCatalogDoesNotKnowCountsAsSealed() {
+        assertThat(permissions.holds(DIRECTOR, Permission.RESULT_READ, MICRO))
+                .as("positive control")
                 .isTrue();
+        assertThat(permissions.holds(DIRECTOR, Permission.RESULT_READ, UNCATALOGUED))
+                .isFalse();
         assertThat(permissions.holds(ADMIN, Permission.RESULT_READ, UNCATALOGUED))
                 .isFalse();
         assertThat(permissions.holds(LAB_HEAD, Permission.RESULT_READ, UNCATALOGUED))

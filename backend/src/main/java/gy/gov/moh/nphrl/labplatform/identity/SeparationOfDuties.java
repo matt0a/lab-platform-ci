@@ -28,8 +28,10 @@ import org.slf4j.LoggerFactory;
  * </ul>
  *
  * <p>Both rules are judged on what the grants can give at all ({@link AccessContext#usable}: no {@code GLOBAL_ONLY}
- * permission from a department grant, no {@code DEPARTMENT_ONLY} one from an all-departments grant, the identified
- * view off), and on the same input, so the order of the rules does not matter. Each broken rule writes one fixed
+ * permission from a department grant, no {@code DEPARTMENT_ONLY} one from an all-departments grant), and on the same
+ * input, so the order of the rules does not matter. A department grant keeps {@code IDENTIFIED_VIEW} here
+ * ({@code usable(grant, true)}): it is in no rule, and {@link AccessContext#forUser} then gives it only where the
+ * grant's department switches the identified view on (main-application plan M3.8). Each broken rule writes one fixed
  * warning naming the rule's decision only: never a user, a username, a grant or a department.
  */
 public final class SeparationOfDuties {
@@ -92,7 +94,7 @@ public final class SeparationOfDuties {
         boolean allDepartmentsResultRead = false;
         for (AccessContext.Grant grant : grants) {
             boolean allDepartments = grant.departmentId() == null;
-            EnumSet<Permission> usable = AccessContext.usable(grant);
+            EnumSet<Permission> usable = AccessContext.usable(grant, true);
             userAdmin |= allDepartments && usable.contains(Permission.USER_ADMIN);
             labDataWrite |= !Collections.disjoint(usable, LAB_DATA_WRITES);
             identityStore |= usable.contains(Permission.IDENTITY_STORE_READ);
@@ -126,7 +128,7 @@ public final class SeparationOfDuties {
         List<AccessContext.Grant> result = new ArrayList<>(grants.size());
         for (AccessContext.Grant grant : grants) {
             boolean allDepartments = grant.departmentId() == null;
-            EnumSet<Permission> kept = AccessContext.usable(grant);
+            EnumSet<Permission> kept = AccessContext.usable(grant, true);
             if (rules.contains(Rule.ADMINISTRATION_AND_LAB_DATA_WRITES)) {
                 kept.remove(Permission.USER_ADMIN);
                 kept.removeAll(LAB_DATA_WRITES);

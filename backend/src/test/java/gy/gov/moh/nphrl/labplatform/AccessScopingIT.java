@@ -163,8 +163,9 @@ class AccessScopingIT extends DepartmentIsolationIT {
     void filterIsBoundFromTheScopeAtTransactionStart() {
         assertThat(asUser(SEROLOGY_ENTRY, service::boundDepartmentIds)).contains(Set.of(SEROLOGY));
         assertThat(asUser(HAEM_CHEM_HEAD, service::boundDepartmentIds)).contains(Set.of(HAEM_CHEM));
-        // All departments, restricted and unknown ones included: the filter is disabled rather than given a list.
-        assertThat(asUser(DIRECTOR, service::boundDepartmentIds)).isEmpty();
+        // Main-application plan M3.6: no user scope disables the filter; the Director is bound to the explicit list,
+        // every unsealed department in the table. (A system scope still disables it, below.)
+        assertThat(asUser(DIRECTOR, service::boundDepartmentIds)).contains(unsealedDepartments());
         // S3b.1 review: the Admin (no RESTRICTED_DEPARTMENT_ACCESS) is bound to its explicit list, even while no
         // department is restricted, so a department the catalog does not know yet is never read.
         assertThat(asUser(ADMIN, service::boundDepartmentIds)).contains(Set.of(HAEM_CHEM, SEROLOGY));
@@ -173,6 +174,13 @@ class AccessScopingIT extends DepartmentIsolationIT {
         assertThat(AccessContextHolder.callInDepartmentTask(
                         SEROLOGY, "scope-test", Set.of(Permission.RESULT_READ), service::boundDepartmentIds))
                 .contains(Set.of(SEROLOGY));
+    }
+
+    /** Every unsealed department in the table: the Director's explicit list (M3.6). */
+    private Set<UUID> unsealedDepartments() {
+        return Set.copyOf(jdbc.sql("SELECT id FROM department WHERE NOT sealed")
+                .query(UUID.class)
+                .list());
     }
 
     @Test

@@ -5,6 +5,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import gy.gov.moh.nphrl.labplatform.TestcontainersConfiguration;
 import gy.gov.moh.nphrl.labplatform.config.SeededDepartments;
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -67,9 +70,9 @@ class IdentityLookupIT {
         assertThat(loaded.allDepartments()).isFalse();
         assertThat(loaded.departmentIds()).containsExactly(SeededDepartments.SEROLOGY_ID);
         assertThat(loaded.roleCodes()).containsExactly("LAB_HEAD");
-        // The role's permission codes as stored: main-application plan M3.4's migration adds IDENTIFIED_VIEW (off in
-        // the
-        // access context until M3.8) and RESULT_VERIFY.
+        // The role's permission codes as stored: main-application plan M3.4's migration adds IDENTIFIED_VIEW (effective
+        // in the access context only where the department switches the identified view on, M3.8; none shipped) and
+        // RESULT_VERIFY.
         assertThat(loaded.grantedCodesBeforeScoping())
                 .containsExactly(
                         "AI_ASK",
@@ -199,6 +202,119 @@ class IdentityLookupIT {
         advanceSeconds(60);
         assertThat(lookup.loadGrants(entry.getId()).orElseThrow().grantedCodesBeforeScoping())
                 .contains("RESULT_ENTER");
+    }
+
+    /**
+     * {@link IdentityLookup#grantScopesOf} (main-application plan M3.7, erratum F8): where each user holds grants, and
+     * nothing else. A user with grants only in a sealed fixture department, one with a sealed and an ordinary
+     * department grant, one with an all-departments grant, and one with none (absent from the answer, as an unknown id
+     * is). Read fresh: a grant added after a first call is in the next answer, with no eviction.
+     */
+    @Test
+    void grantScopesOfAnswersWhereEachUserHoldsGrants() {
+        UUID sealed = UUID.randomUUID();
+        jdbc.sql("""
+                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed, identified_view)
+                        VALUES (:id, :code, 'Sealed lookup fixture (test only)', 'SENSITIVE', true, true, false)
+                        """)
+                .param("id", sealed)
+                .param("code", "sealed-lookup-" + Long.toString(System.nanoTime(), 36))
+                .update();
+        AppUser sealedOnly = user("probe.sealed.only");
+        grant(UserDepartmentRole.inDepartment(
+                sealedOnly, roles.findById(SeededRoles.LAB_HEAD_ID).orElseThrow(), sealed));
+        AppUser sealedAndOrdinary = user("probe.sealed.mixed");
+        grant(UserDepartmentRole.inDepartment(
+                sealedAndOrdinary, roles.findById(SeededRoles.LAB_HEAD_ID).orElseThrow(), sealed));
+        grant(UserDepartmentRole.inDepartment(
+                sealedAndOrdinary,
+                roles.findById(SeededRoles.DATA_ENTRY_ID).orElseThrow(),
+                SeededDepartments.HAEM_CHEM_ID));
+        AppUser director = user("probe.scopes.director");
+        grant(UserDepartmentRole.allDepartments(
+                director, roles.findById(SeededRoles.DIRECTOR_ID).orElseThrow()));
+        AppUser none = user("probe.scopes.none");
+        UUID unknown = UUID.randomUUID();
+
+        Map<UUID, IdentityLookup.GrantScopes> scopes = lookup.grantScopesOf(
+                List.of(sealedOnly.getId(), sealedAndOrdinary.getId(), director.getId(), none.getId(), unknown));
+
+        assertThat(scopes).containsOnlyKeys(sealedOnly.getId(), sealedAndOrdinary.getId(), director.getId());
+        assertThat(scopes.get(sealedOnly.getId())).isEqualTo(new IdentityLookup.GrantScopes(false, Set.of(sealed)));
+        assertThat(scopes.get(sealedAndOrdinary.getId()))
+                .isEqualTo(new IdentityLookup.GrantScopes(false, Set.of(sealed, SeededDepartments.HAEM_CHEM_ID)));
+        assertThat(scopes.get(director.getId())).isEqualTo(new IdentityLookup.GrantScopes(true, Set.of()));
+        assertThat(scopes.get(sealedOnly.getId()).onlyIn(sealed::equals)).isTrue();
+        assertThat(scopes.get(sealedAndOrdinary.getId()).onlyIn(sealed::equals)).isFalse();
+        assertThat(scopes.get(director.getId()).onlyIn(department -> true)).isFalse();
+        assertThat(lookup.grantScopesOf(List.of())).isEmpty();
+
+        grant(UserDepartmentRole.inDepartment(
+                none, roles.findById(SeededRoles.VIEWER_ID).orElseThrow(), SeededDepartments.SEROLOGY_ID));
+        assertThat(lookup.grantScopesOf(List.of(none.getId())))
+                .as("read fresh, not cached")
+                .containsExactly(Map.entry(
+                        none.getId(), new IdentityLookup.GrantScopes(false, Set.of(SeededDepartments.SEROLOGY_ID))));
+    }
+
+    /**
+     * {@link IdentityLookup#usersGrantedOnlyOutside} (unit M3-U3, review 1, finding 1): the users whose every grant is a
+     * department grant outside the given departments, exactly those {@link IdentityLookup.GrantScopes#onlyIn} accepts
+     * for "not one of them", checked user by user on the same fixtures: the sealed-only user is in it; the user who also
+     * holds a grant in a shown department, the all-departments user and the user with no grant are not. With no
+     * department shown, every user with only department grants is in it, never the all-departments one. Read fresh.
+     */
+    @Test
+    void usersGrantedOnlyOutsideAnswersExactlyTheUsersTheGrantScopesSayAreOnlyThere() {
+        UUID sealed = UUID.randomUUID();
+        jdbc.sql("""
+                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed, identified_view)
+                        VALUES (:id, :code, 'Sealed outside fixture (test only)', 'SENSITIVE', true, true, false)
+                        """)
+                .param("id", sealed)
+                .param("code", "sealed-outside-" + Long.toString(System.nanoTime(), 36))
+                .update();
+        AppUser sealedOnly = user("probe.outside.sealed.only");
+        grant(UserDepartmentRole.inDepartment(
+                sealedOnly, roles.findById(SeededRoles.LAB_HEAD_ID).orElseThrow(), sealed));
+        AppUser sealedAndShown = user("probe.outside.mixed");
+        grant(UserDepartmentRole.inDepartment(
+                sealedAndShown, roles.findById(SeededRoles.LAB_HEAD_ID).orElseThrow(), sealed));
+        grant(UserDepartmentRole.inDepartment(
+                sealedAndShown,
+                roles.findById(SeededRoles.DATA_ENTRY_ID).orElseThrow(),
+                SeededDepartments.HAEM_CHEM_ID));
+        AppUser director = user("probe.outside.director");
+        grant(UserDepartmentRole.allDepartments(
+                director, roles.findById(SeededRoles.DIRECTOR_ID).orElseThrow()));
+        AppUser none = user("probe.outside.none");
+        Set<UUID> shown =
+                Set.of(SeededDepartments.HAEM_CHEM_ID, SeededDepartments.SEROLOGY_ID, SeededDepartments.MICRO_ID);
+        List<UUID> fixtures = List.of(sealedOnly.getId(), sealedAndShown.getId(), director.getId(), none.getId());
+
+        Set<UUID> outside = lookup.usersGrantedOnlyOutside(shown);
+
+        assertThat(outside)
+                .contains(sealedOnly.getId())
+                .doesNotContain(sealedAndShown.getId(), director.getId(), none.getId());
+        Map<UUID, IdentityLookup.GrantScopes> scopes = lookup.grantScopesOf(fixtures);
+        for (UUID user : fixtures) {
+            IdentityLookup.GrantScopes held = scopes.get(user);
+            boolean onlyOutside = held != null && held.onlyIn(department -> !shown.contains(department));
+            assertThat(outside.contains(user))
+                    .as("the same rule as the grant scopes, %s", user)
+                    .isEqualTo(onlyOutside);
+        }
+        assertThat(lookup.usersGrantedOnlyOutside(Set.of()))
+                .as("no department shown: every user with only department grants")
+                .contains(sealedOnly.getId(), sealedAndShown.getId())
+                .doesNotContain(director.getId(), none.getId());
+
+        grant(UserDepartmentRole.inDepartment(
+                none, roles.findById(SeededRoles.VIEWER_ID).orElseThrow(), sealed));
+        assertThat(lookup.usersGrantedOnlyOutside(shown))
+                .as("read fresh, not cached")
+                .contains(none.getId());
     }
 
     private AppUser user(String username) {

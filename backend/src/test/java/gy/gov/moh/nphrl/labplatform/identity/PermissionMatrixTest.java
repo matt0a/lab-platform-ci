@@ -69,7 +69,8 @@ class PermissionMatrixTest {
 
     /**
      * The Lab head's effective permissions in its department: with RESULT_VERIFY (M3.4); without IDENTIFIED_VIEW,
-     * which the role holds ({@link #LAB_HEAD_ROLE}) but which is off for everyone until M3.8.
+     * which the role holds ({@link #LAB_HEAD_ROLE}) but which is off in every department without the identified-view
+     * flag (M3.8), every shipped one and every department of this test's catalogs.
      */
     static final Set<Permission> LAB_HEAD = EnumSet.of(
             SAMPLE_REGISTER,
@@ -252,7 +253,7 @@ class PermissionMatrixTest {
     @Test
     void directorReadsHubResultsAndExportsInEveryDepartment() {
         assertThatCode(() -> director.requirePermission(HUB_READ)).doesNotThrowAnyException();
-        for (UUID department : List.of(HAEM_CHEM, SEROLOGY, UUID.randomUUID())) {
+        for (UUID department : List.of(HAEM_CHEM, SEROLOGY)) {
             assertThatCode(() -> {
                         director.requireDepartment(department, RESULT_READ);
                         director.requireDepartment(department, EXPORT);
@@ -260,7 +261,9 @@ class PermissionMatrixTest {
                     })
                     .doesNotThrowAnyException();
         }
-        assertThat(director.allDepartments()).isTrue();
+        // Main-application plan M3.6: every unsealed catalog department, through the explicit list; no bypass.
+        assertThat(director.allDepartments()).isFalse();
+        assertThat(director.departmentIds()).containsExactlyInAnyOrder(HAEM_CHEM, SEROLOGY);
     }
 
     @Test
@@ -389,20 +392,24 @@ class PermissionMatrixTest {
     }
 
     /**
-     * S3b.1: a department missing from the catalog counts as restricted (fail closed), so the Admin's grant does not
-     * cover it, while the Director's does (RESTRICTED_DEPARTMENT_ACCESS covers every department, also ones added
-     * later).
+     * A department missing from the catalog counts as sealed (main-application plan M3.6; before it, S3b.1 counted it
+     * as restricted, which the Director's RESTRICTED_DEPARTMENT_ACCESS covered), so no user grant covers it: neither
+     * the Admin's nor the Director's.
      */
     @Test
-    void anUnknownDepartmentIsCoveredOnlyByAGrantWithRestrictedDepartmentAccess() {
+    void anUnknownDepartmentIsCoveredByNoUserGrant() {
         UUID unknown = UUID.randomUUID();
 
         assertThat(admin.permissionsIn(unknown)).isEmpty();
         assertThat(admin.canSeeDepartment(unknown)).isFalse();
         assertThatThrownBy(() -> admin.requireDepartment(unknown, RESULT_READ))
                 .isInstanceOf(AccessDeniedException.class);
-        assertThat(director.permissionsIn(unknown)).isEqualTo(inDepartment(DIRECTOR));
-        assertThat(director.canSeeDepartment(unknown)).isTrue();
+        // Main-application plan M3.6: a department missing from the catalog counts as sealed, so not even the
+        // Director covers it.
+        assertThat(director.permissionsIn(unknown)).isEmpty();
+        assertThat(director.canSeeDepartment(unknown)).isFalse();
+        assertThatThrownBy(() -> director.requireDepartment(unknown, RESULT_READ))
+                .isInstanceOf(AccessDeniedException.class);
     }
 
     /** What {@code /me} shows per department (S1.13b): grants of that department plus all-department grants. */

@@ -8,6 +8,7 @@ import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
 import gy.gov.moh.nphrl.labplatform.identity.AlertRecipients;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,7 +31,11 @@ import tools.jackson.databind.JsonNode;
  *   <li>a Director role without {@code RESTRICTED_DEPARTMENT_ACCESS} would not be a recipient there (the lookup follows
  *       the effective-permission rule, not the role name alone);
  *   <li>a notification written directly for the Admin in the restricted department never appears in the Admin's list
- *       or open count, and acknowledging it is 404 with no change.
+ *       or open count, and acknowledging it is 404 with no change;
+ *   <li>(main-application plan M3.7) in a sealed fixture department a QC alert notifies its lab head and not the
+ *       Director; a restricted, unsealed department still reaches the Director; a department missing from the catalog
+ *       counts as sealed; and a Director's email queued before the department is sealed is not sent by M2.9's
+ *       dispatch recheck, while the lab head's is.
  * </ul>
  */
 @TestPropertySource(properties = "labplatform.test.fixture=restricted-department-alerts")
@@ -49,8 +54,8 @@ class RestrictedDepartmentAlertsIT extends AlertsSupport {
     @BeforeEach
     void restrictedDepartmentFixture() {
         jdbc.sql("""
-                        INSERT INTO department (id, code, name, sensitivity, restricted)
-                        VALUES (:id, :code, 'Restricted fixture (test only)', 'SENSITIVE', true)
+                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed, identified_view)
+                        VALUES (:id, :code, 'Restricted fixture (test only)', 'SENSITIVE', true, false, false)
                         ON CONFLICT (id) DO NOTHING
                         """).param("id", RESTRICTED).param("code", RESTRICTED_CODE).update();
         user(RESTRICTED_HEAD, List.of(new Grant("LAB_HEAD", RESTRICTED)));
@@ -176,6 +181,200 @@ class RestrictedDepartmentAlertsIT extends AlertsSupport {
                         .query(Long.class)
                         .single())
                 .isZero();
+    }
+
+    // ---- sealed departments (main-application plan M3.7, section 5a (e)) ----
+
+    static final UUID SEALED = UUID.fromString("01900000-0000-7000-8000-0000000001f6");
+    static final String SEALED_CODE = "sealed-alerts-fixture";
+    static final String SEALED_HEAD = "sealed.head";
+    static final String SEALED_ENTRY = "sealed.entry";
+
+    /** Restricted and unsealed until a test seals it (and unseals it again in {@code finally}). */
+    static final UUID SEALABLE = UUID.fromString("01900000-0000-7000-8000-0000000001f7");
+
+    static final String SEALABLE_CODE = "sealable-fixture";
+    static final String SEALABLE_HEAD = "sealable.head";
+    static final String SEALABLE_ENTRY = "sealable.entry";
+
+    /**
+     * In a sealed department a QC alert notifies its lab head and never the Director (nor the Admin), by notification,
+     * by email and in the lists; the lookup itself answers the lab head only. Positive control in the same test: the
+     * Director is a recipient of the restricted, unsealed department.
+     */
+    @Test
+    void aQcAlertInASealedDepartmentNotifiesItsLabHeadAndNotTheDirector() throws Exception {
+        sealedFixtures();
+        QcTest test = numericTest(SEALED);
+        UUID level1 = lot(test, 1);
+
+        UUID run = enterRun(SEALED_ENTRY, test, T, List.of(reading(level1, 104)));
+        awaitDeliveries(run);
+
+        assertThat(alertRules(run)).containsExactly("1-3s");
+        assertThat(notifiedLogins(run)).containsExactly(SEALED_HEAD);
+        drainEmailJobs();
+        assertThat(emailsOf(run, emails.sent()))
+                .extracting(EmailMessage::recipientRole)
+                .containsExactly("Lab head");
+        assertThat(runsListed(SEALED_HEAD)).contains(run.toString());
+        assertThat(runsListed(DIRECTOR)).doesNotContain(run.toString());
+
+        assertThat(recipientIds(SEALED)).containsExactly(userId(SEALED_HEAD));
+        assertThat(recipientIds(RESTRICTED)).as("positive control").contains(userId(DIRECTOR));
+    }
+
+    /** A restricted department that is not sealed still reaches the Director (the role holds restricted access). */
+    @Test
+    void aRestrictedUnsealedDepartmentStillReachesTheDirector() {
+        sealedFixtures();
+        assertThat(accessContexts.catalog().isSealed(RESTRICTED)).isFalse();
+        assertThat(accessContexts.catalog().isRestricted(RESTRICTED)).isTrue();
+        assertThat(recipientIds(RESTRICTED))
+                .contains(userId(DIRECTOR), userId(RESTRICTED_HEAD))
+                .doesNotContain(userId(ADMIN), userId(MIXED_ADMIN));
+        assertThat(recipientIds(SEALABLE)).contains(userId(DIRECTOR), userId(SEALABLE_HEAD));
+    }
+
+    /**
+     * A department the catalog does not know counts as sealed (fail closed): with the catalog read before the
+     * department was added, its alerts reach only its lab head, although it is neither restricted nor sealed; once the
+     * catalog is read again, the Director is a recipient too (the positive control). The department is sealed
+     * afterwards (with the eviction), so no later test of this class meets it unsealed.
+     */
+    @Test
+    void aDepartmentMissingFromTheCatalogCountsAsSealed() {
+        accessContexts.catalog(); // read now, before the department exists
+        UUID late = UUID.randomUUID();
+        jdbc.sql("""
+                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed, identified_view)
+                        VALUES (:id, :code, 'Late fixture (test only)', 'STANDARD', false, false, false)
+                        """)
+                .param("id", late)
+                .param("code", "late-" + Long.toString(System.nanoTime(), 36))
+                .update();
+        try {
+            String lateHead = testUser("late.head.", Map.of(late, List.of("LAB_HEAD")));
+
+            assertThat(accessContexts.catalog().departments())
+                    .as("the catalog is stale")
+                    .doesNotContain(late);
+            assertThat(recipientIds(late)).containsExactly(userId(lateHead));
+
+            accessContexts.evictDepartments();
+            assertThat(recipientIds(late)).contains(userId(DIRECTOR), userId(lateHead));
+        } finally {
+            jdbc.sql("UPDATE department SET restricted = true, sealed = true WHERE id = :id")
+                    .param("id", late)
+                    .update();
+            accessContexts.evictDepartments();
+        }
+    }
+
+    /**
+     * M2.9's dispatch recheck: a QC alert raised while the department was unsealed queues the Director's email and the
+     * lab head's; the department is then sealed (the fixture flips the flag and evicts the catalog) before the queue is
+     * drained. The Director's job ends {@code DONE} with {@code RECIPIENT_NO_LONGER_ELIGIBLE} and nothing reaches the
+     * sender for it; the lab head's email is sent.
+     */
+    @Test
+    void aDirectorsEmailQueuedBeforeTheDepartmentIsSealedIsNotSentAndTheLabHeadsIs() throws Exception {
+        sealedFixtures();
+        QcTest test = numericTest(SEALABLE);
+        UUID level1 = lot(test, 1);
+        UUID run = enterRun(SEALABLE_ENTRY, test, T, List.of(reading(level1, 104)));
+        awaitDeliveries(run);
+        assertThat(notifiedLogins(run))
+                .as("raised while unsealed: the Director is notified")
+                .containsExactlyInAnyOrder(SEALABLE_HEAD, DIRECTOR);
+        UUID forDirector = notificationOf(run, DIRECTOR);
+        UUID forHead = notificationOf(run, SEALABLE_HEAD);
+        assertThat(jobOf(forDirector)).as("queued, not yet sent").isEqualTo("QUEUED|null");
+        assertThat(jobOf(forHead)).isEqualTo("QUEUED|null");
+
+        try {
+            seal(SEALABLE, true);
+            drainEmailJobs();
+
+            assertThat(emails.attempted())
+                    .extracting(EmailMessage::idempotencyKey)
+                    .as("nothing reaches the sender for the Director")
+                    .doesNotContain("alert-email/" + forDirector);
+            assertThat(emails.sent()).extracting(EmailMessage::idempotencyKey).contains("alert-email/" + forHead);
+            assertThat(emailsOf(run, emails.sent()))
+                    .extracting(EmailMessage::recipientRole)
+                    .containsExactly("Lab head");
+            assertThat(jobOf(forDirector)).isEqualTo("DONE|" + AlertEmailJobHandler.RECIPIENT_NO_LONGER_ELIGIBLE);
+            assertThat(jobOf(forHead)).isEqualTo("DONE|null");
+            assertNothingPending();
+        } finally {
+            seal(SEALABLE, false);
+        }
+    }
+
+    /** The sealed and the sealable fixture departments with their lab heads and data entry logins. */
+    private void sealedFixtures() {
+        jdbc.sql("""
+                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed, identified_view)
+                        VALUES (:id, :code, 'Sealed fixture (test only)', 'SENSITIVE', true, true, false)
+                        ON CONFLICT (id) DO NOTHING
+                        """).param("id", SEALED).param("code", SEALED_CODE).update();
+        jdbc.sql("""
+                        INSERT INTO department (id, code, name, sensitivity, restricted, sealed, identified_view)
+                        VALUES (:id, :code, 'Sealable fixture (test only)', 'SENSITIVE', true, false, false)
+                        ON CONFLICT (id) DO NOTHING
+                        """).param("id", SEALABLE).param("code", SEALABLE_CODE).update();
+        user(SEALED_HEAD, List.of(new Grant("LAB_HEAD", SEALED)));
+        user(SEALED_ENTRY, List.of(new Grant("DATA_ENTRY", SEALED)));
+        user(SEALABLE_HEAD, List.of(new Grant("LAB_HEAD", SEALABLE)));
+        user(SEALABLE_ENTRY, List.of(new Grant("DATA_ENTRY", SEALABLE)));
+        identityLookup.evictAll();
+        accessContexts.evictDepartments();
+    }
+
+    /**
+     * Sets the department's sealed flag (it is restricted, as the CHECK of migration add_department_sealed requires)
+     * and evicts the catalog.
+     */
+    private void seal(UUID department, boolean sealed) {
+        jdbc.sql("UPDATE department SET sealed = :sealed WHERE id = :id")
+                .param("sealed", sealed)
+                .param("id", department)
+                .update();
+        accessContexts.evictDepartments();
+    }
+
+    /** The login of each notification's recipient of the run's alerts. */
+    private List<String> notifiedLogins(UUID run) {
+        return jdbc.sql("""
+                        SELECT u.username FROM notification n
+                          JOIN alert_event a ON a.id = n.alert_event_id
+                          JOIN app_user u ON u.id = n.recipient_user_id
+                         WHERE a.qc_run_id = :run
+                        """).param("run", run).query(String.class).list();
+    }
+
+    /** The one notification of the run's alerts for {@code username}. */
+    private UUID notificationOf(UUID run, String username) {
+        return jdbc.sql("""
+                        SELECT n.id FROM notification n JOIN alert_event a ON a.id = n.alert_event_id
+                         WHERE a.qc_run_id = :run AND n.recipient_user_id = :user
+                        """)
+                .param("run", run)
+                .param("user", userId(username))
+                .query(UUID.class)
+                .single();
+    }
+
+    /** {@code status|outcome_code} of the one alert email job of a notification. */
+    private String jobOf(UUID notification) {
+        return jdbc.sql("""
+                        SELECT status || '|' || coalesce(outcome_code, 'null') FROM job
+                         WHERE kind = 'alert-email' AND payload ->> 'notificationId' = :notification
+                        """)
+                .param("notification", notification.toString())
+                .query(String.class)
+                .single();
     }
 
     // ---- helpers ----

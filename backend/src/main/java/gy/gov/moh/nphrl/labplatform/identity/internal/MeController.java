@@ -63,8 +63,9 @@ class MeController {
         UserGrants grants = user.grants();
         AccessContext access = user.access();
 
-        // Display only: every department of the catalog is covered (the Admin while none is restricted). Scoping
-        // itself follows access.allDepartments(), which the Admin never has (S3b.1 review).
+        // Display only: every unsealed department of the catalog is covered (the Director; the Admin while none is
+        // restricted). Scoping itself follows access.allDepartments(), which no user has (M3.6). A sealed department
+        // is listed only for a department grant in it.
         boolean allDepartments = access.coversEveryKnownDepartment();
         List<MeResponse.Department> departments = departmentDirectory.findAll().stream()
                 .filter(department -> access.canSeeDepartment(department.id()))
@@ -103,9 +104,10 @@ class MeController {
      * @param displayName role description shown in the UI
      * @param role role code, e.g. {@code LAB_HEAD} (null if the user has no grant)
      * @param permissions permission names held in at least one department, sorted
-     * @param allDepartments true when the user's grants cover every department that exists, restricted ones included
-     *     (the Director; the Admin only while no department is restricted). Display only: database scoping follows
-     *     {@code AccessContext.allDepartments()}, which the Admin never has (S3b.1)
+     * @param allDepartments true when the user's all-departments grants cover every unsealed department that exists,
+     *     restricted ones included (the Director; the Admin only while no department is restricted). Display only:
+     *     database scoping follows {@code AccessContext.allDepartments()}, which no user has (main-application plan
+     *     M3.6)
      * @param departments the departments in which the user holds any effective permission (all of them when
      *     {@code allDepartments}), by code, each with the permissions held there
      */

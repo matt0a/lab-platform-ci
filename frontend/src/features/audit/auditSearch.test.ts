@@ -188,8 +188,8 @@ describe('words for the table', () => {
       'REFERENCE_RELEASE_LOADED',
     )
     expect(actionText('REFERENCE_RELEASE_LOADED')).toBe('Reference list loaded')
-    // The record kind needs no label of its own: the fallback says it in words.
-    expect(entityText('REFERENCE_RELEASE')).toBe('Reference release')
+    // The record kind in the same words as its action (UI review of unit M3-U3, finding 2), not the fallback's.
+    expect(entityText('REFERENCE_RELEASE')).toBe('Reference list')
   })
 
   it('lists the purge of old audit records as an action filter (M4.2)', () => {

@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 import gy.gov.moh.nphrl.labplatform.DepartmentIsolationIT;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
+import gy.gov.moh.nphrl.labplatform.identity.DepartmentCatalog;
+import gy.gov.moh.nphrl.labplatform.identity.Permission;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -143,6 +145,130 @@ class ConfigLoaderIT extends DepartmentIsolationIT {
                 }));
 
         assertThat(restrictedFlags()).containsExactly("haem-chem|false", "micro|true", "serology|false");
+    }
+
+    /**
+     * Main-application plan M3.6: the {@code sealed} flag of a department file is written to its row (and back), like
+     * {@code restricted}. Rolled back, so the shared database keeps every department unsealed.
+     */
+    @Test
+    void theSealedFlagOfADepartmentFileIsWrittenToItsRow(@TempDir Path temp) {
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp).edit("departments/serology.json", file -> {
+            file.put("restricted", true);
+            file.put("sealed", true);
+        });
+        ConfigFiles sealed = new ConfigFileReader(new PathMatchingResourcePatternResolver(), tree.location()).read();
+        ConfigFiles real = new ConfigFileReader(new PathMatchingResourcePatternResolver(), "classpath:config/").read();
+        TransactionTemplate outer = new TransactionTemplate(transactionManager);
+
+        AccessContextHolder.runInSystemScope(
+                "config-test",
+                () -> outer.executeWithoutResult(status -> {
+                    status.setRollbackOnly();
+                    loader.write(sealed);
+                    entityManager.flush();
+                    assertThat(sealedFlags()).containsExactly("haem-chem|false", "micro|false", "serology|true");
+                    loader.write(real);
+                    entityManager.flush();
+                    assertThat(sealedFlags()).containsExactly("haem-chem|false", "micro|false", "serology|false");
+                }));
+
+        assertThat(sealedFlags()).containsExactly("haem-chem|false", "micro|false", "serology|false");
+    }
+
+    private List<String> sealedFlags() {
+        return jdbc.sql("SELECT code || '|' || sealed FROM department ORDER BY code")
+                .query(String.class)
+                .list();
+    }
+
+    /**
+     * Main-application plan M3.8: the loader writes a department file's {@code identifiedView} flag to its row, and
+     * writes it back when the file switches it off again (inside a rolled-back transaction, so the shared database
+     * keeps every shipped department off).
+     */
+    @Test
+    void theIdentifiedViewFlagOfADepartmentFileIsWrittenToItsRow(@TempDir Path temp) {
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp)
+                .edit("departments/serology.json", file -> file.put("identifiedView", true));
+        ConfigFiles switchedOn =
+                new ConfigFileReader(new PathMatchingResourcePatternResolver(), tree.location()).read();
+        ConfigFiles real = new ConfigFileReader(new PathMatchingResourcePatternResolver(), "classpath:config/").read();
+        TransactionTemplate outer = new TransactionTemplate(transactionManager);
+
+        AccessContextHolder.runInSystemScope(
+                "config-test",
+                () -> outer.executeWithoutResult(status -> {
+                    status.setRollbackOnly();
+                    loader.write(switchedOn);
+                    entityManager.flush();
+                    assertThat(identifiedViewFlags())
+                            .containsExactly("haem-chem|false", "micro|false", "serology|true");
+                    loader.write(real);
+                    entityManager.flush();
+                    assertThat(identifiedViewFlags())
+                            .containsExactly("haem-chem|false", "micro|false", "serology|false");
+                }));
+
+        assertThat(identifiedViewFlags()).containsExactly("haem-chem|false", "micro|false", "serology|false");
+    }
+
+    /**
+     * Unit M3-U3, review 1, finding 9: once the loader's write of a department's flag commits, the next access context
+     * built reads it, with no eviction by anyone else and well inside the catalog cache's 60 s. The catalog is read (and
+     * cached) first; the loader then commits Serology's {@code identifiedView} switched on, and the very next context of
+     * the Serology lab head holds {@code IDENTIFIED_VIEW} there; writing the real files back switches it off again for
+     * the next context, also at once. A rolled-back write drops nothing: the catalog cached before it is still the one
+     * served (the same instance). Committed only between the two loads, both inside {@code finally}'s reach, so the
+     * shared database ends as it began.
+     */
+    @Test
+    void aFlagTheLoaderCommitsIsReadByTheNextContextAtOnce(@TempDir Path temp) {
+        ConfigTree tree = ConfigTree.copyOfRealConfig(temp)
+                .edit("departments/serology.json", file -> file.put("identifiedView", true));
+        ConfigFiles switchedOn =
+                new ConfigFileReader(new PathMatchingResourcePatternResolver(), tree.location()).read();
+        ConfigFiles real = new ConfigFileReader(new PathMatchingResourcePatternResolver(), "classpath:config/").read();
+        accessContexts.evictDepartments();
+        DepartmentCatalog cached = accessContexts.catalog();
+        assertThat(cached.hasIdentifiedView(SEROLOGY)).as("as shipped").isFalse();
+        assertThat(identifiedViewInSerology()).as("as shipped").isFalse();
+
+        TransactionTemplate outer = new TransactionTemplate(transactionManager);
+        AccessContextHolder.runInSystemScope(
+                "config-test",
+                () -> outer.executeWithoutResult(status -> {
+                    status.setRollbackOnly();
+                    loader.write(switchedOn);
+                }));
+        assertThat(accessContexts.catalog())
+                .as("a rolled-back write drops nothing")
+                .isSameAs(cached);
+
+        try {
+            AccessContextHolder.runInSystemScope("config-test", () -> loader.write(switchedOn));
+            assertThat(identifiedViewFlags()).contains("serology|true");
+            assertThat(identifiedViewInSerology())
+                    .as("the next context reads the committed flag at once")
+                    .isTrue();
+        } finally {
+            AccessContextHolder.runInSystemScope("config-test", () -> loader.write(real));
+        }
+        assertThat(identifiedViewFlags()).containsExactly("haem-chem|false", "micro|false", "serology|false");
+        assertThat(identifiedViewInSerology())
+                .as("and the flag written back is read at once too")
+                .isFalse();
+    }
+
+    /** Whether the next context built for the Serology lab head holds the identified view in Serology. */
+    private boolean identifiedViewInSerology() {
+        return accessContextOf(SEROLOGY_HEAD).permissionsIn(SEROLOGY).contains(Permission.IDENTIFIED_VIEW);
+    }
+
+    private List<String> identifiedViewFlags() {
+        return jdbc.sql("SELECT code || '|' || identified_view FROM department ORDER BY code")
+                .query(String.class)
+                .list();
     }
 
     // ---- facilities (S3b.2) ----
@@ -299,9 +425,10 @@ class ConfigLoaderIT extends DepartmentIsolationIT {
                 () -> outer.executeWithoutResult(status -> {
                     status.setRollbackOnly();
                     jdbc.sql("""
-                                    INSERT INTO department (id, code, name, sensitivity, restricted)
+                                    INSERT INTO department
+                                           (id, code, name, sensitivity, restricted, sealed, identified_view)
                                     VALUES (:id, 'orphan-fixture', 'Department without a file (test only)', 'STANDARD',
-                                            false)
+                                            false, false, false)
                                     """).param("id", UUID.randomUUID()).update();
 
                     Throwable failure = catchThrowable(() -> loader.write(real));

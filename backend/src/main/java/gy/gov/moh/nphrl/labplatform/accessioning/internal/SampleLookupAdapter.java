@@ -56,8 +56,9 @@ class SampleLookupAdapter implements SampleLookup {
     /**
      * One native statement through {@link AccessioningSql#samplesInDepartment} (an array parameter needs native SQL,
      * which the department filter does not cover): both department predicates are written out, the department asked
-     * for and the caller's allowed set ({@code AccessContext.departmentIds()}, or the department itself for an
-     * all-departments scope, which can see every department). Malformed numbers are dropped before the statement.
+     * for and the caller's allowed set ({@code AccessContext.departmentIds()}, or the department itself for a system
+     * scope, the only one that can see every department since the sealed tier, main-application plan M3.6; a user,
+     * the Director included, never). Malformed numbers are dropped before the statement.
      */
     @Override
     @Transactional(readOnly = true)

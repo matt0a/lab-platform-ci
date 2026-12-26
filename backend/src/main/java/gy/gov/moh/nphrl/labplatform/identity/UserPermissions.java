@@ -12,8 +12,8 @@ import java.util.UUID;
  * request's, it is as fresh as the identity caches: the grants are cached up to 60 s per user ({@code IdentityLookup},
  * evicted by {@code evict(UUID)}), the catalog up to 60 s. A user who is unknown or not enabled holds nothing. A
  * permission that belongs to no department ({@link Permission#GLOBAL_ONLY}) is never held in one. A department the
- * catalog does not know counts as restricted, as for the request: a grant naming that department holds its
- * permissions there, and of the grants covering every department only one that includes restricted departments does.
+ * catalog does not know counts as sealed (main-application plan M3.6), as for the request: a grant naming that
+ * department holds its permissions there, and no grant covering every department does.
  *
  * <p><b>Who may ask.</b> Only the classes {@code ScopingArchitectureTest} lists may depend on this interface (none in
  * A27-U0; stage 5's accept and reverse jobs, each after review). A caller never returns or logs the answer about

@@ -101,8 +101,9 @@ class SharedDatabaseHygieneIT extends MetricsApiSupport {
         afterRolledBack(before, () -> {
             UUID spare = UUID.randomUUID();
             jdbc.sql("""
-                            INSERT INTO department (id, code, name, sensitivity, restricted)
-                            VALUES (:id, 'guard-spare', 'Guard fixture department (test only)', 'STANDARD', false)
+                            INSERT INTO department (id, code, name, sensitivity, restricted, sealed, identified_view)
+                            VALUES (:id, 'guard-spare', 'Guard fixture department (test only)', 'STANDARD', false,
+                                    false, false)
                             """).param("id", spare).update();
             SharedReferenceRows.Snapshot withSpare = SharedReferenceRows.take(jdbc);
             jdbc.sql("DELETE FROM department WHERE id = :id").param("id", spare).update();

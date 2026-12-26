@@ -11,15 +11,21 @@ import com.tngtech.archunit.core.domain.JavaAnnotation;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaCodeUnitAccess;
+import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.domain.JavaMethodCall;
+import com.tngtech.archunit.core.domain.properties.HasAnnotations;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
+import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ArchRule;
+import com.tngtech.archunit.lang.ConditionEvents;
+import com.tngtech.archunit.lang.SimpleConditionEvent;
 import com.tngtech.archunit.lang.conditions.ArchConditions;
 import gy.gov.moh.nphrl.labplatform.identity.Permission;
 import gy.gov.moh.nphrl.labplatform.jobs.JobHandler;
 import gy.gov.moh.nphrl.labplatform.jobs.JobOutcome;
 import gy.gov.moh.nphrl.labplatform.results.ArchitectureViolationFixtures;
+import jakarta.annotation.security.RolesAllowed;
 import jakarta.persistence.NamedNativeQueries;
 import jakarta.persistence.NamedNativeQuery;
 import java.io.IOException;
@@ -38,11 +44,15 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.ResolvableType;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.NativeQuery;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.security.access.annotation.Secured;
+import org.springframework.security.access.prepost.PostAuthorize;
+import org.springframework.security.access.prepost.PreAuthorize;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -729,6 +739,221 @@ class DataAccessArchitectureTest {
                         .getDirectDependenciesFromSelf())
                 .as("the allow-listed service really is the caller")
                 .anyMatch(dependency -> dependency.getTargetClass().getName().equals(USER_LOGINS));
+    }
+
+    private static final String IDENTIFIED_VIEW_GATE = "gy.gov.moh.nphrl.labplatform.identity.IdentifiedViewGate";
+    private static final String ACCESS_CONTEXT = "gy.gov.moh.nphrl.labplatform.identity.AccessContext";
+
+    /**
+     * The identified view (main-application plan M3.8, D139): the classes allowed to ask whether the caller may see
+     * identified patient details, through {@code IdentifiedViewGate} or {@code AccessContext.canSeeIdentified}. Empty:
+     * no names exist yet, and no screen shows any. A stage that shows names adds its class here as a reviewed change.
+     */
+    static final Set<String> IDENTIFIED_VIEW_ALLOW_LIST = Set.of();
+
+    static final ArchRule IDENTIFIED_VIEW_ONLY_FROM_ALLOW_LIST = noClasses()
+            .that(DescribedPredicate.not(
+                    named(union(IDENTIFIED_VIEW_ALLOW_LIST, Set.of(IDENTIFIED_VIEW_GATE, ACCESS_CONTEXT)))))
+            .should()
+            .dependOnClassesThat()
+            .haveFullyQualifiedName(IDENTIFIED_VIEW_GATE)
+            .orShould()
+            .callMethodWhere(callTo(ACCESS_CONTEXT, Set.of("canSeeIdentified")))
+            .because("the identified view is a gate, off; only reviewed classes may ask it (D139)");
+
+    @Test
+    void theIdentifiedViewIsAskedOnlyByAllowListedClasses() {
+        assertThat(IDENTIFIED_VIEW_ALLOW_LIST).as("no class may ask yet").isEmpty();
+        IDENTIFIED_VIEW_ONLY_FROM_ALLOW_LIST.check(PRODUCTION);
+        assertFails(IDENTIFIED_VIEW_ONLY_FROM_ALLOW_LIST, ArchitectureViolationFixtures.IdentifiedViewReader.class);
+        assertFails(IDENTIFIED_VIEW_ONLY_FROM_ALLOW_LIST, ArchitectureViolationFixtures.IdentifiedViewChecker.class);
+        assertThat(PRODUCTION.contain(IDENTIFIED_VIEW_GATE))
+                .as("the gate exists")
+                .isTrue();
+        assertThat(PRODUCTION.get(IDENTIFIED_VIEW_GATE).getMethodCallsFromSelf())
+                .as("the gate really asks the access context")
+                .anyMatch(call -> call.getTargetOwner().getName().equals(ACCESS_CONTEXT)
+                        && call.getName().equals("canSeeIdentified"));
+    }
+
+    /**
+     * The identified view cannot be asked around its gate (unit M3-U3, review 1, finding 3): outside the identity module
+     * no production class reads the constant {@code Permission.IDENTIFIED_VIEW}, so nobody writes
+     * {@code hasPermission(dept, IDENTIFIED_VIEW)} or {@code permissionsIn(dept).contains(IDENTIFIED_VIEW)} (a system
+     * scope holds it in every department; a user's authorities are the union of the user's departments). An enum
+     * {@code switch} naming it compiles to a synthetic class of the caller's package that reads it, so it is caught too.
+     * {@link #PERMISSION_BY_NAME_ONLY_IN_IDENTITY} closes the way by name, {@code Permission.valueOf}.
+     *
+     * <p><b>Out of reach, left to review</b> (code confirm round 2, suggestion 4): a loop over
+     * {@code Permission.values()} or {@code EnumSet.allOf(Permission.class)} that picks the view by name or position,
+     * {@code Enum.valueOf(Permission.class, ...)} and reflection; and every class inside the identity module itself,
+     * which may read the constant: a later controller or service placed in that module could read it around the gate,
+     * and only review keeps such a class out.
+     */
+    static final ArchRule IDENTIFIED_VIEW_CONSTANT_ONLY_IN_IDENTITY = noClasses()
+            .that()
+            .resideOutsideOfPackage("gy.gov.moh.nphrl.labplatform.identity..")
+            .should()
+            .accessField(Permission.class, Permission.IDENTIFIED_VIEW.name())
+            .because("the identified view is asked only through IdentifiedViewGate (D139, main-application plan M3.8)");
+
+    /**
+     * No {@code @PreAuthorize} or {@code @PostAuthorize} expression and no {@code @Secured} or {@code @RolesAllowed}
+     * value in production code names {@code IDENTIFIED_VIEW} (unit M3-U3, review 1, finding 3; the last two added by the
+     * code confirm round 2, suggestion 4): {@code hasAuthority('IDENTIFIED_VIEW')} would pass in every department for a
+     * user who holds the view in one, since a user's authorities are the union over the user's departments. Out of
+     * reach, left to review: an expression that builds the name from pieces, a custom security annotation, and the
+     * identity module's own classes (see {@link #IDENTIFIED_VIEW_CONSTANT_ONLY_IN_IDENTITY}).
+     */
+    static final ArchRule NO_AUTHORIZATION_EXPRESSION_NAMES_THE_IDENTIFIED_VIEW = classes()
+            .should(notNameInAnAuthorizationExpression(Permission.IDENTIFIED_VIEW.name()))
+            .because("an authority check is user-wide; the identified view is per department, through the gate");
+
+    /**
+     * Outside the identity module no production class calls or references {@code Permission.valueOf(String)} (code
+     * confirm round 2, suggestion 4): it reaches {@code IDENTIFIED_VIEW} by name without reading the field, around
+     * {@link #IDENTIFIED_VIEW_CONSTANT_ONLY_IN_IDENTITY}. Calls and method references ({@code Permission::valueOf}) are
+     * both read. Out of reach, left to review: {@code Enum.valueOf(Permission.class, ...)}, a loop over
+     * {@code Permission.values()}, reflection, and the identity module's own classes.
+     */
+    static final ArchRule PERMISSION_BY_NAME_ONLY_IN_IDENTITY = classes()
+            .that()
+            .resideOutsideOfPackage("gy.gov.moh.nphrl.labplatform.identity..")
+            .should(notReachPermissionByName())
+            .because("a permission named by text could be the identified view, asked around its gate (D139)");
+
+    @Test
+    void theIdentifiedViewConstantIsReadOnlyInTheIdentityModule() {
+        IDENTIFIED_VIEW_CONSTANT_ONLY_IN_IDENTITY.check(PRODUCTION);
+        assertFailsOnce(
+                IDENTIFIED_VIEW_CONSTANT_ONLY_IN_IDENTITY,
+                ArchitectureViolationFixtures.IdentifiedViewPermissionReader.class);
+        assertPasses(
+                IDENTIFIED_VIEW_CONSTANT_ONLY_IN_IDENTITY,
+                ArchitectureViolationFixtures.IdentifiedViewAuthorityCheck.class);
+        assertThat(PRODUCTION.get(ACCESS_CONTEXT).getFieldAccessesFromSelf())
+                .as("positive control: the identity module itself reads it (canSeeIdentified)")
+                .anyMatch(access -> access.getTarget().getName().equals(Permission.IDENTIFIED_VIEW.name()));
+    }
+
+    @Test
+    void noAuthorizationExpressionNamesTheIdentifiedView() {
+        NO_AUTHORIZATION_EXPRESSION_NAMES_THE_IDENTIFIED_VIEW.check(PRODUCTION);
+        assertFailsOnce(
+                NO_AUTHORIZATION_EXPRESSION_NAMES_THE_IDENTIFIED_VIEW,
+                ArchitectureViolationFixtures.IdentifiedViewAuthorityCheck.class);
+        assertFailsOnce(
+                NO_AUTHORIZATION_EXPRESSION_NAMES_THE_IDENTIFIED_VIEW,
+                ArchitectureViolationFixtures.IdentifiedViewSecuredCheck.class);
+        assertFailsOnce(
+                NO_AUTHORIZATION_EXPRESSION_NAMES_THE_IDENTIFIED_VIEW,
+                ArchitectureViolationFixtures.IdentifiedViewRolesAllowedCheck.class);
+        assertPasses(
+                NO_AUTHORIZATION_EXPRESSION_NAMES_THE_IDENTIFIED_VIEW,
+                ArchitectureViolationFixtures.IdentifiedViewPermissionReader.class);
+        assertPasses(
+                NO_AUTHORIZATION_EXPRESSION_NAMES_THE_IDENTIFIED_VIEW,
+                ArchitectureViolationFixtures.PermissionByName.class);
+        for (Class<?> annotated : List.of(
+                ArchitectureViolationFixtures.IdentifiedViewSecuredCheck.class,
+                ArchitectureViolationFixtures.IdentifiedViewRolesAllowedCheck.class)) {
+            assertPasses(IDENTIFIED_VIEW_CONSTANT_ONLY_IN_IDENTITY, annotated);
+            assertPasses(PERMISSION_BY_NAME_ONLY_IN_IDENTITY, annotated);
+        }
+        assertThat(PRODUCTION.stream()
+                        .flatMap(javaClass -> javaClass.getMethods().stream())
+                        .anyMatch(method -> method.isAnnotatedWith(PreAuthorize.class)))
+                .as("positive control: production code has @PreAuthorize expressions for the rule to read")
+                .isTrue();
+    }
+
+    @Test
+    void permissionByNameIsUsedOnlyInTheIdentityModule() {
+        PERMISSION_BY_NAME_ONLY_IN_IDENTITY.check(PRODUCTION);
+        assertFailsOnce(PERMISSION_BY_NAME_ONLY_IN_IDENTITY, ArchitectureViolationFixtures.PermissionByName.class);
+        assertFailsOnce(
+                PERMISSION_BY_NAME_ONLY_IN_IDENTITY, ArchitectureViolationFixtures.PermissionByNameReference.class);
+        assertPasses(
+                PERMISSION_BY_NAME_ONLY_IN_IDENTITY,
+                ArchitectureViolationFixtures.IdentifiedViewPermissionReader.class);
+        assertPasses(IDENTIFIED_VIEW_CONSTANT_ONLY_IN_IDENTITY, ArchitectureViolationFixtures.PermissionByName.class);
+        assertPasses(
+                IDENTIFIED_VIEW_CONSTANT_ONLY_IN_IDENTITY,
+                ArchitectureViolationFixtures.PermissionByNameReference.class);
+    }
+
+    /**
+     * Violated by every call or method reference from a class to {@code Permission.valueOf}: one violation each.
+     */
+    private static ArchCondition<JavaClass> notReachPermissionByName() {
+        return new ArchCondition<>("not call or reference Permission.valueOf") {
+            @Override
+            public void check(JavaClass javaClass, ConditionEvents events) {
+                Stream.<JavaAccess<?>>concat(
+                                javaClass.getMethodCallsFromSelf().stream(),
+                                javaClass.getMethodReferencesFromSelf().stream())
+                        .filter(access -> access.getTargetOwner().isEquivalentTo(Permission.class)
+                                && access.getName().equals("valueOf"))
+                        .forEach(access -> events.add(SimpleConditionEvent.violated(access, access.getDescription())));
+            }
+        };
+    }
+
+    /**
+     * Violated by a class, or a method of it, annotated with an authorization expression ({@code @PreAuthorize},
+     * {@code @PostAuthorize}) whose text contains {@code text}, or with {@code @Secured} or {@code @RolesAllowed} one of
+     * whose values contains it: one violation per annotated element.
+     */
+    private static ArchCondition<JavaClass> notNameInAnAuthorizationExpression(String text) {
+        return new ArchCondition<>(
+                "not name " + text + " in a @PreAuthorize, @PostAuthorize, @Secured or @RolesAllowed annotation") {
+            @Override
+            public void check(JavaClass javaClass, ConditionEvents events) {
+                List<String> elements = new ArrayList<>();
+                if (annotationNames(javaClass, text)) {
+                    elements.add(javaClass.getName());
+                }
+                for (JavaMethod method : javaClass.getMethods()) {
+                    if (annotationNames(method, text)) {
+                        elements.add(method.getFullName());
+                    }
+                }
+                for (String element : elements) {
+                    events.add(SimpleConditionEvent.violated(
+                            javaClass, element + " names " + text + " in an authorization expression"));
+                }
+            }
+        };
+    }
+
+    /** Whether one of the four authorization annotations on {@code element} names {@code text}. */
+    private static boolean annotationNames(HasAnnotations<?> element, String text) {
+        return expressionNames(
+                        element.tryGetAnnotationOfType(PreAuthorize.class).map(PreAuthorize::value), text)
+                || expressionNames(
+                        element.tryGetAnnotationOfType(PostAuthorize.class).map(PostAuthorize::value), text)
+                || expressionNames(
+                        element.tryGetAnnotationOfType(Secured.class).map(secured -> String.join(",", secured.value())),
+                        text)
+                || expressionNames(
+                        element.tryGetAnnotationOfType(RolesAllowed.class)
+                                .map(roles -> String.join(",", roles.value())),
+                        text);
+    }
+
+    private static boolean expressionNames(java.util.Optional<String> expression, String text) {
+        return expression.filter(value -> value.contains(text)).isPresent();
+    }
+
+    /** Exactly one finding, naming the fixture (a rule that fails for a reason of its own would show more). */
+    private static void assertFailsOnce(ArchRule rule, Class<?> fixture) {
+        List<String> details = rule.evaluate(new ClassFileImporter().importClasses(fixture))
+                .getFailureReport()
+                .getDetails();
+        assertThat(details)
+                .as("%s must be caught exactly once by: %s", fixture.getSimpleName(), rule.getDescription())
+                .hasSize(1)
+                .allMatch(line -> line.contains(fixture.getName()));
     }
 
     @Test

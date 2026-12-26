@@ -77,7 +77,9 @@ class RestrictedDepartmentAccessIT extends RestrictedDepartmentSupport {
     void theDirectorCoversEveryDepartment() {
         AccessContext director = accessContextOf(DIRECTOR);
 
-        assertThat(director.allDepartments()).isTrue();
+        // Main-application plan M3.6: through the explicit list of every unsealed department, never a bypass.
+        assertThat(director.allDepartments()).isFalse();
+        assertThat(director.departmentIds()).isEqualTo(unsealedDepartments());
         for (UUID department : List.of(HAEM_CHEM, SEROLOGY, RESTRICTED)) {
             assertThat(director.permissionsIn(department)).isEqualTo(DIRECTOR_IN_DEPARTMENT);
         }
@@ -160,11 +162,19 @@ class RestrictedDepartmentAccessIT extends RestrictedDepartmentSupport {
     }
 
     @Test
-    void theFilterIsBoundToTheExplicitListForTheAdminAndDisabledForTheDirector() {
+    void theFilterIsBoundToTheExplicitListForTheAdminAndTheDirector() {
         assertThat(as(ADMIN, probe::boundDepartmentIds)).contains(Set.of(HAEM_CHEM, SEROLOGY));
         assertThat(as(MIXED_ADMIN, probe::boundDepartmentIds)).contains(Set.of(HAEM_CHEM, SEROLOGY, RESTRICTED));
-        assertThat(as(DIRECTOR, probe::boundDepartmentIds)).isEmpty();
+        // Main-application plan M3.6: the Director too is bound to the explicit list (every unsealed department).
+        assertThat(as(DIRECTOR, probe::boundDepartmentIds)).contains(unsealedDepartments());
         assertThat(as(RESTRICTED_HEAD, probe::boundDepartmentIds)).contains(Set.of(RESTRICTED));
+    }
+
+    /** Every unsealed department in this context's table (the seeded three and the restricted fixture). */
+    private Set<UUID> unsealedDepartments() {
+        return Set.copyOf(jdbc.sql("SELECT id FROM department WHERE NOT sealed")
+                .query(UUID.class)
+                .list());
     }
 
     @Test
@@ -370,11 +380,12 @@ class RestrictedDepartmentAccessIT extends RestrictedDepartmentSupport {
     /**
      * The catalog was read while no department was restricted (60 s cache), then a restricted department appeared.
      * The Admin's context, built from that catalog, must still read through its explicit list: no ORM row, no count and
-     * no native allowed id of the new department. The Director's context, which covers every department, does see it.
+     * no native allowed id of the new department. Since main-application plan M3.6 the same holds for the Director: a
+     * department missing from the catalog counts as sealed, so no user context reads it.
      * Everything runs in one transaction that is rolled back, so the new department never reaches other tests.
      */
     @Test
-    void aRestrictedDepartmentMissingFromAWarmUnrestrictedCatalogIsNeverReadByTheAdmin() {
+    void aRestrictedDepartmentMissingFromAWarmUnrestrictedCatalogIsNeverReadByTheAdminOrTheDirector() {
         DepartmentCatalog warmUnrestricted = DepartmentCatalog.unrestricted(List.of(HAEM_CHEM, SEROLOGY));
         AccessContext staleAdmin =
                 identityLookup.loadGrants(userId(ADMIN)).orElseThrow().toAccessContext(warmUnrestricted);
@@ -402,12 +413,18 @@ class RestrictedDepartmentAccessIT extends RestrictedDepartmentSupport {
             assertThat(Set.of(ResultMetricsJdbc.allowed(jdbc, staleAdmin)))
                     .containsExactlyInAnyOrder(HAEM_CHEM, SEROLOGY);
         });
+        assertThat(staleDirector.allDepartments())
+                .as("no user context bypasses scoping (M3.6)")
+                .isFalse();
         withLateRestrictedDepartment(staleDirector, late -> {
-            assertContainsRows(probe.listAll(), late);
-            assertThat(probe.boundDepartmentIds())
-                    .as("the Director bypasses the filter")
-                    .isEmpty();
-            assertThat(Set.of(ResultMetricsJdbc.allowed(jdbc, staleDirector))).contains(late.departmentId());
+            Map<String, Map<UUID, UUID>> listed = probe.listAll();
+            assertLacksRows(listed, late);
+            assertContainsRows(listed, haem);
+            assertThat(probe.boundDepartmentIds()).contains(Set.of(HAEM_CHEM, SEROLOGY));
+            assertThat(probe.findEachById(late.departmentOwnedIds()))
+                    .allSatisfy((entity, found) -> assertThat(found).as(entity).isFalse());
+            assertThat(Set.of(ResultMetricsJdbc.allowed(jdbc, staleDirector)))
+                    .containsExactlyInAnyOrder(HAEM_CHEM, SEROLOGY);
         });
     }
 
@@ -419,8 +436,10 @@ class RestrictedDepartmentAccessIT extends RestrictedDepartmentSupport {
                 status.setRollbackOnly();
                 UUID late = UUID.randomUUID();
                 jdbc.sql("""
-                                INSERT INTO department (id, code, name, sensitivity, restricted)
-                                VALUES (:id, :code, 'Late restricted fixture (test only)', 'SENSITIVE', true)
+                                INSERT INTO department
+                                       (id, code, name, sensitivity, restricted, sealed, identified_view)
+                                VALUES (:id, :code, 'Late restricted fixture (test only)', 'SENSITIVE',
+                                        true, false, false)
                                 """)
                         .param("id", late)
                         .param("code", "late-" + Long.toHexString(late.getMostSignificantBits() & Long.MAX_VALUE))
