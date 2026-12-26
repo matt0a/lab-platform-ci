@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nphrl:haem-chem/glucose/v1",
+  "x-illustrative": "Illustrative values (Decision D12): the unit, plausible range, the fasting reference range and critical limits are placeholders until the Haem/Chem questionnaire answers are confirmed. Not NPHRL's SOP.",
+  "title": "Glucose",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["value"],
+  "properties": {
+    "value": {
+      "type": "number",
+      "title": "Glucose (mmol/L)",
+      "description": "Plasma glucose. The reference range shown is for a fasting sample.",
+      "minimum": 0.5,
+      "maximum": 60.0,
+      "x-unit": "mmol/L",
+      "x-decimals": 1,
+      "x-reference-range": { "low": 3.9, "high": 6.1 },
+      "x-critical-range": { "low": 2.5, "high": 25.0 }
+    },
+    "comment": {
+      "type": "string",
+      "title": "Comment",
+      "description": "Technical notes only. Do not enter patient names or contact details.",
+      "maxLength": 500
+    }
+  }
+}
