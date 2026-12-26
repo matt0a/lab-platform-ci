@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "x-illustrative": "Illustrative layout (Decision D12) shaped by the Serology questionnaire (Decision D61).",
+  "layout": [
+    { "type": "section", "title": "Result", "fields": ["result"] },
+    { "type": "section", "title": "Run details", "fields": ["kit_lot"] },
+    { "type": "section", "title": "Notes", "fields": ["comment"] }
+  ],
+  "widgets": { "result": "radio", "kit_lot": "text", "comment": "textarea" }
+}
