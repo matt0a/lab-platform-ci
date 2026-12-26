@@ -1,0 +1,13 @@
+{
+  "x-illustrative": "Illustrative values (Decision D12): this import profile is the template of an illustrative result form (main-application plan, stage 5, step S5.4); its columns follow the form and change only with it, by a reviewed change. Not NPHRL's SOP.",
+  "department": "haem-chem",
+  "test": "haemoglobin",
+  "version": 1,
+  "formVersion": 1,
+  "fileKind": "CSV",
+  "columns": [
+    {"header": "accession_no", "type": "ACCESSION_NO", "required": true},
+    {"header": "haemoglobin.value", "type": "NUMBER", "required": true},
+    {"header": "haemoglobin.released_at", "type": "DATE_TIME", "required": true}
+  ]
+}

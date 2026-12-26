@@ -1,0 +1,6 @@
+# Synthetic, for case B of Amendment 14, correction 2 (SecondApplicationYamlIT): the one property whose value the
+# second application of SecondApplicationYamlProbe reads. The value is the registry constant
+# SyntheticMarkers.YAML_DOCUMENT; SyntheticMarkersTest's rule L1 ties this file's text to it.
+zz:
+  yaml:
+    note: ZZ-yaml-document-note
