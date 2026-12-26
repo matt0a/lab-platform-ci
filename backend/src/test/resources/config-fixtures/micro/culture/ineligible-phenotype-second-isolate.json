@@ -1,0 +1,18 @@
+{
+  "specimen": "BLOOD",
+  "category": "ORGANISM_ISOLATED",
+  "isolates": [
+    {
+      "organism": "ESCHERICHIA_COLI",
+      "screen_complete": true,
+      "phenotypes": []
+    },
+    {
+      "organism": "STAPHYLOCOCCUS_AUREUS",
+      "screen_complete": true,
+      "phenotypes": [
+        "VRE"
+      ]
+    }
+  ]
+}
