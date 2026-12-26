@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nphrl:serology/dengue_igm/v1",
+  "x-illustrative": "Illustrative values (Decision D12): result codes, the OD range and decimals and the kit-lot format are placeholders shaped by the Serology questionnaire (Decision D60). Not NPHRL's SOP or kit insert.",
+  "title": "Dengue IgM ELISA",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["result", "od_value", "kit_lot"],
+  "properties": {
+    "result": {
+      "type": "string",
+      "title": "Result",
+      "description": "Interpretation from the kit insert. An equivocal reading is repeated and never reported, so only positive or negative is entered.",
+      "enum": ["POSITIVE", "NEGATIVE"],
+      "x-enum-labels": { "POSITIVE": "Positive", "NEGATIVE": "Negative" }
+    },
+    "od_value": {
+      "type": "number",
+      "title": "Optical density (OD)",
+      "description": "Sample OD read by the ELISA plate reader. Recorded for the lab, not printed on the report.",
+      "minimum": 0,
+      "maximum": 4,
+      "x-unit": "OD",
+      "x-decimals": 3
+    },
+    "kit_lot": {
+      "type": "string",
+      "title": "Kit lot number",
+      "pattern": "^[A-Z0-9-]{3,20}$",
+      "maxLength": 20
+    },
+    "comment": {
+      "type": "string",
+      "title": "Comment",
+      "description": "Technical notes only. Do not enter patient names or contact details.",
+      "maxLength": 500
+    }
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nphrl:serology/hiv_elisa/v1",
+  "x-illustrative": "Illustrative values (Decision D12): the OD range and decimals and the kit-lot format are placeholders. The result bands are as printed on Serology's HIV Ag/Ab ELISA worksheet (Decision D106). Not NPHRL's SOP or kit insert.",
+  "title": "HIV Ag/Ab ELISA",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["result", "od_value", "kit_lot"],
+  "properties": {
+    "result": {
+      "type": "string",
+      "title": "Result",
+      "description": "From the sample's OD/CO: below 0.9 negative; 0.9 to below 1.0 equivocal, repeated in duplicate and never reported; 1.0 or more positive.",
+      "enum": ["POSITIVE", "NEGATIVE"],
+      "x-enum-labels": { "POSITIVE": "Positive", "NEGATIVE": "Negative" }
+    },
+    "od_value": {
+      "type": "number",
+      "title": "Optical density (OD)",
+      "description": "Sample OD read by the ELISA plate reader. Recorded for the lab, not printed on the report.",
+      "minimum": 0,
+      "maximum": 4,
+      "x-unit": "OD",
+      "x-decimals": 3
+    },
+    "kit_lot": {
+      "type": "string",
+      "title": "Kit lot number",
+      "pattern": "^[A-Z0-9-]{3,20}$",
+      "maxLength": 20
+    },
+    "comment": {
+      "type": "string",
+      "title": "Comment",
+      "description": "Technical notes only. Do not enter patient names or contact details.",
+      "maxLength": 500
+    }
+  }
+}
