@@ -1,0 +1,53 @@
+{
+  "specimen": "URINE",
+  "category": "ORGANISM_ISOLATED",
+  "isolates": [
+    {
+      "organism": "ESCHERICHIA_COLI",
+      "screen_complete": true,
+      "phenotypes": [
+        "ESBL"
+      ],
+      "susceptibility": {
+        "AMP": "R",
+        "CXM": "R",
+        "CAZ": "S",
+        "IPM": "S",
+        "GEN": "I",
+        "CIP": "R",
+        "NOR": "R",
+        "SXT": "R",
+        "NIT": "S",
+        "FOS": "S"
+      }
+    },
+    {
+      "organism": "STAPHYLOCOCCUS_AUREUS",
+      "screen_complete": true,
+      "phenotypes": [
+        "MRSA",
+        "ICR"
+      ],
+      "susceptibility": {
+        "OXA": "R",
+        "CIP": "S",
+        "ERY": "R",
+        "CLI": "R",
+        "VAN": "S",
+        "LNZ": "S"
+      }
+    },
+    {
+      "organism": "ENTEROCOCCUS_FAECIUM",
+      "screen_complete": true,
+      "phenotypes": [
+        "VRE"
+      ],
+      "susceptibility": {
+        "AMP": "R",
+        "VAN": "R",
+        "LNZ": "S"
+      }
+    }
+  ]
+}

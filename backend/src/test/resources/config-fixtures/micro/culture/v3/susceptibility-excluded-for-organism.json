@@ -1,0 +1,14 @@
+{
+  "specimen": "URINE",
+  "category": "ORGANISM_ISOLATED",
+  "isolates": [
+    {
+      "organism": "KLEBSIELLA_PNEUMONIAE",
+      "screen_complete": false,
+      "susceptibility": {
+        "AMP": "R",
+        "CXM": "S"
+      }
+    }
+  ]
+}
