@@ -1,0 +1,44 @@
+# Profile "dev". Local development: ./mvnw spring-boot:run (the Maven plugin activates this profile).
+# Reads secrets (JWT_SECRET, SEED_USER_PASSWORD, POSTGRES_PASSWORD) from the repo-root .env;
+# the app runs from backend/, hence ../.env. KEY=value lines are read as properties.
+# Startup fails with a clear message if JWT_SECRET is missing (see env.example).
+# Listen on the loopback interface only: the local demo backend is not reachable from the network.
+server:
+  address: 127.0.0.1
+
+spring:
+  config:
+    import: optional:file:../.env[.properties]
+  docker:
+    compose:
+      # Starts backend/compose.yaml (PostgreSQL 17) and builds the datasource from the container.
+      enabled: true
+      # Interpolate POSTGRES_PASSWORD in compose.yaml from the repo-root .env (path relative to backend/).
+      arguments:
+        - "--env-file"
+        - "../.env"
+
+# OpenAPI description and Swagger UI (S1.11): on, and readable without a token in this profile only (see
+# SecurityConfiguration). Acceptable because the dev backend listens on 127.0.0.1. The frontend's
+# "npm run gen:api" reads http://localhost:8080/v3/api-docs.
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true
+
+# Diagnosing a sign-in problem (main-application plan M2.6f): Spring Security's own DEBUG lines. These levels print
+# NOTHING on their own: the application's logging refuses every library line below INFO unless the start is lifted
+# from the test class path (ENVIRONMENT.md, "Library DEBUG lines for a developer"). Uncomment them with such a start,
+# against made-up data only. The last two are pinned at INFO by logback-spring.xml and must be named explicitly.
+#logging:
+#  level:
+#    org.springframework.security: DEBUG
+#    org.springframework.security.web.FilterChainProxy: DEBUG
+#    org.springframework.security.web.access.intercept: DEBUG
+
+# Local sign-in (main-application plan M3.9): passwords checked by the application against the synthetic seed users.
+# Allowed only in dev, demo, ci and test; a deployment states oidc (backend/ENVIRONMENT.md, "Identity mode").
+labplatform:
+  identity:
+    mode: local

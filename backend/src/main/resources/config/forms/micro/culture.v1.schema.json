@@ -1,0 +1,267 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nphrl:micro/culture/v1",
+  "x-illustrative": "Illustrative values (Decision D12): the culture categories and their labels, the specimen codes, the organism list with its groups and the phenotype eligibility are mapped from the Microbiology questionnaire and the plan's Stage 3b definitions until the head of Microbiology confirms them. Not NPHRL's SOP.",
+  "title": "Culture",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["specimen", "category"],
+  "properties": {
+    "specimen": {
+      "type": "string",
+      "title": "Specimen type",
+      "description": "Blood, urine, or another specimen (then choose which).",
+      "enum": ["BLOOD", "URINE", "OTHER"],
+      "x-enum-labels": { "BLOOD": "Blood", "URINE": "Urine", "OTHER": "Other" }
+    },
+    "specimen_other": {
+      "type": "string",
+      "title": "Other specimen type",
+      "description": "Only when the specimen type is Other.",
+      "enum": ["EAR", "EYE", "FLUID", "TISSUE", "UPPER_RESPIRATORY", "WOUND", "OTHER_SITE"],
+      "x-enum-labels": {
+        "EAR": "Ear",
+        "EYE": "Eye",
+        "FLUID": "Body fluid",
+        "TISSUE": "Tissue",
+        "UPPER_RESPIRATORY": "Upper respiratory",
+        "WOUND": "Wound",
+        "OTHER_SITE": "Other site"
+      }
+    },
+    "category": {
+      "type": "string",
+      "title": "Culture result",
+      "description": "No growth covers no growth at 48 hours and, for blood, no growth after 5 days. Record organisms only for Organism isolated; Rejected means no culture was performed.",
+      "enum": ["NO_GROWTH", "NO_SIGNIFICANT_GROWTH", "MIXED_GROWTH", "CONTAMINATED", "ORGANISM_ISOLATED", "REJECTED"],
+      "x-enum-labels": {
+        "NO_GROWTH": "No growth",
+        "NO_SIGNIFICANT_GROWTH": "Insignificant growth",
+        "MIXED_GROWTH": "Mixed growth",
+        "CONTAMINATED": "Possible contamination",
+        "ORGANISM_ISOLATED": "Organism isolated",
+        "REJECTED": "Rejected, not cultured"
+      }
+    },
+    "isolates": {
+      "type": "array",
+      "title": "Isolates",
+      "description": "One to three organisms, numbered in the order they are reported.",
+      "minItems": 1,
+      "maxItems": 3,
+      "x-item-label": "Isolate",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["organism", "screen_complete"],
+        "properties": {
+          "organism": {
+            "type": "string",
+            "title": "Organism",
+            "description": "As identified (MALDI-TOF Biotyper or VITEK 2). Choose Other organism if it is not on the list.",
+            "enum": [
+              "ESCHERICHIA_COLI",
+              "KLEBSIELLA_PNEUMONIAE",
+              "KLEBSIELLA_OXYTOCA",
+              "ENTEROBACTER_CLOACAE",
+              "CITROBACTER_FREUNDII",
+              "PROTEUS_MIRABILIS",
+              "MORGANELLA_MORGANII",
+              "SERRATIA_MARCESCENS",
+              "SALMONELLA_SPP",
+              "SHIGELLA_SPP",
+              "PSEUDOMONAS_AERUGINOSA",
+              "ACINETOBACTER_BAUMANNII",
+              "STAPHYLOCOCCUS_AUREUS",
+              "ENTEROCOCCUS_FAECALIS",
+              "ENTEROCOCCUS_FAECIUM",
+              "COAG_NEG_STAPHYLOCOCCI",
+              "STREPTOCOCCUS_PNEUMONIAE",
+              "STREPTOCOCCUS_PYOGENES",
+              "STREPTOCOCCUS_AGALACTIAE",
+              "HAEMOPHILUS_INFLUENZAE",
+              "CANDIDA_ALBICANS",
+              "CANDIDA_OTHER",
+              "OTHER_ORGANISM"
+            ],
+            "x-enum-labels": {
+              "ESCHERICHIA_COLI": "Escherichia coli",
+              "KLEBSIELLA_PNEUMONIAE": "Klebsiella pneumoniae",
+              "KLEBSIELLA_OXYTOCA": "Klebsiella oxytoca",
+              "ENTEROBACTER_CLOACAE": "Enterobacter cloacae complex",
+              "CITROBACTER_FREUNDII": "Citrobacter freundii",
+              "PROTEUS_MIRABILIS": "Proteus mirabilis",
+              "MORGANELLA_MORGANII": "Morganella morganii",
+              "SERRATIA_MARCESCENS": "Serratia marcescens",
+              "SALMONELLA_SPP": "Salmonella species",
+              "SHIGELLA_SPP": "Shigella species",
+              "PSEUDOMONAS_AERUGINOSA": "Pseudomonas aeruginosa",
+              "ACINETOBACTER_BAUMANNII": "Acinetobacter baumannii complex",
+              "STAPHYLOCOCCUS_AUREUS": "Staphylococcus aureus",
+              "ENTEROCOCCUS_FAECALIS": "Enterococcus faecalis",
+              "ENTEROCOCCUS_FAECIUM": "Enterococcus faecium",
+              "COAG_NEG_STAPHYLOCOCCI": "Coagulase-negative staphylococci",
+              "STREPTOCOCCUS_PNEUMONIAE": "Streptococcus pneumoniae",
+              "STREPTOCOCCUS_PYOGENES": "Streptococcus pyogenes (group A)",
+              "STREPTOCOCCUS_AGALACTIAE": "Streptococcus agalactiae (group B)",
+              "HAEMOPHILUS_INFLUENZAE": "Haemophilus influenzae",
+              "CANDIDA_ALBICANS": "Candida albicans",
+              "CANDIDA_OTHER": "Candida species, not albicans",
+              "OTHER_ORGANISM": "Other organism (not on this list)"
+            },
+            "x-enum-groups": {
+              "ESCHERICHIA_COLI": "ENTEROBACTERALES",
+              "KLEBSIELLA_PNEUMONIAE": "ENTEROBACTERALES",
+              "KLEBSIELLA_OXYTOCA": "ENTEROBACTERALES",
+              "ENTEROBACTER_CLOACAE": "ENTEROBACTERALES",
+              "CITROBACTER_FREUNDII": "ENTEROBACTERALES",
+              "PROTEUS_MIRABILIS": "ENTEROBACTERALES",
+              "MORGANELLA_MORGANII": "ENTEROBACTERALES",
+              "SERRATIA_MARCESCENS": "ENTEROBACTERALES",
+              "SALMONELLA_SPP": "ENTEROBACTERALES",
+              "SHIGELLA_SPP": "ENTEROBACTERALES",
+              "PSEUDOMONAS_AERUGINOSA": "P_AERUGINOSA",
+              "ACINETOBACTER_BAUMANNII": "A_BAUMANNII",
+              "STAPHYLOCOCCUS_AUREUS": "S_AUREUS",
+              "ENTEROCOCCUS_FAECALIS": "E_FAECALIS_FAECIUM",
+              "ENTEROCOCCUS_FAECIUM": "E_FAECALIS_FAECIUM",
+              "COAG_NEG_STAPHYLOCOCCI": "OTHER",
+              "STREPTOCOCCUS_PNEUMONIAE": "OTHER",
+              "STREPTOCOCCUS_PYOGENES": "OTHER",
+              "STREPTOCOCCUS_AGALACTIAE": "OTHER",
+              "HAEMOPHILUS_INFLUENZAE": "OTHER",
+              "CANDIDA_ALBICANS": "OTHER",
+              "CANDIDA_OTHER": "OTHER",
+              "OTHER_ORGANISM": "OTHER"
+            }
+          },
+          "screen_complete": {
+            "type": "boolean",
+            "title": "Resistance screen complete",
+            "description": "Tick only when every resistance phenotype that applies to this organism was assessed (VITEK 2 and disk diffusion, CLSI M100 36th edition). If any is still pending, leave it unticked and record no phenotypes."
+          },
+          "phenotypes": {
+            "type": "array",
+            "title": "Resistance phenotypes detected",
+            "description": "Only the phenotypes that apply to the organism. Leave all unticked if none was detected.",
+            "uniqueItems": true,
+            "maxItems": 6,
+            "items": {
+              "type": "string",
+              "enum": ["ESBL", "CRE", "MBL", "MRSA", "VRE", "ICR"],
+              "x-enum-labels": {
+                "ESBL": "ESBL (extended-spectrum beta-lactamase)",
+                "CRE": "CRE (carbapenemase or carbapenem resistance)",
+                "MBL": "MBL (metallo-beta-lactamase)",
+                "MRSA": "MRSA (methicillin-resistant Staphylococcus aureus)",
+                "VRE": "VRE (vancomycin-resistant enterococcus)",
+                "ICR": "Inducible clindamycin resistance"
+              }
+            },
+            "x-eligible-groups": {
+              "ESBL": ["ENTEROBACTERALES"],
+              "CRE": ["ENTEROBACTERALES"],
+              "MBL": ["ENTEROBACTERALES", "P_AERUGINOSA", "A_BAUMANNII"],
+              "MRSA": ["S_AUREUS"],
+              "VRE": ["E_FAECALIS_FAECIUM"],
+              "ICR": ["S_AUREUS"]
+            }
+          }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "screen_complete": { "const": true } }, "required": ["screen_complete"] },
+            "then": { "properties": { "phenotypes": true }, "required": ["phenotypes"] }
+          },
+          {
+            "if": { "properties": { "screen_complete": { "const": false } }, "required": ["screen_complete"] },
+            "then": { "properties": { "phenotypes": false } }
+          },
+          {
+            "if": {
+              "properties": {
+                "organism": {
+                  "enum": [
+                    "ESCHERICHIA_COLI",
+                    "KLEBSIELLA_PNEUMONIAE",
+                    "KLEBSIELLA_OXYTOCA",
+                    "ENTEROBACTER_CLOACAE",
+                    "CITROBACTER_FREUNDII",
+                    "PROTEUS_MIRABILIS",
+                    "MORGANELLA_MORGANII",
+                    "SERRATIA_MARCESCENS",
+                    "SALMONELLA_SPP",
+                    "SHIGELLA_SPP"
+                  ]
+                }
+              },
+              "required": ["organism"]
+            },
+            "then": { "properties": { "phenotypes": { "type": "array", "items": { "enum": ["ESBL", "CRE", "MBL"] } } } }
+          },
+          {
+            "if": {
+              "properties": { "organism": { "enum": ["PSEUDOMONAS_AERUGINOSA", "ACINETOBACTER_BAUMANNII"] } },
+              "required": ["organism"]
+            },
+            "then": { "properties": { "phenotypes": { "type": "array", "items": { "enum": ["MBL"] } } } }
+          },
+          {
+            "if": { "properties": { "organism": { "const": "STAPHYLOCOCCUS_AUREUS" } }, "required": ["organism"] },
+            "then": { "properties": { "phenotypes": { "type": "array", "items": { "enum": ["MRSA", "ICR"] } } } }
+          },
+          {
+            "if": {
+              "properties": { "organism": { "enum": ["ENTEROCOCCUS_FAECALIS", "ENTEROCOCCUS_FAECIUM"] } },
+              "required": ["organism"]
+            },
+            "then": { "properties": { "phenotypes": { "type": "array", "items": { "enum": ["VRE"] } } } }
+          },
+          {
+            "if": {
+              "properties": {
+                "organism": {
+                  "enum": [
+                    "COAG_NEG_STAPHYLOCOCCI",
+                    "STREPTOCOCCUS_PNEUMONIAE",
+                    "STREPTOCOCCUS_PYOGENES",
+                    "STREPTOCOCCUS_AGALACTIAE",
+                    "HAEMOPHILUS_INFLUENZAE",
+                    "CANDIDA_ALBICANS",
+                    "CANDIDA_OTHER",
+                    "OTHER_ORGANISM"
+                  ]
+                }
+              },
+              "required": ["organism"]
+            },
+            "then": { "properties": { "phenotypes": { "type": "array", "maxItems": 0 } } }
+          }
+        ]
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "specimen": { "const": "OTHER" } }, "required": ["specimen"] },
+      "then": { "properties": { "specimen_other": true }, "required": ["specimen_other"] }
+    },
+    {
+      "if": { "properties": { "specimen": { "enum": ["BLOOD", "URINE"] } }, "required": ["specimen"] },
+      "then": { "properties": { "specimen_other": false } }
+    },
+    {
+      "if": { "properties": { "category": { "const": "ORGANISM_ISOLATED" } }, "required": ["category"] },
+      "then": { "properties": { "isolates": true }, "required": ["isolates"] }
+    },
+    {
+      "if": {
+        "properties": {
+          "category": { "enum": ["NO_GROWTH", "NO_SIGNIFICANT_GROWTH", "MIXED_GROWTH", "CONTAMINATED", "REJECTED"] }
+        },
+        "required": ["category"]
+      },
+      "then": { "properties": { "isolates": false } }
+    }
+  ]
+}
