@@ -1,0 +1,401 @@
+package gy.gov.moh.nphrl.labplatform.identity.internal;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import gy.gov.moh.nphrl.labplatform.SamplesAndResultsApiSupport;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.web.servlet.MvcResult;
+import tools.jackson.databind.JsonNode;
+
+/**
+ * What a holder of the quality assurance role reaches (main-application plan M3.4b, D324: the audit log and account
+ * management only, with no reading of results and no export). The role holds exactly {@code AUDIT_READ} and
+ * {@code USER_ADMIN} through an all-departments grant, both GLOBAL_ONLY, so no department is visible to it.
+ *
+ * <p>Reachable: the department list (empty), the antibiotic and facility reference lists. Refused by the endpoint's
+ * coarse permission gate, before any department or record is looked at, with one and the same 403 body (apart from
+ * {@code instance}): the dashboard of each shipped department and of an unknown code, the hub, a sample and a result
+ * by a real id, the sample lookup by a real accession number (whose refusal is recorded: one {@code SAMPLE_LOOKED_UP}
+ * row with no department, naming the holder), the CSV export of each shipped department, and the notifications list.
+ *
+ * <p>Every request is well-formed (a valid period, a valid body), and each row has its control: a holder of the row's
+ * permission gets 200 on the very same request (for the unknown code, the 404 of the department check, which shows
+ * the request passed the gate and validation), so each 403 comes from the gate and not from validation. Synthetic
+ * data only: role-style logins, generated codes.
+ */
+class QualityAssuranceRoleIT extends SamplesAndResultsApiSupport {
+
+    private static final String PERIOD = "range=30d";
+
+    private String holder;
+
+    @BeforeEach
+    void qualityAssuranceHolder() {
+        holder = testUser("qa.holder.", Map.of());
+        jdbc.sql("""
+                        INSERT INTO user_department_role (id, user_id, department_id, role_id, role_all_departments)
+                        VALUES (:id, :user, CAST(NULL AS uuid), :role, true)
+                        """)
+                .param("id", UUID.randomUUID())
+                .param("user", userId(holder))
+                .param("role", SeededRoles.QUALITY_ASSURANCE_ID)
+                .update();
+        identityLookup.evictAll();
+    }
+
+    /** What the holder reaches with its two permissions: the shell's department list and the reference lists. */
+    @Test
+    void theHolderReachesTheEmptyDepartmentListAndTheReferenceLists() throws Exception {
+        MvcResult departments = getAs(holder, "/api/v1/departments");
+        assertThat(departments.getResponse().getStatus()).isEqualTo(200);
+        assertThat(json(departments).isArray()).isTrue();
+        assertThat(json(departments))
+                .as("no department is visible to the holder")
+                .isEmpty();
+        assertThat(json(getAs(ADMIN, "/api/v1/departments")))
+                .as("control: the Admin is listed departments")
+                .isNotEmpty();
+
+        assertThat(getAs(holder, "/api/v1/config/antibiotics").getResponse().getStatus())
+                .isEqualTo(200);
+        assertThat(getAs(holder, "/api/v1/facilities").getResponse().getStatus())
+                .isEqualTo(200);
+    }
+
+    /**
+     * The endpoint families the plan names (the three shipped departments' dashboards and an unknown code's, the hub, a
+     * sample and a result by id, the sample lookup, the three CSV exports and the notifications list) answer the holder
+     * the gate's 403, all with the same body apart from {@code instance}; the control on each same request is a holder
+     * of the row's permission. Every other route: {@link #everyRouteRefusesTheHolderExceptTheAllowList()}.
+     */
+    @Test
+    void theDashboardsHubSampleResultLookupExportsAndNotificationsRefuseTheHolderAtTheirGates() throws Exception {
+        DepartmentRows haemChem = departmentRows(HAEM_CHEM);
+
+        // path -> (the control's login, the control's expected status)
+        Map<String, Control> gets = new LinkedHashMap<>();
+        gets.put("/api/v1/departments/haem-chem/dashboard?" + PERIOD, new Control(ADMIN, 200));
+        gets.put("/api/v1/departments/serology/dashboard?" + PERIOD, new Control(ADMIN, 200));
+        gets.put("/api/v1/departments/micro/dashboard?" + PERIOD, new Control(DIRECTOR, 200));
+        gets.put("/api/v1/departments/no-such-department/dashboard?" + PERIOD, new Control(ADMIN, 404));
+        gets.put("/api/v1/hub?" + PERIOD, new Control(ADMIN, 200));
+        gets.put(SAMPLES + "/" + haemChem.sampleId(), new Control(HAEM_CHEM_HEAD, 200));
+        gets.put(RESULTS + "/" + haemChem.resultId(), new Control(HAEM_CHEM_HEAD, 200));
+        gets.put("/api/v1/exports/csv?department=haem-chem&" + PERIOD, new Control(ADMIN, 200));
+        gets.put("/api/v1/exports/csv?department=serology&" + PERIOD, new Control(ADMIN, 200));
+        gets.put("/api/v1/exports/csv?department=micro&" + PERIOD, new Control(DIRECTOR, 200));
+        gets.put("/api/v1/notifications", new Control(HAEM_CHEM_HEAD, 200));
+
+        List<JsonNode> refusals = new ArrayList<>();
+        for (Map.Entry<String, Control> row : gets.entrySet()) {
+            String path = row.getKey();
+            MvcResult refused = getAs(holder, path);
+            assertThat(refused.getResponse().getStatus())
+                    // The path and the status only: a body that passed the gate may hold synthetic sample codes, which
+                    // never go into a test's message.
+                    .as("the holder on %s", path)
+                    .isEqualTo(403);
+            refusals.add(withoutInstance(refused));
+
+            MvcResult control = getAs(row.getValue().login(), path);
+            assertThat(control.getResponse().getStatus())
+                    .as("control, %s on %s", row.getValue().login(), path)
+                    .isEqualTo(row.getValue().status());
+        }
+
+        String accession = accessionOf(haemChem.sampleId());
+        MvcResult lookup = lookupAs(holder, accession);
+        assertThat(lookup.getResponse().getStatus()).as("the holder's lookup").isEqualTo(403);
+        assertThat(lookup.getResponse().getContentAsString().contains(accession))
+                .as("the refusal repeats the accession number")
+                .isFalse();
+        refusals.add(withoutInstance(lookup));
+        assertThat(lookupAs(HAEM_CHEM_HEAD, accession).getResponse().getStatus())
+                .as("control: the Haem/Chem lab head finds the sample")
+                .isEqualTo(200);
+
+        JsonNode first = refusals.get(0);
+        assertThat(first.get("status").asInt()).isEqualTo(403);
+        assertThat(refusals)
+                .as("one and the same refusal everywhere")
+                .allSatisfy(body -> assertThat(body).isEqualTo(first));
+    }
+
+    /**
+     * D318 for the role: the holder's refused lookup writes exactly one {@code SAMPLE_LOOKED_UP} row, with no
+     * department and no entity, naming the holder; the refused gated reads write none.
+     */
+    @Test
+    void theHoldersRefusedLookupIsRecordedOnceWithNoDepartment() throws Exception {
+        DepartmentRows serology = departmentRows(SEROLOGY);
+
+        assertThat(getAs(holder, SAMPLES + "/" + serology.sampleId())
+                        .getResponse()
+                        .getStatus())
+                .isEqualTo(403);
+        assertThat(lookupAs(holder, accessionOf(serology.sampleId()))
+                        .getResponse()
+                        .getStatus())
+                .isEqualTo(403);
+
+        List<Map<String, Object>> rows =
+                jdbc.sql("""
+                        SELECT action, department_id, entity_id FROM audit_event
+                         WHERE actor_id = :actor AND action IN ('SAMPLE_LOOKED_UP', 'SAMPLE_VIEWED')
+                        """).param("actor", userId(holder)).query().listOfRows();
+        assertThat(rows).hasSize(1);
+        assertThat(rows.get(0).get("action")).isEqualTo("SAMPLE_LOOKED_UP");
+        assertThat(rows.get(0).get("department_id")).as("no department").isNull();
+        assertThat(rows.get(0).get("entity_id")).as("no entity").isNull();
+    }
+
+    // ---- every route (privacy review of unit M3-U3a, round 1, finding 1) ----
+
+    /** A fixed synthetic id for every id in a path: no such record exists, and it names no patient or sample. */
+    private static final String SWEEP_ID = "01900000-0000-7000-8000-00000000fa11";
+
+    /**
+     * The routes the holder passes (any answer but 403), each with why that is right. Every other route of the
+     * application must answer the holder 403. "METHOD pattern", as the handler mapping declares it.
+     */
+    private static final Map<String, String> ALLOWED = Map.ofEntries(
+            Map.entry("POST /api/v1/auth/login", "the public sign-in; it answers the body (no credentials here: 400)"),
+            Map.entry("GET /api/v1/me", "who is signed in: the holder's own role and two permissions, no department"),
+            Map.entry("GET /api/v1/departments", "isAuthenticated(): the departments the caller sees, empty here"),
+            Map.entry("GET /api/v1/config/antibiotics", "isAuthenticated(): reference data, no patient data"),
+            Map.entry("GET /api/v1/facilities", "isAuthenticated(): reference data, no patient data"),
+            Map.entry("GET /api/v1/audit-events", "AUDIT_READ: the audit log, metadata only (D324)"),
+            Map.entry(
+                    "GET /error",
+                    "Spring Boot's error controller: asked directly it has no error to show and answers 500 with no"
+                            + " data; it serves every caller alike"));
+
+    /**
+     * The routes with no coarse permission gate because their service refuses by department first (the main session's
+     * choice, 26 Dec 2026: such a route keeps its approved order), each with why. For the holder, who knows no
+     * department, such a route must answer exactly the unknown department's 404: the same body, apart from
+     * {@code instance}, as the same route gives for a code that names no department; anything else (201, 200, 403, or
+     * a 404 with another body) is a finding, and so is a listed route that no longer exists.
+     */
+    private static final Map<String, String> DEPARTMENT_FIRST = Map.of(
+            "POST /api/v1/imports",
+            "no coarse gate by design: ImportService.admit asks whether the caller's context knows the department"
+                    + " before the permissions (D326); the holder knows no department");
+
+    /** A department code that names no department: the unknown department's answer, to compare with. */
+    private static final String NO_SUCH_DEPARTMENT = "no-such-department";
+
+    /**
+     * Walks every route of the handler mapping and asks it as the holder, with fixed synthetic path values, a body of
+     * {@code {}} for writes in the content type the route consumes, its request parameters as {@link RouteForm} says,
+     * and a fresh idempotency key: every route answers 403, except those on {@link #ALLOWED}, which answer something
+     * else, and those on {@link #DEPARTMENT_FIRST}, which answer exactly the unknown department's 404. A new route the
+     * holder passes that is on neither list turns this red, as does a listed route that starts to answer otherwise
+     * (shown with one entry of each list left out, below). The sample lookup is a route like the others here (403; its
+     * audit row is the other case's).
+     */
+    @Test
+    void everyRouteRefusesTheHolderExceptTheAllowList() throws Exception {
+        Map<String, Integer> statuses = new java.util.TreeMap<>();
+        java.util.Set<String> unknownDepartmentAnswers = new java.util.TreeSet<>();
+        for (String route : routes()) {
+            Answer answer = ask(route, Map.of());
+            statuses.put(route, answer.status());
+            if (DEPARTMENT_FIRST.containsKey(route)
+                    && answer.status() == 404
+                    && forms.get(route).parameters().containsKey("department")) {
+                Answer unknown = ask(route, Map.of("department", NO_SUCH_DEPARTMENT));
+                if (unknown.status() == 404 && answer.body().equals(unknown.body())) {
+                    unknownDepartmentAnswers.add(route);
+                }
+            }
+        }
+
+        assertThat(statuses).as("positive control: the walk found the routes").hasSizeGreaterThan(40);
+        assertThat(findings(statuses, unknownDepartmentAnswers, ALLOWED, DEPARTMENT_FIRST))
+                .as("routes the holder passes, with their status, against the two lists")
+                .isEmpty();
+
+        // The check is not vacuous: with one allowed route left off its list, it is found ...
+        Map<String, String> gap = new java.util.HashMap<>(ALLOWED);
+        gap.remove("GET /api/v1/audit-events");
+        assertThat(findings(statuses, unknownDepartmentAnswers, gap, DEPARTMENT_FIRST))
+                .containsExactly("passes but is not allowed: GET /api/v1/audit-events ("
+                        + statuses.get("GET /api/v1/audit-events") + ")");
+        // ... and with the upload left off the second list, its 404 is found.
+        assertThat(findings(statuses, unknownDepartmentAnswers, ALLOWED, Map.of()))
+                .containsExactly("passes but is not allowed: POST /api/v1/imports (404)");
+    }
+
+    /** The differences between what the routes answered and the two lists, in words. */
+    private static List<String> findings(
+            Map<String, Integer> statuses,
+            java.util.Set<String> unknownDepartmentAnswers,
+            Map<String, String> allowed,
+            Map<String, String> departmentFirst) {
+        List<String> findings = new ArrayList<>();
+        statuses.forEach((route, status) -> {
+            if (departmentFirst.containsKey(route)) {
+                if (!unknownDepartmentAnswers.contains(route)) {
+                    findings.add(
+                            "department-first but not the unknown department's 404: " + route + " (" + status + ")");
+                }
+            } else if (status != 403 && !allowed.containsKey(route)) {
+                findings.add("passes but is not allowed: " + route + " (" + status + ")");
+            }
+        });
+        allowed.keySet().stream().sorted().forEach(route -> {
+            if (!statuses.containsKey(route)) {
+                findings.add("allowed but does not exist: " + route);
+            } else if (statuses.get(route) == 403) {
+                findings.add("allowed but refused: " + route);
+            }
+        });
+        departmentFirst.keySet().stream()
+                .filter(route -> !statuses.containsKey(route))
+                .sorted()
+                .forEach(route -> findings.add("department-first but does not exist: " + route));
+        return findings;
+    }
+
+    /** A route's answer: its status and its body without {@code instance} (null when it is not a JSON object). */
+    private record Answer(int status, JsonNode body) {}
+
+    /**
+     * Every "METHOD pattern" of the application's request mappings (a mapping without methods counts as GET), sign-in
+     * and session routes last, so that nothing the walk does to a session comes before the other routes.
+     */
+    private List<String> routes() {
+        org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping mapping =
+                applicationContext.getBean(
+                        "requestMappingHandlerMapping",
+                        org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping.class);
+        java.util.TreeSet<String> routes = new java.util.TreeSet<>();
+        mapping.getHandlerMethods().forEach((info, handler) -> {
+            if (testOnly(handler.getBeanType())) {
+                return; // a test-only controller of this context (ScopingTestConfiguration's probes), not the
+                // application
+            }
+            java.util.Set<String> methods = new java.util.TreeSet<>();
+            info.getMethodsCondition().getMethods().forEach(method -> methods.add(method.name()));
+            if (methods.isEmpty()) {
+                methods.add("GET");
+            }
+            RouteForm form = formOf(info, handler);
+            for (String pattern : info.getPatternValues()) {
+                for (String method : methods) {
+                    routes.add(method + " " + pattern);
+                    forms.put(method + " " + pattern, form);
+                }
+            }
+        });
+        List<String> ordered = new ArrayList<>();
+        routes.stream().filter(route -> !lastRoute(route)).forEach(ordered::add);
+        routes.stream().filter(QualityAssuranceRoleIT::lastRoute).forEach(ordered::add);
+        return ordered;
+    }
+
+    /**
+     * How a route is asked so that it reaches its permission check (round 2 of this sweep, after unit S5-U4a's upload
+     * of {@code text/csv}): the content type of the mapping's {@code consumes} condition where it declares one (else
+     * JSON), and the handler's request parameters filled with fixed synthetic values: every required one, and the
+     * department and test codes wherever a handler takes them, since a handler that checks them itself (the upload)
+     * answers 400 for a missing code before it checks the caller. Values: {@code haem-chem} for a department code,
+     * {@code glucose} for a test code, the fixed id otherwise. Nothing here names a route.
+     */
+    private record RouteForm(org.springframework.http.MediaType contentType, Map<String, String> parameters) {}
+
+    private final Map<String, RouteForm> forms = new java.util.HashMap<>();
+
+    private static RouteForm formOf(
+            org.springframework.web.servlet.mvc.method.RequestMappingInfo info,
+            org.springframework.web.method.HandlerMethod handler) {
+        org.springframework.http.MediaType contentType = info.getConsumesCondition().getConsumableMediaTypes().stream()
+                .findFirst()
+                .orElse(org.springframework.http.MediaType.APPLICATION_JSON);
+        Map<String, String> parameters = new java.util.TreeMap<>();
+        for (org.springframework.core.MethodParameter parameter : handler.getMethodParameters()) {
+            org.springframework.web.bind.annotation.RequestParam requestParam =
+                    parameter.getParameterAnnotation(org.springframework.web.bind.annotation.RequestParam.class);
+            if (requestParam == null) {
+                continue;
+            }
+            String name = requestParam.name().isEmpty() ? requestParam.value() : requestParam.name();
+            if (name.isEmpty()) {
+                parameter.initParameterNameDiscovery(new org.springframework.core.DefaultParameterNameDiscoverer());
+                name = parameter.getParameterName();
+            }
+            boolean required = requestParam.required()
+                    && requestParam
+                            .defaultValue()
+                            .equals(org.springframework.web.bind.annotation.ValueConstants.DEFAULT_NONE);
+            if (name != null && (required || name.equals("department") || name.equals("test"))) {
+                parameters.put(
+                        name, name.equals("department") ? "haem-chem" : name.equals("test") ? "glucose" : SWEEP_ID);
+            }
+        }
+        return new RouteForm(contentType, parameters);
+    }
+
+    /** True for a class compiled from the test sources (loaded from {@code test-classes}), never shipped. */
+    private static boolean testOnly(Class<?> beanType) {
+        Class<?> type = org.springframework.util.ClassUtils.getUserClass(beanType);
+        java.security.CodeSource source = type.getProtectionDomain().getCodeSource();
+        return source != null && source.getLocation().getPath().contains("/test-classes/");
+    }
+
+    private static boolean lastRoute(String route) {
+        return route.contains("/auth/") || route.contains("/session");
+    }
+
+    /** Asks one route as the holder and answers the status. */
+    private Answer ask(String route, Map<String, String> overrides) throws Exception {
+        String method = route.substring(0, route.indexOf(' '));
+        String path = route.substring(route.indexOf(' ') + 1)
+                .replaceAll("\\{code[^}]*}", "haem-chem")
+                .replaceAll("\\{format[^}]*}", "csv")
+                .replaceAll("\\{metric[^}]*}", "results.volume")
+                .replaceAll("\\{[^}]*}", SWEEP_ID)
+                .replace("/**", "/x");
+        org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request =
+                org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request(
+                                org.springframework.http.HttpMethod.valueOf(method), path)
+                        .header(org.springframework.http.HttpHeaders.AUTHORIZATION, "Bearer " + tokenFor(holder))
+                        .header(IDEMPOTENCY_KEY, UUID.randomUUID().toString());
+        RouteForm form = forms.get(route);
+        Map<String, String> parameters = new java.util.TreeMap<>(form.parameters());
+        parameters.putAll(overrides);
+        for (Map.Entry<String, String> parameter : parameters.entrySet()) {
+            request = request.param(parameter.getKey(), parameter.getValue());
+        }
+        if (method.equals("POST") || method.equals("PUT") || method.equals("PATCH")) {
+            request = request.contentType(form.contentType()).content("{}");
+        }
+        try {
+            MvcResult result = mockMvc.perform(request).andReturn();
+            JsonNode body = null;
+            String text = result.getResponse().getContentAsString();
+            if (text.startsWith("{")) {
+                tools.jackson.databind.node.ObjectNode object =
+                        (tools.jackson.databind.node.ObjectNode) jsonMapper.readTree(text);
+                object.remove("instance");
+                body = object;
+            }
+            return new Answer(result.getResponse().getStatus(), body);
+        } catch (jakarta.servlet.ServletException unhandled) {
+            // An exception that escaped every handler: listed as passing (not a 403), never thrown on.
+            return new Answer(500, null);
+        }
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.context.ApplicationContext applicationContext;
+
+    private record Control(String login, int status) {}
+}
