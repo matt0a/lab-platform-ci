@@ -8,7 +8,6 @@ import gy.gov.moh.nphrl.labplatform.SqlFixtures;
 import gy.gov.moh.nphrl.labplatform.config.SeededDepartments;
 import java.sql.Connection;
 import java.sql.DriverManager;
-import java.sql.PreparedStatement;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
@@ -21,6 +20,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -28,6 +28,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -208,7 +209,7 @@ class LetterRowsTest {
     @Test
     void onAnAutoCommitConnectionAWriteThatMissedAConcurrentSettingIsWrittenOnceMore() throws Exception {
         UUID isolate = isolate(HAEM_CHEM, true);
-        try {
+        thenCleanUpTheRace(isolate, HAEM_CHEM, () -> {
             UUID letter = whileAnotherSessionInsertsTheSetting(
                     HAEM_CHEM, () -> LetterRows.insert(jdbc, isolate, HAEM_CHEM, "CIP", "S", true));
 
@@ -217,9 +218,7 @@ class LetterRowsTest {
             assertThat(settings(HAEM_CHEM))
                     .as("one setting, the other session's")
                     .isEqualTo(1);
-        } finally {
-            cleanUpTheRace(isolate, HAEM_CHEM);
-        }
+        });
     }
 
     /**
@@ -234,7 +233,7 @@ class LetterRowsTest {
                 new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
         JdbcClient inTransaction = JdbcClient.create(dataSource);
         TransactionTemplate transaction = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
-        try {
+        thenCleanUpTheRace(isolate, HAEM_CHEM, () -> {
             Throwable thrown = catchThrowable(() -> whileAnotherSessionInsertsTheSetting(
                     HAEM_CHEM,
                     () -> transaction.execute(
@@ -250,30 +249,85 @@ class LetterRowsTest {
             assertThat(settings(HAEM_CHEM))
                     .as("one setting, the other session's")
                     .isEqualTo(1);
-        } finally {
-            cleanUpTheRace(isolate, HAEM_CHEM);
-        }
+        });
+    }
+
+    // ---- a concurrent first letter of one isolate (Codex's re-check of unit M7-U1) ----
+
+    /**
+     * Two sessions write the first letters of one isolate, different antibiotics, with the setting already there. The
+     * first holds its transaction open with the isolate's letters test in it, so the second waits on that test's unique
+     * key. Once the first commits, the second's statement inserts no test and does not see the first's: it fails whole,
+     * and is written again on its auto-commit connection. Both letters end with their results, under one test.
+     */
+    @Test
+    void twoFirstLettersOfOneIsolateAtOnceBothGetTheirResults() throws Exception {
+        UUID isolate = isolate(MICRO, true);
+        UUID[] first = new UUID[1];
+
+        UUID second = whileAnotherSessionHoldsAnOpenWrite(
+                other -> first[0] = LetterRows.insert(other, isolate, MICRO, "CIP", "S", true),
+                () -> LetterRows.insert(jdbc, isolate, MICRO, "GEN", "R", true));
+
+        assertThat(oldRows(isolate)).containsExactlyInAnyOrder(first[0] + "|CIP|S|true", second + "|GEN|R|true");
+        assertThat(newRows(isolate))
+                .containsExactlyInAnyOrder(
+                        first[0] + "|CIP|S|true|TESTED|NOT_RECORDED|REPORTED",
+                        second + "|GEN|R|true|TESTED|NOT_RECORDED|REPORTED");
+        assertThat(tests(isolate)).hasSize(1);
     }
 
     /**
-     * Runs {@code write} on a thread of its own while another session holds an uncommitted insert of the department's
-     * form-statement setting; commits that session once the write waits on the key; returns the write's result or
-     * throws what it threw.
+     * The same race with the second write inside a caller's transaction: it cannot be written again there, so it fails
+     * loudly, naming the missing test's column, and nothing of it is kept; the first letter is whole.
      */
+    @Test
+    void insideACallersTransactionALetterWhoseTestIsNotVisibleIsRefusedWhole() {
+        UUID isolate = isolate(MICRO, true);
+        UUID[] first = new UUID[1];
+        DriverManagerDataSource dataSource =
+                new DriverManagerDataSource(database.jdbcUrl(), database.username(), database.password());
+        JdbcClient inTransaction = JdbcClient.create(dataSource);
+        TransactionTemplate transaction = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
+
+        Throwable thrown = catchThrowable(() -> whileAnotherSessionHoldsAnOpenWrite(
+                other -> first[0] = LetterRows.insert(other, isolate, MICRO, "CIP", "S", true),
+                () -> transaction.execute(
+                        status -> LetterRows.insert(inTransaction, isolate, MICRO, "GEN", "R", true))));
+
+        assertThat(thrown).isInstanceOf(DataIntegrityViolationException.class);
+        assertThat(thrown.getMessage()).contains("\"ast_test_id\"").doesNotContain("current transaction is aborted");
+        assertThat(oldRows(isolate)).containsExactly(first[0] + "|CIP|S|true");
+        assertThat(newRows(isolate)).containsExactly(first[0] + "|CIP|S|true|TESTED|NOT_RECORDED|REPORTED");
+    }
+
+    /** {@link #whileAnotherSessionHoldsAnOpenWrite} with an insert of the department's form-statement setting. */
     private static UUID whileAnotherSessionInsertsTheSetting(UUID department, Callable<UUID> write) throws Exception {
+        return whileAnotherSessionHoldsAnOpenWrite(
+                other -> other.sql("""
+                                INSERT INTO interpretation_setting (id, department_id, standard, guideline_text, origin,
+                                                                    created_at)
+                                VALUES (:id, :department, 'CLSI', :statement, 'FORM_STATEMENT', now())
+                                """)
+                        .param("id", UUID.randomUUID())
+                        .param("department", department)
+                        .param("statement", LetterRows.FORM_STATEMENT)
+                        .update(),
+                write);
+    }
+
+    /**
+     * Runs {@code write} on a thread of its own while another session holds what {@code open} wrote in an uncommitted
+     * transaction; commits that session once the write waits on a lock; returns the write's result or throws what it
+     * threw.
+     */
+    private static UUID whileAnotherSessionHoldsAnOpenWrite(Consumer<JdbcClient> open, Callable<UUID> write)
+            throws Exception {
         ExecutorService pool = Executors.newSingleThreadExecutor();
         try (Connection other =
                 DriverManager.getConnection(database.jdbcUrl(), database.username(), database.password())) {
             other.setAutoCommit(false);
-            try (PreparedStatement insert = other.prepareStatement("""
-                    INSERT INTO interpretation_setting (id, department_id, standard, guideline_text, origin, created_at)
-                    VALUES (?, ?, 'CLSI', ?, 'FORM_STATEMENT', now())
-                    """)) {
-                insert.setObject(1, UUID.randomUUID());
-                insert.setObject(2, department);
-                insert.setString(3, LetterRows.FORM_STATEMENT);
-                insert.executeUpdate();
-            }
+            open.accept(JdbcClient.create(new SingleConnectionDataSource(other, true)));
             Future<UUID> pending = pool.submit(write);
             awaitAWriteWaitingOnALock();
             other.commit();
@@ -312,12 +366,33 @@ class LetterRowsTest {
                 .single();
     }
 
+    /** The body of a race case. */
+    @FunctionalInterface
+    private interface RaceCase {
+        void run() throws Exception;
+    }
+
     /**
-     * A race case's clean-up, run in its {@code finally} whether the case passed or failed (register item 188 (g)): the
-     * isolate's rows of all three tables, then the department's settings (no test refers to them any more). It asserts
-     * nothing, so a failure of the case is never replaced by one of its clean-up, and a failed first case leaves no
-     * setting behind for the second to meet as a key error.
+     * Runs a race case and then its clean-up, whether the case passed or failed (register item 188 (g)), so a failed
+     * first case leaves no setting behind for the second to meet as a key error. A failure of the case is always the one
+     * reported: an error of the clean-up after it is attached to it as suppressed. After a case that passed, an error of
+     * the clean-up fails the case.
      */
+    private static void thenCleanUpTheRace(UUID isolate, UUID department, RaceCase race) throws Exception {
+        try {
+            race.run();
+        } catch (Throwable failure) {
+            try {
+                cleanUpTheRace(isolate, department);
+            } catch (RuntimeException cleanUp) {
+                failure.addSuppressed(cleanUp);
+            }
+            throw failure;
+        }
+        cleanUpTheRace(isolate, department);
+    }
+
+    /** Deletes the isolate's rows of all three tables, then the department's settings (no test refers to them now). */
     private static void cleanUpTheRace(UUID isolate, UUID department) {
         LetterRows.deleteForIsolates(jdbc, List.of(isolate));
         jdbc.sql("DELETE FROM interpretation_setting WHERE department_id = :department")

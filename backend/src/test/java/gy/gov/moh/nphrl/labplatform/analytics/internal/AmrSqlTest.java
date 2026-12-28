@@ -224,7 +224,7 @@ class AmrSqlTest {
 
     /**
      * The view {@code ast_counted_result} is unscoped (design choice (e): no department filter reaches native SQL, and
-     * a view runs with its owner's rights), so its one reader must carry both department predicates on the view's own
+     * the rights the view checks, its reader's, are not per department), so its one reader must carry both department predicates on the view's own
      * alias. Behaviour cannot show a missing one (the view is joined by isolate to isolates the statement has already
      * scoped, and a caller outside Microbiology is refused before any SQL runs), so the check is on the text: the view is
      * read exactly once, as {@code t}, and its join condition holds the isolate link and both predicates.

@@ -1,9 +1,15 @@
 package gy.gov.moh.nphrl.labplatform.shared.internal;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 import gy.gov.moh.nphrl.labplatform.MigrationVersions;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -81,6 +87,36 @@ class AppRoleBeforeFlywayIT {
                         .query(Boolean.class)
                         .single())
                 .isTrue();
+    }
+
+    /**
+     * The counted view of stage 7's migration A4 (step M7.5; unit M7-U2a's review, round 1: code suggestion 6, privacy
+     * note 1): through the default privileges the group holds SELECT on it and can read it; and the view checks the
+     * reader's own rights on its tables ({@code security_invoker}), so once SELECT on {@code ast_result} is taken from
+     * the group, reading the view as the group is refused instead of answered with the owner's rights.
+     */
+    @Test
+    void theGroupReadsTheCountedViewWithItsOwnRightsOnItsTables() throws SQLException {
+        String database = newDatabase();
+        runner(database, GROUP).run(context -> assertThat(context).hasNotFailed());
+        JdbcClient owner = superuser(database);
+
+        assertThat(owner.sql("SELECT has_table_privilege(?, 'public.ast_counted_result', 'SELECT')")
+                        .param(GROUP)
+                        .query(Boolean.class)
+                        .single())
+                .as("the group holds SELECT on the view")
+                .isTrue();
+        assertThat(countedResultsAsTheGroup(database))
+                .as("the group can read the view (no letter in this database)")
+                .isZero();
+
+        owner.sql("REVOKE SELECT ON ast_result FROM " + GROUP).update();
+
+        assertThatThrownBy(() -> countedResultsAsTheGroup(database))
+                .as("the view gives no more than the reader's own rights on its tables")
+                .isInstanceOf(SQLException.class)
+                .hasMessageContaining("permission denied for table ast_result");
     }
 
     @Test
@@ -520,6 +556,19 @@ class AppRoleBeforeFlywayIT {
 
     private static String url(String database) {
         return "jdbc:postgresql://" + container.getHost() + ":" + container.getMappedPort(5432) + "/" + database;
+    }
+
+    /** The rows of {@code ast_counted_result}, counted on one connection that has taken the group's role. */
+    private static long countedResultsAsTheGroup(String database) throws SQLException {
+        try (Connection connection =
+                        DriverManager.getConnection(url(database), container.getUsername(), container.getPassword());
+                Statement statement = connection.createStatement()) {
+            statement.execute("SET ROLE " + GROUP);
+            try (ResultSet count = statement.executeQuery("SELECT count(*) FROM ast_counted_result")) {
+                count.next();
+                return count.getLong(1);
+            }
+        }
     }
 
     private static JdbcClient superuser(String database) {

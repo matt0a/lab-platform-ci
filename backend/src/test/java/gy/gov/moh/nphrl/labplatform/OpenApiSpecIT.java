@@ -212,6 +212,13 @@ class OpenApiSpecIT extends OpenApiSpecTestSupport {
         assertThat(upload.at("/responses/403/description").asString()).contains("/problems/imports-not-open");
         assertThat(upload.at("/responses/201/description").asString()).contains("REFUSED", "SAME_FILE");
         assertThat(upload.at("/responses/400/description").asString()).doesNotContain("import-file-refused");
+        // S5.10b: the trickle's own 408 (the stall's is the server's, not Problem Details).
+        assertThat(upload.at("/responses/408/description").asString()).contains("/problems/upload-too-slow");
+        // S5.10i: every upload slot taken.
+        assertThat(upload.at("/responses/429/description").asString()).contains("/problems/import-busy");
+        // S5.10c: the deadline's 503s, with the reader's code for a file too slow to read.
+        assertThat(upload.at("/responses/503/description").asString())
+                .contains("/problems/import-too-slow", "FILE_TOO_SLOW_TO_READ", "/problems/import-database-busy");
         assertThat(problemRef(upload.at("/responses/411"))).isEqualTo(PROBLEM);
         assertThat(problemRef(upload.at("/responses/404"))).isEqualTo(PROBLEM);
     }

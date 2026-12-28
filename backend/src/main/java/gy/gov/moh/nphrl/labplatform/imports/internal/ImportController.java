@@ -71,6 +71,18 @@ class ImportController {
                     + " (problem type /problems/import-not-offered)",
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
     @ApiResponse(
+            responseCode = "408",
+            description = "The upload was too slow and nothing was loaded: bytes kept coming past the receive deadline"
+                    + " (problem type /problems/upload-too-slow), or none came for the upload read timeout (the"
+                    + " server's own answer, not Problem Details)",
+            content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
+    @ApiResponse(
+            responseCode = "429",
+            description =
+                    "Other files are being uploaded on this server; nothing was read or loaded, and the upload may"
+                            + " be tried again (problem type /problems/import-busy)",
+            content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
+    @ApiResponse(
             responseCode = "409",
             description = "The test is no longer in use (problem type /problems/test-retired, code TEST_RETIRED)",
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
@@ -85,6 +97,12 @@ class ImportController {
     @ApiResponse(
             responseCode = "415",
             description = "The body is not text/csv",
+            content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
+    @ApiResponse(
+            responseCode = "503",
+            description = "The upload was stopped before anything was saved, so nothing was loaded: it took too long"
+                    + " (problem type /problems/import-too-slow; with code FILE_TOO_SLOW_TO_READ when reading the file"
+                    + " took too long), or the database was too busy (problem type /problems/import-database-busy)",
             content = @Content(mediaType = ApiDocs.PROBLEM_JSON, schema = @Schema(ref = ApiDocs.PROBLEM)))
     @io.swagger.v3.oas.annotations.parameters.RequestBody(
             required = true,

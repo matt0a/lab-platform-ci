@@ -47,7 +47,72 @@ final class ImportProblems {
     static final String NOT_OFFERED_TITLE = "Test not offered for loading";
     static final String NOT_OFFERED_DETAIL = "This test cannot be loaded from a file in this department.";
 
+    /**
+     * (c) phase 1, S5.10b: bytes kept coming, but the receive deadline {@code R} passed (the handler's own 408; a sender
+     * that stops gets Tomcat's 408, E3).
+     */
+    static final URI UPLOAD_TOO_SLOW = URI.create("/problems/upload-too-slow");
+
+    static final String UPLOAD_TOO_SLOW_TITLE = "Upload too slow";
+    static final String UPLOAD_TOO_SLOW_DETAIL =
+            "The upload was too slow and was stopped. Nothing was loaded. Check your connection, then try again.";
+
+    /** (c)'s limits table, S5.10i: every upload slot of this instance is taken (the only use of 429). */
+    static final URI BUSY = URI.create("/problems/import-busy");
+
+    static final String BUSY_TITLE = "Uploads busy";
+    static final String BUSY_DETAIL = "Other files are being uploaded. Nothing was loaded. Try again in a minute.";
+
+    /**
+     * (c) phases 2 and 3, S5.10c: the upload's deadline ended it before its commit started; nothing was written (E3:
+     * "503 {@code import-too-slow}: no").
+     */
+    static final URI TOO_SLOW = URI.create("/problems/import-too-slow");
+
+    static final String TOO_SLOW_TITLE = "Upload too slow to save";
+    static final String TOO_SLOW_DETAIL = "The upload took too long and was stopped before anything was saved. Nothing"
+            + " was loaded. Try again later.";
+
+    /** (c) phase 3, S5.10c: the pool gave no connection within its own wait; nothing was written. */
+    static final URI DATABASE_BUSY = URI.create("/problems/import-database-busy");
+
+    static final String DATABASE_BUSY_TITLE = "Database busy";
+    static final String DATABASE_BUSY_DETAIL =
+            "The database was too busy to save the upload. Nothing was loaded. Try again in a minute.";
+
     private ImportProblems() {}
+
+    /** 503 {@code import-too-slow}: ended by the deadline before the commit started; nothing written. */
+    static ErrorResponseException tooSlow() {
+        return answer(HttpStatus.SERVICE_UNAVAILABLE, TOO_SLOW, TOO_SLOW_TITLE, TOO_SLOW_DETAIL);
+    }
+
+    /**
+     * 503 {@code import-too-slow} with the reader's code {@code FILE_TOO_SLOW_TO_READ} and its sentence ((c) phase 2,
+     * E91): parsing passed {@code D - write-allowance}, so phase 3 does not start and nothing is written.
+     */
+    static ErrorResponseException tooSlowToRead() {
+        ErrorResponseException answer = answer(
+                HttpStatus.SERVICE_UNAVAILABLE, TOO_SLOW, TOO_SLOW_TITLE, ReadCode.FILE_TOO_SLOW_TO_READ.sentence());
+        // One of the two property call sites of this class, each with a fixed code (code review round 1, finding 5).
+        answer.getBody().setProperty("code", ReadCode.FILE_TOO_SLOW_TO_READ.code());
+        return answer;
+    }
+
+    /** 503 {@code import-database-busy}: the pool's own wait for a connection failed; nothing written. */
+    static ErrorResponseException databaseBusy() {
+        return answer(HttpStatus.SERVICE_UNAVAILABLE, DATABASE_BUSY, DATABASE_BUSY_TITLE, DATABASE_BUSY_DETAIL);
+    }
+
+    /** 429 {@code import-busy}: no upload slot is free; answered before the first read, nothing written. */
+    static ErrorResponseException busy() {
+        return answer(HttpStatus.TOO_MANY_REQUESTS, BUSY, BUSY_TITLE, BUSY_DETAIL);
+    }
+
+    /** 408 {@code upload-too-slow}: a read of the body returned after the receive deadline {@code R}; nothing written. */
+    static ErrorResponseException uploadTooSlow() {
+        return answer(HttpStatus.REQUEST_TIMEOUT, UPLOAD_TOO_SLOW, UPLOAD_TOO_SLOW_TITLE, UPLOAD_TOO_SLOW_DETAIL);
+    }
 
     /** 411 {@code length-required}: no declared length (a chunked body), answered before the first read (E2). */
     static ErrorResponseException lengthRequired() {
@@ -58,6 +123,7 @@ final class ImportProblems {
     static ErrorResponseException testRetired() {
         ErrorResponseException answer =
                 answer(HttpStatus.CONFLICT, TEST_RETIRED, TEST_RETIRED_TITLE, TEST_RETIRED_DETAIL);
+        // The other property call site, with its fixed code.
         answer.getBody().setProperty("code", TEST_RETIRED_CODE);
         return answer;
     }

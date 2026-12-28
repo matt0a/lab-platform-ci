@@ -73,7 +73,11 @@ public final class LetterRows {
 
     /**
      * Each isolate's letters test (inserted once, else the one that exists), then one result per letter. The isolates
-     * are {@code :testIsolates}, each with its new test id at the same place of {@code :testIds}.
+     * are {@code :testIsolates}, each with its new test id at the same place of {@code :testIds}. The tests are joined
+     * with a LEFT JOIN on purpose: a letter whose test this statement cannot see (another session has just inserted it)
+     * asks for a result with no test, which the NOT NULL of {@code ast_test_id} refuses, so nothing of the write commits.
+     * An inner join would drop the result without a word and commit the old letter alone. A letter of an isolate that
+     * does not exist asks for no result, so that it is refused by the old table's own key, as {@link #insertAll} says.
      */
     private static final String TESTS_AND_RESULTS = """
             , new_tests AS (
@@ -97,7 +101,8 @@ public final class LetterRows {
                                     reported, is_synthetic)
             SELECT l.id, t.id, l.department_id, l.antibiotic_code, 'TESTED', l.interpretation, 'NOT_RECORDED',
                    'REPORTED', l.is_synthetic
-              FROM letters l JOIN tests t ON t.isolate_id = l.isolate_id
+              FROM letters l LEFT JOIN tests t ON t.isolate_id = l.isolate_id
+             WHERE t.id IS NOT NULL OR EXISTS (SELECT 1 FROM result_isolate i WHERE i.id = l.isolate_id)
             """;
 
     /** The old rows first; every later part reads them, so each is inserted (and its constraints checked) first. */
@@ -158,7 +163,7 @@ public final class LetterRows {
         if (letters.isEmpty()) {
             return ids;
         }
-        onceMoreIfTheSettingWasNotYetVisible(() -> jdbc.sql(INSERT)
+        int results = againIfAConcurrentRowWasNotYetVisible(() -> jdbc.sql(INSERT)
                 .param("ids", ids.stream().map(UUID::toString).toArray(String[]::new))
                 .param("isolates", isolates.toArray(String[]::new))
                 .param("codes", codes.toArray(String[]::new))
@@ -170,31 +175,44 @@ public final class LetterRows {
                 .param("testIds", newIds(distinct.size()))
                 .param("testIsolates", distinct.stream().map(UUID::toString).toArray(String[]::new))
                 .update());
+        if (results != ids.size()) {
+            throw new IllegalStateException(
+                    "Wrote " + ids.size() + " old letters but " + results + " results in the new tables");
+        }
         return ids;
     }
 
     /**
-     * Runs the write, and once more if it failed only because the department's setting was not visible to it: two
-     * concurrent first uses of a department without a setting both insert it, one waits on the other's key and does
-     * nothing, and its statement's snapshot (taken before the other committed) sees no row, so its test gets no
-     * setting (review of unit M7-U1, code 5). The failed statement wrote nothing; on an auto-commit connection the
-     * second attempt, a new statement with a new snapshot, finds the committed setting. <b>Inside a caller's
-     * transaction there is no second attempt</b> (code confirm, suggestion 2): the failure has aborted that transaction,
-     * so a second statement would fail only with "current transaction is aborted" and hide the cause; the first failure
-     * is thrown as it is.
+     * Runs the write, and again if it failed only because a row another session had just committed was not visible to
+     * it. The statement inserts two rows that a concurrent writer may insert first: the department's setting (review of
+     * unit M7-U1, code 5) and the isolate's letters test (Codex's re-check of that unit). The loser waits on the
+     * winner's key and then does nothing, and its statement's snapshot, taken before the winner committed, does not see
+     * the winner's row; the row that refers to it would get null and is refused, so the whole statement fails and writes
+     * nothing. On an auto-commit connection the next attempt, a new statement with a new snapshot, finds the committed
+     * row; at most three attempts, since one write can lose each of the two races once. <b>Inside a caller's transaction
+     * there is no further attempt</b> (code confirm, suggestion 2): the failure has aborted that transaction, so another
+     * statement would fail only with "current transaction is aborted" and hide the cause; the first failure is thrown as
+     * it is.
      */
-    private static int onceMoreIfTheSettingWasNotYetVisible(Supplier<Integer> write) {
-        try {
-            return write.get();
-        } catch (DataIntegrityViolationException failure) {
-            String message = String.valueOf(failure.getMostSpecificCause().getMessage());
-            if (!TransactionSynchronizationManager.isActualTransactionActive()
-                    && message.contains("\"interpretation_setting_id\"")
-                    && message.contains("null value")) {
+    private static int againIfAConcurrentRowWasNotYetVisible(Supplier<Integer> write) {
+        for (int attempt = 1; ; attempt++) {
+            try {
                 return write.get();
+            } catch (DataIntegrityViolationException failure) {
+                if (attempt == 3
+                        || TransactionSynchronizationManager.isActualTransactionActive()
+                        || !namesAMissingRow(failure)) {
+                    throw failure;
+                }
             }
-            throw failure;
         }
+    }
+
+    /** Whether the refusal is a null in a column that refers to one of the two rows a concurrent writer may insert. */
+    private static boolean namesAMissingRow(DataIntegrityViolationException failure) {
+        String message = String.valueOf(failure.getMostSpecificCause().getMessage());
+        return message.contains("null value")
+                && (message.contains("\"interpretation_setting_id\"") || message.contains("\"ast_test_id\""));
     }
 
     /**
@@ -208,7 +226,7 @@ public final class LetterRows {
                 .param("isolate", Objects.requireNonNull(isolate, "isolate"))
                 .query(UUID.class)
                 .single();
-        return onceMoreIfTheSettingWasNotYetVisible(() -> jdbc.sql(COPY)
+        return againIfAConcurrentRowWasNotYetVisible(() -> jdbc.sql(COPY)
                 .param("department", department)
                 .param("settingId", UuidV7.next())
                 .param("statement", FORM_STATEMENT)

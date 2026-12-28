@@ -129,8 +129,8 @@ final class AmrSql {
      * choice (e)): the S, I and R counts of the counted results, the {@code FROM} of the first isolates and the left
      * join of their counted results ({@code ast_counted_result}, migration A4) with the two department predicates on the
      * view's alias, as lines of {@link #ANTIBIOGRAM}. The view is unscoped (no department filter reaches native SQL, and
-     * it runs with its owner's rights), so both predicates stay here: {@code t.department_id = :department} and
-     * {@code t.department_id = ANY(:allowed)}; {@code AmrSqlTest} pins them. The text is the one before the move with
+     * the rights it checks, its reader's, are not per department), so both predicates stay here:
+     * {@code t.department_id = :department} and {@code t.department_id = ANY(:allowed)}; {@code AmrSqlTest} pins them. The text is the one before the move with
      * the letters' table replaced by the view and {@code t.interpretation} by {@code t.category}, nothing else (the
      * view has at most one row per isolate and antibiotic, as the letters' table had). It ends with a line break;
      * {@code ANTIBIOGRAM} continues on the same line after it.

@@ -10,9 +10,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import gy.gov.moh.nphrl.labplatform.MigrationVersions;
+import gy.gov.moh.nphrl.labplatform.shared.UuidV7;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.flywaydb.core.api.FlywayException;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -39,8 +48,9 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  * </ul>
  *
  * A second case, the failure (Erratum 1 to 5f, Y24), checks what the migration does with letters it cannot copy (one
- * of each of the three cases A3's header names): it is refused with the count only, and nothing of it remains. Every
- * count is checked against the cases' own numbers first, never against an empty table.
+ * of each of the three cases A3's header names): it is refused with the count only, and nothing of it remains. A third
+ * case shows A3's lock: a letter write left open by another session makes the copy wait, and the letter is then
+ * copied. Every count is checked against the cases' own numbers first, never against an empty table.
  */
 class LetterMoveMigrationIT {
 
@@ -53,8 +63,9 @@ class LetterMoveMigrationIT {
      * <p>Run on a database where A3 was refused, which then stands right below A3 with nothing of A3 kept. It selects
      * five ids and nothing else: the old letter's id, its isolate, its department, the conflicting {@code ast_result}
      * row's id and the isolate's letters test's id (null when the isolate has no {@code FORM_LETTERS} test yet); never a
-     * patient code, an accession number or a field of the sample. A letter with two rows in its way is listed once per
-     * row. It lists the letters that stop A3, by the three cases A3's header names, and no other: A3's final check (a
+     * patient code, an accession number or a field of the sample. A letter with two rows in its way is listed twice, once
+     * per row, so the query's rows can outnumber the count in A3's refusal; {@code count(DISTINCT letter_id)} equals it.
+     * It lists the letters that stop A3, by the three cases A3's header names, and no other: A3's final check (a
      * {@code NOT EXISTS}) written as a {@code SELECT} alone would list every letter not yet copied, because a refused A3
      * keeps no copy (register item 188 (f)). A letter whose isolate has no letters test yet gets one from A3, so that is
      * no cause on its own: such a letter is listed only through case (1), with a null test id. After a successful A3 it
@@ -88,6 +99,7 @@ class LetterMoveMigrationIT {
                            AND c.outcome = 'TESTED' AND c.category = l.interpretation
                            AND c.method = 'NOT_RECORDED' AND c.reported = 'REPORTED'
                            AND c.mic_sign IS NULL AND c.mic_value IS NULL AND c.mic_unit IS NULL
+                           AND c.zone_mm IS NULL
                            AND c.is_synthetic = l.is_synthetic))
                    -- (2) the isolate's letters test already holds another row for the letter's antibiotic
                 OR EXISTS (SELECT 1 FROM ast_result y
@@ -249,10 +261,15 @@ class LetterMoveMigrationIT {
      * <ol>
      *   <li>an {@code ast_result} row already holds the letter's id but differs from it (another category);
      *   <li>the isolate's letters test already holds a different row (another id) for the letter's antibiotic;
-     *   <li>the isolate's letters test exists, holding the letter's equal copy, with a flag other than its isolate's.
+     *   <li>the isolate's letters test exists, holding the letter's equal copy, with a flag other than its isolate's;
+     *   <li>(the first case again, by a zone value only) a row under the letter's id, in its isolate's letters test of
+     *       the right flag, equal to it but for a zone value, which a letter never carries;
+     *   <li>(the first two at once) the letter's id taken by a result of another source's test, and another row for its
+     *       antibiotic in the letters test.
      * </ol>
      *
-     * Migrating to A3's version is refused with the count only (3); Flyway's history table holds no successful row of
+     * The third isolate holds a second letter with no copy at all, stopped by its test's flag alone. Migrating to A3's
+     * version is refused with the count only (6 letters); Flyway's history table holds no successful row of
      * A3; nothing is copied ({@code ast_test} and {@code ast_result} hold exactly the rows of before the attempt); and
      * nothing is left behind (no new setting, the temporary function absent, the history stopped right below A3). The
      * eleven cases of the earlier state, all copyable, are there too, so the refusal is A3's whole change, not a part of
@@ -280,6 +297,24 @@ class LetterMoveMigrationIT {
             UUID thirdLetter = support.database().letter(third, "AMK", "S", true);
             UUID thirdTest = lettersTest(jdbc, third, false);
             newResult(jdbc, thirdLetter, thirdTest, "AMK", "S", true);
+            // 3, on its own: a second letter of the same isolate, with no copy yet. Only the test's flag stops it (the
+            // first is listed by the equal-copy condition too, which compares the flag as well).
+            UUID thirdSecondLetter = support.database().letter(third, "GEN", "S", true);
+            // 4. A row under the letter's id, in its isolate's letters test of the right flag, that differs from it
+            // only
+            // by a zone value (a letter never carries one; code review of unit M7-U2a, round 1, suggestion 3).
+            UUID fourth = uncopyableIsolate(support);
+            UUID fourthLetter = support.database().letter(fourth, "CIP", "S", true);
+            UUID fourthTest = lettersTest(jdbc, fourth, true);
+            newResult(jdbc, fourthLetter, fourthTest, "CIP", "S", true, 20);
+            // 5. A letter with two rows in its way: its id taken by a result of another source's test of the isolate,
+            // and another row for its antibiotic in the letters test. One letter in A3's count, two rows in the query.
+            UUID fifth = uncopyableIsolate(support);
+            UUID fifthLetter = support.database().letter(fifth, "SXT", "S", true);
+            UUID fifthTest = lettersTest(jdbc, fifth, true);
+            newResult(jdbc, fifthLetter, test(jdbc, fifth, "DISALAB", true), "SXT", "S", true);
+            UUID fifthInTheWay = UUID.randomUUID();
+            newResult(jdbc, fifthInTheWay, fifthTest, "SXT", "S", true);
 
             List<String> testsBefore = rows(jdbc, "SELECT id::text FROM ast_test ORDER BY id");
             List<String> resultsBefore = rows(jdbc, """
@@ -287,11 +322,11 @@ class LetterMoveMigrationIT {
                       FROM ast_result ORDER BY id
                     """);
             List<String> settingsBefore = rows(jdbc, "SELECT id::text FROM interpretation_setting ORDER BY id");
-            assertThat(testsBefore).as("the pre-written test and these three").hasSize(4);
+            assertThat(testsBefore).as("the pre-written test and these six").hasSize(7);
 
             assertThatThrownBy(() -> support.migrateTo(COPY))
                     .isInstanceOf(FlywayException.class)
-                    .hasMessageContaining("3 susceptibility letters could not be copied");
+                    .hasMessageContaining(": 6 susceptibility letters could not be copied");
 
             assertThat(jdbc.sql("""
                                     SELECT count(*) FROM flyway_schema_history
@@ -328,15 +363,103 @@ class LetterMoveMigrationIT {
                     .as("the temporary function is not left behind")
                     .isTrue();
 
-            // The runbook's read-only query (Y24; register item 188 (f)) lists exactly the three letters that stopped
-            // the copy, each with the row in its way and its isolate's letters test, and none of the eleven cases'.
+            // The runbook's read-only query (Y24; register item 188 (f)) lists exactly the letters that stopped the
+            // copy, each with the row in its way and its isolate's letters test, and none of the eleven cases'.
             assertThat(lettersThatStopTheCopy(jdbc))
                     .as("the diagnostic query on the refused state")
                     .containsExactlyInAnyOrder(
                             firstLetter + "|" + first + "|" + MICRO + "|" + firstLetter + "|" + firstTest,
                             secondLetter + "|" + second + "|" + MICRO + "|" + secondInTheWay + "|" + secondTest,
-                            thirdLetter + "|" + third + "|" + MICRO + "|" + thirdLetter + "|" + thirdTest);
+                            thirdLetter + "|" + third + "|" + MICRO + "|" + thirdLetter + "|" + thirdTest,
+                            thirdSecondLetter + "|" + third + "|" + MICRO + "|null|" + thirdTest,
+                            fourthLetter + "|" + fourth + "|" + MICRO + "|" + fourthLetter + "|" + fourthTest,
+                            fifthLetter + "|" + fifth + "|" + MICRO + "|" + fifthLetter + "|" + fifthTest,
+                            fifthLetter + "|" + fifth + "|" + MICRO + "|" + fifthInTheWay + "|" + fifthTest);
+            assertThat(jdbc.sql("SELECT count(DISTINCT q.letter_id) FROM (" + DIAGNOSTIC_QUERY + ") q")
+                            .query(Long.class)
+                            .single())
+                    .as("the letters listed, each once, are the letters A3 counted (6), though the rows are 7")
+                    .isEqualTo(6);
         }
+    }
+
+    /**
+     * A3's lock (code review of unit M7-U2a, round 1, suggestion 4): another session holds an uncommitted letter insert
+     * (the old table only, as before step M7.3, for an isolate of the earlier state that has no letters); migrating to
+     * A3's version then waits on {@code LOCK TABLE result_isolate_susceptibility} while that write is open, rather than
+     * copying around it. Once the other session commits, the migration goes on, and the letter is copied with every
+     * other: {@code ast_result} equals the old table, that letter included.
+     *
+     * <p>No timing is asserted: the case waits (up to a deadline) for {@code pg_locks} to show a SHARE lock on the old
+     * letters table requested and not granted, which only A3's {@code LOCK TABLE} asks for. Without that statement no
+     * statement of A3 waits on the insert (they read the old table and insert into others), so A3 ends without waiting
+     * and the case fails at once.
+     */
+    @Test
+    void aLetterWriteInProgressMakesTheCopyWaitAndTheLetterIsCopied() throws Exception {
+        try (LetterMoveMigrationSupport support = LetterMoveMigrationSupport.beforeTheCopy()) {
+            JdbcClient jdbc = support.jdbc();
+            UUID isolate = support.isolatesWithoutLetters().iterator().next();
+            UUID letter = UuidV7.next();
+            ExecutorService pool = Executors.newSingleThreadExecutor();
+            try (Connection writer = DriverManager.getConnection(
+                    support.database().jdbcUrl(),
+                    support.database().username(),
+                    support.database().password())) {
+                writer.setAutoCommit(false);
+                try (PreparedStatement insert = writer.prepareStatement("""
+                        INSERT INTO result_isolate_susceptibility (id, isolate_id, department_id, antibiotic_code,
+                                                                   interpretation, is_synthetic)
+                        VALUES (?, ?, ?, 'CIP', 'S', true)
+                        """)) {
+                    insert.setObject(1, letter);
+                    insert.setObject(2, isolate);
+                    insert.setObject(3, MICRO);
+                    insert.executeUpdate();
+                }
+                Future<?> migration = pool.submit(() -> support.migrateTo(COPY));
+                awaitTheCopyWaitingOnTheLetterTable(jdbc, migration);
+                assertThat(migration)
+                        .as("the copy waits while the letter write is open")
+                        .isNotDone();
+                writer.commit();
+                migration.get(60, TimeUnit.SECONDS);
+            } finally {
+                pool.shutdownNow();
+            }
+
+            assertThat(support.oldLetters()).hasSize(LETTERS + 1);
+            assertThat(support.newLetters())
+                    .as("the letter written while A3 waited is copied with the others")
+                    .isEqualTo(support.oldLetters())
+                    .anyMatch(row -> row.startsWith(letter + "|" + isolate + "|"));
+        }
+    }
+
+    /**
+     * Waits until a SHARE lock on the old letters table is requested and not granted, A3's {@code LOCK TABLE} (or
+     * fails at a deadline of 30 seconds, or as soon as the migration has ended without waiting).
+     */
+    private static void awaitTheCopyWaitingOnTheLetterTable(JdbcClient jdbc, Future<?> migration) throws Exception {
+        Instant deadline = Instant.now().plusSeconds(30);
+        while (Instant.now().isBefore(deadline)) {
+            // The lock table, not the statement's text: pg_stat_activity keeps only the first kilobyte of a statement,
+            // and Flyway sends A3's first statement with the migration's header comment before it.
+            long waiting = jdbc.sql("""
+                            SELECT count(*) FROM pg_locks
+                             WHERE locktype = 'relation' AND NOT granted AND mode = 'ShareLock'
+                               AND relation = 'result_isolate_susceptibility'::regclass
+                            """).query(Long.class).single();
+            if (waiting > 0) {
+                return;
+            }
+            if (migration.isDone()) {
+                migration.get();
+                throw new AssertionError("the copy ended without waiting on the open letter write");
+            }
+            Thread.sleep(20);
+        }
+        throw new AssertionError("the copy never waited on the open letter write");
     }
 
     /** {@link #DIAGNOSTIC_QUERY}'s rows, each as its five ids joined by {@code |} ({@code null} for none). */
@@ -357,16 +480,22 @@ class LetterMoveMigrationIT {
 
     /** The isolate's letters test, written by SQL before A3, with the given flag; returns its id. */
     private static UUID lettersTest(JdbcClient jdbc, UUID isolate, boolean synthetic) {
+        return test(jdbc, isolate, "FORM_LETTERS", synthetic);
+    }
+
+    /** A test of the isolate from {@code source}, without a card, written by SQL before A3; returns its id. */
+    private static UUID test(JdbcClient jdbc, UUID isolate, String source, boolean synthetic) {
         UUID test = UUID.randomUUID();
         jdbc.sql("""
                         INSERT INTO ast_test (id, department_id, isolate_id, source, card_code,
                                               interpretation_setting_id, recorded_at, recorded_by, is_synthetic)
-                        SELECT :test, i.department_id, i.id, 'FORM_LETTERS', NULL, :setting, r.entered_at,
+                        SELECT :test, i.department_id, i.id, :source, NULL, :setting, r.entered_at,
                                r.entered_by, :synthetic
                           FROM result_isolate i JOIN result r ON r.id = i.result_id
                          WHERE i.id = :isolate
                         """)
                 .param("test", test)
+                .param("source", source)
                 .param("setting", MICRO_SETTING)
                 .param("synthetic", synthetic)
                 .param("isolate", isolate)
@@ -374,20 +503,27 @@ class LetterMoveMigrationIT {
         return test;
     }
 
-    /** A tested, reported letters result of {@code test}, with no MIC, written by SQL before A3. */
+    /** A tested, reported letters result of {@code test}, with no MIC and no zone, written by SQL before A3. */
     private static void newResult(
             JdbcClient jdbc, UUID id, UUID test, String antibiotic, String category, boolean synthetic) {
+        newResult(jdbc, id, test, antibiotic, category, synthetic, null);
+    }
+
+    /** As {@link #newResult(JdbcClient, UUID, UUID, String, String, boolean)}, with {@code zone} (null for none). */
+    private static void newResult(
+            JdbcClient jdbc, UUID id, UUID test, String antibiotic, String category, boolean synthetic, Integer zone) {
         jdbc.sql("""
                         INSERT INTO ast_result (id, ast_test_id, department_id, antibiotic_code, outcome, category,
-                                                method, reported, is_synthetic)
-                        VALUES (:id, :test, :micro, :antibiotic, 'TESTED', :category, 'NOT_RECORDED', 'REPORTED',
-                                :synthetic)
+                                                zone_mm, method, reported, is_synthetic)
+                        VALUES (:id, :test, :micro, :antibiotic, 'TESTED', :category, CAST(:zone AS integer),
+                                'NOT_RECORDED', 'REPORTED', :synthetic)
                         """)
                 .param("id", id)
                 .param("test", test)
                 .param("micro", MICRO)
                 .param("antibiotic", antibiotic)
                 .param("category", category)
+                .param("zone", zone)
                 .param("synthetic", synthetic)
                 .update();
     }

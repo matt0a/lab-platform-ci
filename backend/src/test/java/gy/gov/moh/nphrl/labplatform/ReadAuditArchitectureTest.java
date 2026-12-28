@@ -354,7 +354,7 @@ class ReadAuditArchitectureTest {
             // answered 201, so the interim problem with the reader's code is gone).
             Map.entry(
                     APP + "imports.internal.ImportProblems",
-                    "type /problems/<name> and fixed texts; code: TEST_RETIRED"),
+                    "type /problems/<name> and fixed texts; code: the constants TEST_RETIRED and FILE_TOO_SLOW_TO_READ"),
             Map.entry(APP + "analytics.StatisticsPreparingException", "fixed texts"),
             Map.entry(APP + "qc.QcPreparingException", "fixed texts"),
             Map.entry(APP + "qc.internal.QcLockTimeoutException", "fixed texts"),
@@ -379,7 +379,8 @@ class ReadAuditArchitectureTest {
             APP + "identity.internal.LoginProblems", 2,
             APP + "config.internal.DepartmentConfigService", 1,
             APP + "exports.internal.ExportProblems", 1,
-            APP + "imports.internal.ImportProblems", 1);
+            // S5.10c, code review of unit S5-U4d round 1, finding 5: two call sites, each with its fixed code.
+            APP + "imports.internal.ImportProblems", 2);
 
     static final List<String> PROBLEM_TYPES =
             List.of("org.springframework.web.ErrorResponse", "org.springframework.http.ProblemDetail");

@@ -25,6 +25,7 @@ import java.io.InputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -41,7 +42,10 @@ import java.util.UUID;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -60,7 +64,8 @@ import tools.jackson.databind.node.ObjectNode;
  *       the test offered there (a retired test 409 {@code TEST_RETIRED}; any other test with no profile 404
  *       {@code import-not-offered}); the declared length present (411) and within the limit (413).
  *   <li><b>Receive</b> the whole body into one bounded buffer (at most the body limit; a longer body is refused at the
- *       limit with 413), then <b>parse</b> it from that buffer ({@link CsvRowSource} and {@link RowValidator}'s first
+ *       limit with 413) by the receive deadline {@code R = T0 + receive-deadline}, checked after every read (408
+ *       {@code upload-too-slow}; S5.10b), then <b>parse</b> it from that buffer ({@link CsvRowSource} and {@link RowValidator}'s first
  *       part): no transaction, no database. A failed read is left to propagate (E3: Tomcat answers it).
  *   <li><b>Validate, classify and write</b> in one transaction: the file's samples in one lookup and the form's
  *       validation ({@link RowValidator#validate}), the classification of every row whose sample was found, valid or
@@ -87,8 +92,8 @@ class ImportService {
     /** (g): the sentence of a load with no {@code NEW} row. */
     static final String NOTHING_TO_LOAD_SENTENCE = "Nothing new to load.";
 
-    /** The body limit of (c)'s table (its default, 5 MiB), until S5.10j makes it a setting. */
-    static final int BODY_LIMIT_BYTES = 5 * 1024 * 1024;
+    /** (c) phase 3: less time than this left before {@code D} when the transaction starts rolls it back at once. */
+    static final Duration LEAST_LEFT_AT_THE_START = Duration.ofSeconds(2);
 
     static final String DEPARTMENT_MISSING = "Name the department.";
     static final String TEST_MISSING = "Name the test.";
@@ -120,7 +125,14 @@ class ImportService {
     private final Environment environment;
     private final ApplicationEventPublisher events;
     private final ImportGate gate;
+    private final ImportsProperties properties;
+    private final UploadSlots slots;
+    private final List<UploadHooks> hooks;
+    /** The wall clock: only for the times the upload records ({@code created_at}, the "in the future" check). */
     private final Clock clock = Clock.systemUTC();
+
+    /** The monotonic source every deadline is read against ({@link Deadline}; code review round 1, finding 1). */
+    private final java.util.function.LongSupplier nanos = Deadline.SYSTEM;
 
     ImportService(
             ImportProfiles profiles,
@@ -133,7 +145,10 @@ class ImportService {
             PlatformTransactionManager transactionManager,
             Environment environment,
             ApplicationEventPublisher events,
-            ImportGate gate) {
+            ImportGate gate,
+            ImportsProperties properties,
+            UploadSlots slots,
+            List<UploadHooks> hooks) {
         this.profiles = profiles;
         this.forms = forms;
         this.validator = validator;
@@ -145,6 +160,9 @@ class ImportService {
         this.environment = environment;
         this.events = events;
         this.gate = gate;
+        this.properties = properties;
+        this.slots = slots;
+        this.hooks = List.copyOf(hooks);
     }
 
     /**
@@ -157,23 +175,108 @@ class ImportService {
      */
     ImportUploadResponse upload(String departmentCode, String testCode, long contentLength, InputStream body)
             throws IOException {
+        // T0 ((c)): the handler's first line, on the monotonic clock. Once stage M3's session path is merged, T0 is the
+        // AdmittedSession's admission instant instead, converted once, here, into the monotonic clock's units (Erratum
+        // 3
+        // to section 5c, "Reading notes": not met by any merge yet).
+        long t0 = nanos.getAsLong();
         Instant started = clock.instant();
+        // (c), S5.10c: the request deadline D. Everything up to the start of the commit ends by it.
+        Deadline deadline = Deadline.after(t0, properties.requestDeadline(), nanos);
         Admitted admitted = admit(departmentCode, testCode, contentLength);
-        byte[] bytes = receive(body);
-        // (c) phase 2. The parse deadline is S5.10c's; until then the reader is never told that time has run out.
-        Candidates candidates = validator.read(
-                new CsvRowSource(bytes, admitted.profile(), CsvRowSource.Limits.DEFAULTS),
-                admitted.profile(),
-                started,
-                () -> false);
-        if (candidates.refusal().isPresent()) {
-            // (o) upload step 4, S5.10a, E90: a refused file is recorded as a REFUSED load with no rows (none of the
-            // rows handed out before the refusal is kept, E65 New (3)), and answered 201 like the other stored
-            // outcomes.
-            ReadCode refusal = candidates.refusal().get();
-            return transactions.execute(status -> refuse(admitted, refusal.code(), refusal.sentence(), bytes));
+        // (c)'s limits table, (o) steps 1 and 2, S5.10i: the slot is taken after every check before reading, the
+        // length's last, never waited for, and given back in the finally whatever ends the request.
+        if (!slots.tryTake()) {
+            throw ImportProblems.busy();
         }
-        return transactions.execute(status -> stage(admitted, candidates, bytes));
+        try {
+            byte[] bytes = receive(body, Deadline.after(t0, properties.receiveDeadline(), nanos));
+            hooks.forEach(UploadHooks::beforeParse);
+            // (c) phase 2, S5.10c (E60, E83): the reader asks D - write-allowance before each data row and after every
+            // 1,000th record it measures.
+            Deadline parseBy = deadline.minus(properties.writeAllowance());
+            Candidates candidates = validator.read(
+                    new CsvRowSource(bytes, admitted.profile(), properties.readerLimits()),
+                    admitted.profile(),
+                    started,
+                    () -> {
+                        hooks.forEach(UploadHooks::beforeDeadlineAsked);
+                        return parseBy.passed();
+                    });
+            // (c) phase 3 starts only if at least write-allowance remains before D. A file too slow to read is answered
+            // 503 with its code before any transaction, so nothing is written, not even a REFUSED load (E91).
+            if (candidates
+                            .refusal()
+                            .filter(code -> code == ReadCode.FILE_TOO_SLOW_TO_READ)
+                            .isPresent()
+                    || parseBy.passed()) {
+                throw ImportProblems.tooSlowToRead();
+            }
+            return write(admitted, candidates, bytes, deadline);
+        } finally {
+            slots.giveBack();
+        }
+    }
+
+    // ==== phase 3's bounds that need no database timer (S5.10c) ====
+
+    /**
+     * Phase 3 in one transaction ((c), E104): for a file the reader refused, the refusal transaction, which is phase 3's
+     * transaction for it (E147); otherwise the staging one. Its first work is {@link #bound}. The pool's own wait for a
+     * connection failing is 503 {@code import-database-busy}, nothing written. Phase 3 sets no database timer until
+     * S5.10k (unit S5-U4f): a statement blocked in the database is not ended by {@code D} before then (E107).
+     */
+    private ImportUploadResponse write(Admitted admitted, Candidates candidates, byte[] bytes, Deadline deadline) {
+        try {
+            return transactions.execute(status -> {
+                bound(deadline);
+                if (candidates.refusal().isPresent()) {
+                    // (o) upload step 4, S5.10a, E90: a refused file is recorded as a REFUSED load with no rows (none
+                    // of the rows handed out before the refusal is kept, E65 New (3)), and answered 201 like the other
+                    // stored outcomes.
+                    ReadCode refusal = candidates.refusal().get();
+                    return refuse(admitted, refusal.code(), refusal.sentence(), bytes);
+                }
+                return stage(admitted, candidates, bytes);
+            });
+        } catch (CannotCreateTransactionException noConnection) {
+            throw ImportProblems.databaseBusy();
+        }
+    }
+
+    /**
+     * The first work of phase 3's transaction, before any statement ((c) phase 3): the connection has been acquired by
+     * then, so the time left before {@code D} measures that wait; less than 2 s left rolls the transaction back before
+     * any statement (503 {@code import-too-slow}). Then the deadline guard, the check of {@code D} before the commit, is
+     * registered.
+     */
+    private void bound(Deadline deadline) {
+        if (deadline.left().compareTo(LEAST_LEFT_AT_THE_START) < 0) {
+            throw ImportProblems.tooSlow();
+        }
+        TransactionSynchronizationManager.registerSynchronization(new DeadlineGuard(deadline));
+    }
+
+    /**
+     * The check before the commit ((c), E10's deadline guard): registered at the transaction's start with the default
+     * order, so it runs before S5.10e's commit-started flag, which is registered last, and after stage M3's guard once
+     * merged. If {@code D} has passed, the commit does not start: 503 {@code import-too-slow}, the transaction rolled
+     * back, nothing written, not even the audit row. Its check is in Java and runs no statement.
+     */
+    private static final class DeadlineGuard implements TransactionSynchronization {
+
+        private final Deadline deadline;
+
+        DeadlineGuard(Deadline deadline) {
+            this.deadline = deadline;
+        }
+
+        @Override
+        public void beforeCommit(boolean readOnly) {
+            if (deadline.passed()) {
+                throw ImportProblems.tooSlow();
+            }
+        }
     }
 
     // ==== phase 1: the checks before reading (memory only) ====
@@ -214,7 +317,7 @@ class ImportService {
         if (contentLength < 0) {
             throw ImportProblems.lengthRequired();
         }
-        if (contentLength > BODY_LIMIT_BYTES) {
+        if (contentLength > properties.bodyLimitBytes()) {
             throw ImportProblems.fileTooLarge();
         }
         UUID userId = access.userId().orElseThrow(() -> new IllegalStateException("An upload runs in a user scope."));
@@ -224,27 +327,34 @@ class ImportService {
     // ==== phase 1: receive ====
 
     /**
-     * The whole body, into one buffer of at most the body limit: a body longer than the limit is refused (413) as soon
-     * as its first byte past the limit is read, so no more than the limit plus one read is ever held. A failed read (a
+     * The whole body, into one buffer of at most the body limit, by {@code receiveBy} ({@code R}; (c) phase 1, S5.10b): a
+     * body longer than the limit is refused (413) as soon as its first byte past the limit is read, so no more than the
+     * limit plus one read is ever held. Each read waits at most the connector's upload read timeout for a byte
+     * ({@link UploadConnectorCustomizer}); after every read that returns, {@code R} is checked, so a sender that trickles
+     * cannot hold the request beyond {@code R} plus one read timeout (408 {@code upload-too-slow}). A failed read (a
      * stall, a cut-off body, a reset) propagates unchanged and Tomcat answers it (E3).
      */
-    private static byte[] receive(InputStream body) throws IOException {
-        byte[] buffer = new byte[Math.min(READ_CHUNK, BODY_LIMIT_BYTES + 1)];
+    private byte[] receive(InputStream body, Deadline receiveBy) throws IOException {
+        int limit = properties.bodyLimitBytes();
+        byte[] buffer = new byte[Math.min(READ_CHUNK, limit + 1)];
         int filled = 0;
         while (true) {
             if (filled == buffer.length) {
-                if (buffer.length > BODY_LIMIT_BYTES) {
+                if (buffer.length > limit) {
                     throw ImportProblems.fileTooLarge();
                 }
-                buffer = Arrays.copyOf(buffer, Math.min(buffer.length * 2, BODY_LIMIT_BYTES + 1));
+                buffer = Arrays.copyOf(buffer, Math.min(buffer.length * 2, limit + 1));
             }
             int read = body.read(buffer, filled, buffer.length - filled);
+            if (receiveBy.passed()) {
+                throw ImportProblems.uploadTooSlow();
+            }
             if (read < 0) {
                 break;
             }
             filled += read;
         }
-        if (filled > BODY_LIMIT_BYTES) {
+        if (filled > limit) {
             throw ImportProblems.fileTooLarge();
         }
         return Arrays.copyOf(buffer, filled);
@@ -261,6 +371,7 @@ class ImportService {
         Map<Integer, Classified> classified = classify(departmentId, profile.testCode(), validated);
 
         transactionSql.takeStagingLock(departmentId);
+        hooks.forEach(UploadHooks::afterStagingLock);
         int batchNo = batches.nextBatchNo(departmentId);
         String sha256 = sha256(bytes);
         // (e), S5.10a: the same file again, read under the department's staging lock, so of two identical uploads at
@@ -331,6 +442,7 @@ class ImportService {
     private ImportUploadResponse refuse(Admitted admitted, String code, String sentence, byte[] bytes) {
         UUID departmentId = admitted.profile().departmentId();
         transactionSql.takeStagingLock(departmentId);
+        hooks.forEach(UploadHooks::afterStagingLock);
         int batchNo = batches.nextBatchNo(departmentId);
         return recordRefusal(admitted, batchNo, code, sentence, sha256(bytes), bytes.length);
     }

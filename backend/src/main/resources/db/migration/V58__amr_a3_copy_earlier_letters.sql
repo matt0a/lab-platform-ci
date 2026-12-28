@@ -6,8 +6,14 @@
 --
 -- From step M7.3 every writer writes each letter twice: to the old letters table (result_isolate_susceptibility, V33)
 -- and, with the same row id, to ast_test and ast_result (design choice (d)). This migration copies the letters that
--- were written before that, so the two tables hold the same letters whatever the database's age. It runs on every
--- database (each test database, the dev database, every rehearsal copy, and later real ones), so:
+-- were written before that, so that every old letter has its equal copy in the new tables whatever the database's age.
+-- That is all its final check proves, in one direction only: it does not prove the reverse, that every tested, reported
+-- row under a FORM_LETTERS test has an old letter (such a row with no old letter would pass this migration, and the
+-- counted view of migration A4 would count it). No writer of this platform writes the new tables alone (step M7.3's
+-- writers write both at once), so no such row is expected; the reverse check is owed to migration A5's check (step
+-- M7.7b) and to the next erratum to section 5f, and is deliberately not added here (it would be a refusal the plan does
+-- not have). It runs on every database (each test database, the dev database, every rehearsal copy, and later real
+-- ones), so:
 --
 --   * It only adds rows. It never changes or deletes a row of any table: the old letters, the isolates and the results
 --     are read only; the new rows are inserted.
@@ -34,26 +40,36 @@
 --
 -- When a letter cannot be copied, the migration stops and writes nothing (plan 5f, Erratum 1, Y24; D355). Three cases
 -- can stop a copy, none of which a writer of this platform produces: a row of ast_result already holds the letter's id
--- but differs from it (its test, antibiotic, category, flag, or a value other than TESTED, NOT_RECORDED, REPORTED and
--- no MIC); the isolate's letters test already holds a different row for the letter's antibiotic
+-- but differs from it (its test, antibiotic, category, flag, or a value other than TESTED, NOT_RECORDED, REPORTED, no
+-- MIC and no zone); the isolate's letters test already holds a different row for the letter's antibiotic
 -- (ast_result_test_antibiotic_key); or the isolate's letters test exists with a flag other than its isolate's. A letter
 -- whose isolate got no letters test at all is counted too. After the copy, step 5 counts every old letter that has no
 -- equal copy (the same id; under its isolate's FORM_LETTERS test, whose flag equals its isolate's; the same antibiotic,
--- the letter as category, the letter's flag, TESTED, NOT_RECORDED, REPORTED, no MIC). If there is one it raises an error
--- whose message gives the count only, and the whole migration rolls back (one migration, one transaction): no row of it
--- remains, the function is not left behind, the schema history records no success, and the application does not start
--- until the rows are put right. No old row and no existing new row is changed or deleted in any case. "Count only" is
--- true of this designed stop alone: any other failure inside this migration (a key or check violation in its inserts)
--- would be PostgreSQL's own error, whose detail can name row ids (never a patient code or an accession number); the NOT
--- EXISTS guards make the known paths to such an error unreachable. On a database without real data the rows are found
--- with the runbook's read-only diagnostic query (LetterMoveMigrationIT.DIAGNOSTIC_QUERY, quoted in step M7.4's
--- evidence; the test runs it on a refused state). This check is never removed or weakened to get a start through: a
--- changed A3 is a reviewed amendment.
+-- the letter as category, the letter's flag, TESTED, NOT_RECORDED, REPORTED, no MIC, no zone). If there is one it
+-- raises an error whose message gives the count only, and the whole migration rolls back (one migration, one
+-- transaction): no row of it remains, the function is not left behind, the schema history records no success, and the
+-- application does not start until the rows are put right. No old row and no existing new row is changed or deleted in
+-- any case. "Count only" is true of this designed stop alone: any other failure inside this migration (a key or check
+-- violation in its inserts) would be PostgreSQL's own error, whose detail can name row ids and the failing row's values (an antibiotic with its
+-- letter), never a patient code or an accession number; it reaches only the database server's own log, which is read
+-- only on the database's host (Y24). The NOT EXISTS guards make the known paths to such an error unreachable. On a
+-- database without real data the rows are found with the runbook's read-only diagnostic query
+-- (LetterMoveMigrationIT.DIAGNOSTIC_QUERY, quoted in step M7.4's evidence; the test runs it on a refused state). This
+-- check is never removed or weakened to get a start through: a changed A3 is a reviewed amendment.
 --
--- Locking: Flyway runs before the application starts serving, so no writer runs beside it.
+-- Locking: the script starts with LOCK TABLE result_isolate_susceptibility IN SHARE MODE. That lock blocks writes of
+-- letters only (an insert, update or delete of the old table waits; reads, and every other table, are not blocked), and
+-- it is held until the migration's transaction ends, the few statements below. Each statement under READ COMMITTED
+-- takes its own snapshot, so without it a letter committed by another session between two statements (an older
+-- instance, a manual session) could be left uncopied with no word from the final check; with it, a letter write already
+-- in progress makes the migration wait until it ends, and is then copied. Flyway runs before the application starts
+-- serving, so in normal use nothing waits on it.
 --
 -- The rows keep the data's own class: synthetic where the letter was synthetic. No column read or written here holds a
 -- patient code, an accession number or a name; nothing ranks antibiotics or names one as a choice (D51, D71, D73, D75).
+
+-- 0. No letter is written while the copy runs (see "Locking" above): letter writes wait until this transaction ends.
+LOCK TABLE result_isolate_susceptibility IN SHARE MODE;
 
 -- 1. A UUIDv7 whose time is the given moment: the 48-bit Unix time in milliseconds over a random version 4 UUID, then
 -- the version bits set to 7 (bits 52 and 53 of the bytea: set_bit numbers bits from the low bit of each byte). The
@@ -154,7 +170,8 @@ SELECT l.id, t.id, l.department_id, l.antibiotic_code, 'TESTED', l.interpretatio
 
 -- 5. Every old letter now has an equal copy, or nothing of this migration stays (see the header): the same id, under
 -- its isolate's FORM_LETTERS test whose flag equals its isolate's, the same antibiotic, the letter as category, the
--- letter's flag, TESTED, NOT_RECORDED, REPORTED and no MIC. A letter whose isolate has no letters test has no such row.
+-- letter's flag, TESTED, NOT_RECORDED, REPORTED, no MIC and no zone. A letter whose isolate has no letters test has
+-- no such row.
 DO $$
 DECLARE
     uncopied bigint;
@@ -178,6 +195,7 @@ BEGIN
                       AND a.method = 'NOT_RECORDED'
                       AND a.reported = 'REPORTED'
                       AND a.mic_sign IS NULL AND a.mic_value IS NULL AND a.mic_unit IS NULL
+                      AND a.zone_mm IS NULL
                       AND a.is_synthetic = l.is_synthetic));
     IF uncopied > 0 THEN
         RAISE EXCEPTION USING MESSAGE = 'Migration amr_a3_copy_earlier_letters: ' || uncopied
