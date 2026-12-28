@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nphrl:haem-chem/haemoglobin/v1",
+  "x-illustrative": "Illustrative values (Decision D12): the unit, plausible range, sex-specific reference ranges and critical limits are placeholders until the Haem/Chem questionnaire answers are confirmed. Not NPHRL's SOP.",
+  "title": "Haemoglobin",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["value"],
+  "properties": {
+    "value": {
+      "type": "number",
+      "title": "Haemoglobin (g/dL)",
+      "description": "Measured haemoglobin concentration. The reference range depends on the patient's sex.",
+      "minimum": 1.0,
+      "maximum": 25.0,
+      "x-unit": "g/dL",
+      "x-decimals": 1,
+      "x-reference-range": {
+        "bySex": {
+          "F": { "low": 12.0, "high": 15.5 },
+          "M": { "low": 13.5, "high": 17.5 }
+        }
+      },
+      "x-critical-range": { "low": 7.0, "high": 20.0 }
+    },
+    "comment": {
+      "type": "string",
+      "title": "Comment",
+      "description": "Technical notes only. Do not enter patient names or contact details.",
+      "maxLength": 500
+    }
+  }
+}
