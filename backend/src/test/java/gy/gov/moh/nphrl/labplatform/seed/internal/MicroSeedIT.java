@@ -727,6 +727,9 @@ class MicroSeedIT {
         String letters = lettersChecksum();
         String clinical = clinicalChecksum();
         long clinicalPatients = count("SELECT count(*) FROM patient WHERE " + NOT_MICRO_PATIENT);
+        // Stage 7, M7.6a: the new tables' synthetic rows first, committed, with this context's client (5f (h)'s owner
+        // rule moves the call later), so the delete below meets no susceptibility test, before step M7.7a and after it.
+        LetterRows.deleteSyntheticOfDepartment(jdbc, SeededDepartments.MICRO_ID);
 
         inSeedScope(() -> microSeed.deleteSynthetic());
 
@@ -763,6 +766,8 @@ class MicroSeedIT {
     @Test
     void aRealFacilityWithAMadeUpCodeMakesTheSeedFailAndStaysUnchanged() {
         String micro = checksum();
+        // Stage 7, M7.6a: as in the Microbiology reset case above.
+        LetterRows.deleteSyntheticOfDepartment(jdbc, SeededDepartments.MICRO_ID);
         inSeedScope(() -> microSeed.deleteSynthetic());
         inSeedScope(() -> madeUpFacilities.deleteSynthetic());
         jdbc.sql("""
@@ -839,6 +844,8 @@ class MicroSeedIT {
         String micro = checksum();
         String letters = lettersChecksum();
         String clinical = clinicalChecksum();
+        // Stage 7, M7.6a: as in the Microbiology reset case above.
+        LetterRows.deleteSyntheticOfDepartment(jdbc, SeededDepartments.MICRO_ID);
         inSeedScope(() -> microSeed.deleteSynthetic());
 
         SeedReport report = seeder.run(ANCHOR, false);

@@ -13,6 +13,7 @@ import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
 import gy.gov.moh.nphrl.labplatform.identity.internal.AccessContextBuilder;
 import gy.gov.moh.nphrl.labplatform.shared.BoundedLockWaits;
 import gy.gov.moh.nphrl.labplatform.shared.EntryProperties;
+import gy.gov.moh.nphrl.labplatform.testsupport.LetterRows;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -248,6 +249,10 @@ class MicroSeedSweepIT {
         SeedJdbc seedJdbc = new SeedJdbc(jdbc, template, "PT30S", lockWaits, entry);
         MadeUpFacilitiesSeed madeUp = new MadeUpFacilitiesSeed(seedJdbc);
         MicroSeed micro = new MicroSeed(resultForms, isolateVocabularies, facilities, seedJdbc);
+        // Stage 7, M7.6a: the new tables' synthetic rows first, committed before the transaction, with this context's
+        // client (5f (h)'s owner rule moves the call later), so the delete below meets no susceptibility test, before
+        // step M7.7a and after it.
+        LetterRows.deleteSyntheticOfDepartment(jdbc, SeededDepartments.MICRO_ID);
         return AccessContextHolder.callInSystemScope(
                 SeedJdbc.SCOPE_REASON,
                 () -> new TransactionTemplate(transactionManager).execute(status -> {

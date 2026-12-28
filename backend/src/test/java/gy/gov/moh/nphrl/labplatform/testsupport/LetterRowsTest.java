@@ -37,7 +37,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * versions by SQL, as its superuser): a letter goes to both tables in one statement with the same id and the flags it
  * was given; a second letter of the isolate reuses its letters test; a write the old table refuses leaves no new row
  * (not even the setting it would have created); {@link LetterRows#copyToNew} copies only what has no copy yet; and
- * {@link LetterRows#deleteForIsolates} empties all three. The container goes with the class. All data is synthetic.
+ * {@link LetterRows#deleteForIsolates} empties all three; and (step M7.6a)
+ * {@link LetterRows#deleteSyntheticOfDepartment} deletes one department's synthetic rows of the new tables only. The
+ * container goes with the class. All data is synthetic.
  */
 class LetterRowsTest {
 
@@ -196,6 +198,47 @@ class LetterRowsTest {
         assertThat(oldRows(isolate)).isEmpty();
         assertThat(newRows(isolate)).isEmpty();
         assertThat(tests(isolate)).isEmpty();
+    }
+
+    /**
+     * Step M7.6a: {@link LetterRows#deleteSyntheticOfDepartment} deletes only that department's synthetic rows of the
+     * two new tables, a test only once no result is left under it, and leaves the non-synthetic rows, the other
+     * departments' rows and the old table as they are.
+     */
+    @Test
+    void deleteSyntheticOfDepartmentDeletesOnlyThatDepartmentsSyntheticRowsAndLeavesNonSyntheticOnes() {
+        UUID synthetic = isolate(MICRO, true);
+        LetterRows.insert(jdbc, synthetic, MICRO, "CIP", "S", true);
+        LetterRows.insert(jdbc, synthetic, MICRO, "IPM", "R", true);
+        UUID realLetter = isolate(MICRO, true);
+        UUID kept = LetterRows.insert(jdbc, realLetter, MICRO, "CIP", "R", false);
+        UUID realIsolate = isolate(MICRO, false);
+        LetterRows.insert(jdbc, realIsolate, MICRO, "GEN", "S", true);
+        UUID serology = isolate(SEROLOGY, true);
+        UUID otherDepartment = LetterRows.insert(jdbc, serology, SEROLOGY, "CIP", "S", true);
+
+        assertThat(LetterRows.deleteSyntheticOfDepartment(jdbc, MICRO))
+                .as("at least this case's three synthetic Microbiology results")
+                .isGreaterThanOrEqualTo(3);
+
+        assertThat(newRows(synthetic)).isEmpty();
+        assertThat(tests(synthetic)).as("a synthetic test with no result left").isEmpty();
+        assertThat(newRows(realLetter))
+                .as("a non-synthetic result stays")
+                .containsExactly(kept + "|CIP|R|false|TESTED|NOT_RECORDED|REPORTED");
+        assertThat(tests(realLetter)).as("and so does its synthetic test").hasSize(1);
+        assertThat(newRows(realIsolate))
+                .as("a synthetic result under a non-synthetic test")
+                .isEmpty();
+        assertThat(tests(realIsolate)).as("a non-synthetic test stays").hasSize(1);
+        assertThat(newRows(serology))
+                .as("another department's rows stay")
+                .containsExactly(otherDepartment + "|CIP|S|true|TESTED|NOT_RECORDED|REPORTED");
+        assertThat(tests(serology)).hasSize(1);
+        assertThat(oldRows(synthetic))
+                .as("the old letters table is not touched")
+                .hasSize(2);
+        assertThat(oldRows(realIsolate)).hasSize(1);
     }
 
     // ---- a concurrent first use of a department's setting (code confirm, suggestion 2) ----

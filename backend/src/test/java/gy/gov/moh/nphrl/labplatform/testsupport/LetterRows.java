@@ -35,9 +35,10 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * the planner may insert new rows before it, and the error may name a new table's constraint (data-modifying CTEs run
  * in no set order); every deliberate refusal in the tests writes one letter.
  *
- * <p>The two delete methods delete with the {@link JdbcClient} they are given: the test context's, until the second of
- * stage 4's step M4.3 and unit M7-U3 to merge moves their call sites to the owner's connection (5f (h), "The owner
- * connection for test clean-ups"). All data is synthetic; nothing here holds a patient identifier.
+ * <p>The two delete methods ({@link #deleteForIsolates} and, from step M7.6a, {@link #deleteSyntheticOfDepartment})
+ * delete with the {@link JdbcClient} they are given: the test context's, until the second of stage 4's step M4.3 and
+ * unit M7-U3 to merge moves their call sites to the owner's connection (5f (h), "The owner connection for test
+ * clean-ups"). All data is synthetic; nothing here holds a patient identifier.
  */
 public final class LetterRows {
 
@@ -272,6 +273,30 @@ public final class LetterRows {
         return jdbc.sql("DELETE FROM result_isolate_susceptibility WHERE isolate_id = ANY(:ids)")
                 .param("ids", ids)
                 .update();
+    }
+
+    /**
+     * Deletes the department's synthetic rows of the two new tables, {@code ast_result} first, then the
+     * {@code ast_test} rows no result is left under (a synthetic test may hold a non-synthetic result, which stays, and
+     * so does its test), with {@code jdbc}; on the test context's auto-commit client each statement commits before the
+     * caller goes on. The set-up line before a seed test's direct call of a component's delete (5f, step M7.6a,
+     * "Direct calls to a component's delete"), valid before step M7.7a (the component then finds none of these rows)
+     * and after it (the component deletes none). The old letters table is not touched. The owner rule of 5f (h) moves
+     * the call sites later.
+     *
+     * @return the number of {@code ast_result} rows deleted
+     */
+    public static int deleteSyntheticOfDepartment(JdbcClient jdbc, UUID department) {
+        Objects.requireNonNull(department, "department");
+        int results = jdbc.sql("DELETE FROM ast_result WHERE is_synthetic AND department_id = :department")
+                .param("department", department)
+                .update();
+        jdbc.sql("""
+                        DELETE FROM ast_test t
+                         WHERE t.is_synthetic AND t.department_id = :department
+                           AND NOT EXISTS (SELECT 1 FROM ast_result r WHERE r.ast_test_id = t.id)
+                        """).param("department", department).update();
+        return results;
     }
 
     private static String[] newIds(int count) {
