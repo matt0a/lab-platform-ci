@@ -35,6 +35,9 @@ import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextImpl;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.AuthenticationFilter;
 import org.springframework.security.web.context.RequestAttributeSecurityContextRepository;
 import org.springframework.test.web.servlet.MvcResult;
 
@@ -66,6 +69,9 @@ class SessionWiringIT extends DepartmentIsolationIT {
 
     @Autowired
     private AppSecurityContextRepository repository;
+
+    @Autowired
+    private List<SecurityFilterChain> chains;
 
     private final List<UUID> started = new ArrayList<>();
 
@@ -379,6 +385,70 @@ class SessionWiringIT extends DepartmentIsolationIT {
                 .as("the session is still live: the cookie alone is admitted")
                 .isEqualTo(200);
         assertThat(json(stillLive).get("username").asString()).isEqualTo(HAEM_CHEM_HEAD);
+    }
+
+    /**
+     * Reviews of unit M3-U5, round 1, point 2: Spring Security's DPoP support is off. Its configurer adds a filter that
+     * reads {@code Authorization: DPoP} only where a chain asks for it ({@code oauth2ResourceServer(...).dPoP(...)},
+     * spring-security-config 7.1.4), and no chain of the application does. So the scheme is no credential here: beside a
+     * live cookie the request runs as the cookie's user, whatever valid token the header holds; alone it gets the
+     * application's own 401; and it does not block a sign-in. Planted fault: {@code dPoP(...)} called on the API chain
+     * turns this case and the next red.
+     */
+    @Test
+    void theDpopSchemeIsNoCredentialHere() throws Exception {
+        Browser cookie = startFor(HAEM_CHEM_HEAD);
+        UUID sessionId = started.getLast();
+        String otherUsers = "DPoP " + tokenFor(SEROLOGY_HEAD);
+        Map<String, Object> before = sessionRow(sessionId);
+
+        MvcResult besideTheCookie = mockMvc.perform(as(cookie, get("/api/v1/me"))
+                        .header(HttpHeaders.AUTHORIZATION, otherUsers)
+                        .header("DPoP", "synthetic-proof-test-only"))
+                .andReturn();
+        MvcResult alone = mockMvc.perform(get("/api/v1/me")
+                        .header(HttpHeaders.AUTHORIZATION, otherUsers)
+                        .header("DPoP", "synthetic-proof-test-only"))
+                .andReturn();
+        MvcResult signIn = mockMvc.perform(post(SessionTestSupport.LOCAL_SIGN_IN)
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"" + HAEM_CHEM_ENTRY + "\",\"password\":\"" + SEED_PASSWORD + "\"}")
+                        .cookie(new Cookie(SessionCookies.CSRF, SessionTestSupport.TEST_CSRF_TOKEN))
+                        .header(SessionCookies.CSRF_HEADER, SessionTestSupport.TEST_CSRF_TOKEN)
+                        .header(HttpHeaders.AUTHORIZATION, otherUsers)
+                        .header("DPoP", "synthetic-proof-test-only"))
+                .andReturn();
+
+        assertThat(List.of(
+                        besideTheCookie.getResponse().getStatus(),
+                        alone.getResponse().getStatus(),
+                        signIn.getResponse().getStatus()))
+                .as("beside a live cookie, alone, and on a sign-in")
+                .containsExactly(200, 401, 200);
+        assertThat(json(besideTheCookie).get("username").asString())
+                .as("the cookie's user, not the header's")
+                .isEqualTo(HAEM_CHEM_HEAD);
+        assertThat(sessionRow(sessionId)).as("the session row unchanged").isEqualTo(before);
+        assertThat(alone.getResponse().getContentAsString())
+                .as("the application's own 401 body")
+                .isEqualTo(ProblemDetailsAuthenticationEntryPoint.BODY);
+    }
+
+    /** The same point, on the chains themselves: none holds the filter that DPoP support adds. */
+    @Test
+    void noChainHoldsSpringsGenericAuthenticationFilter() {
+        assertThat(chains).as("control: the application's chains").isNotEmpty();
+        assertThat(chains.stream()
+                        .flatMap(chain -> chain.getFilters().stream())
+                        .anyMatch(BearerTokenAuthenticationFilter.class::isInstance))
+                .as("control: the API chain's bearer token filter is seen")
+                .isTrue();
+        assertThat(chains.stream()
+                        .flatMap(chain -> chain.getFilters().stream())
+                        .filter(AuthenticationFilter.class::isInstance)
+                        .count())
+                .as("AuthenticationFilter, which DPoP support adds")
+                .isZero();
     }
 
     private int signedOutRows(UUID sessionId) {

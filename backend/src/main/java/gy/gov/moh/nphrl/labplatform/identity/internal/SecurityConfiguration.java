@@ -52,7 +52,9 @@ import org.springframework.util.StringUtils;
  *       and before Spring's own resolver (step M3.12m), and step M3.12f's binding filter will ask the same one. Failures
  *       answer 401 with Problem Details: a token's, and the two credentials together, with a
  *       {@code WWW-Authenticate: Bearer} challenge; a refused cookie's as {@code /problems/session-ended}
- *       ({@link ProblemDetailsAuthenticationEntryPoint}). Stateless, no login page.
+ *       ({@link ProblemDetailsAuthenticationEntryPoint}). Stateless, no login page. The {@code DPoP} scheme is no
+ *       credential here: Spring Security 7.1 adds the filter that reads it only where a chain calls
+ *       {@code oauth2ResourceServer(...).dPoP(...)}. Never call it, not even with a matcher that matches nothing.
  * </ul>
  *
  * <p><b>Sessions (main-application plan M3.11).</b> The API chain also admits the application's session cookie through
@@ -76,6 +78,8 @@ import org.springframework.util.StringUtils;
  * endpoint reads its body whatever its content type (a form can send {@code text/plain}, {@code multipart/form-data}
  * and a form encoding without a preflight), and the {@code POST}s without a body, such as the sign-out. A {@code PUT},
  * a {@code DELETE} and a body sent as {@code application/json} need a preflight, which no CORS configuration answers.
+ * Until those steps are merged, no deployment, no real data and no stack used by anyone but the builders signs in by
+ * cookie ({@code docs/DEFERRED.md}, item 172, which names the units).
  */
 @Configuration(proxyBeanMethods = false)
 class SecurityConfiguration {
@@ -214,8 +218,10 @@ class SecurityConfiguration {
      * {@code DefaultBearerTokenResolver}: it reads the first header with {@code getHeader} and returns no token unless
      * the header starts so; anything after the prefix that is not a well-formed token makes it throw), so the check is
      * true wherever Spring's resolver, built with its defaults as here, returns a token or throws; its parameter
-     * transport is off, so a token in a parameter is never read. A pure header check: it never throws, never decodes or
-     * validates a token and never calls Spring's resolver.
+     * transport is off, so a token in a parameter is never read. A pure header check: it adds no throw of its own
+     * (Spring's firewall wrapper can throw from {@code getHeader}), never decodes or validates a token and never calls
+     * Spring's resolver. {@link AppSecurityContextRepository} asks it as well, so that such a request is not admitted
+     * on an ERROR dispatch either, where the resolver does not run.
      */
     static boolean carriesBothCredentials(HttpServletRequest request) {
         return SessionCookies.carriesSessionCookie(request)

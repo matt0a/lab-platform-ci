@@ -88,6 +88,41 @@ class BothCredentialsTest {
         }
     }
 
+    /**
+     * The cookie's side (review of unit M3-U5, round 1, code point 3): present is enough, whatever its value and however
+     * many there are; with none, a bearer header alone is not both credentials.
+     */
+    static Stream<Arguments> cookies() {
+        return Stream.of(
+                Arguments.of("an empty session cookie", List.of(""), true),
+                Arguments.of("two session cookies", List.of("synthetic-test-only-1", "synthetic-test-only-2"), true),
+                Arguments.of("no session cookie", List.of(), false));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("cookies")
+    void aBearerHeaderIsBothCredentialsWheneverASessionCookieIsPresent(String form, List<String> values, boolean both) {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/me");
+        if (!values.isEmpty()) {
+            request.setCookies(values.stream()
+                    .map(value -> new Cookie(SessionCookies.SESSION, value))
+                    .toArray(Cookie[]::new));
+        }
+        request.addHeader(HttpHeaders.AUTHORIZATION, "Bearer " + TOKEN_SHAPE);
+
+        assertThat(SecurityConfiguration.carriesBothCredentials(request))
+                .as("%s: both credentials", form)
+                .isEqualTo(both);
+        Throwable thrown = catchThrowable(
+                () -> SecurityConfiguration.ignoringPublicRequests().resolve(request));
+        assertThat(thrown instanceof OAuth2AuthenticationException refused
+                        && SecurityConfiguration.BOTH_CREDENTIALS.equals(
+                                refused.getError().getDescription()))
+                .as("%s: refused by the application's resolver as both credentials", form)
+                .isEqualTo(both);
+        assertThat(thrown == null).as("%s: otherwise not refused at all", form).isEqualTo(!both);
+    }
+
     private static boolean springsResolverReturnsATokenOrThrows(MockHttpServletRequest request) {
         try {
             return new DefaultBearerTokenResolver().resolve(request) != null;

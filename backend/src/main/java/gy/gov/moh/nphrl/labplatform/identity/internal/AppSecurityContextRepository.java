@@ -19,6 +19,7 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.security.web.context.HttpRequestResponseHolder;
 import org.springframework.security.web.context.RequestAttributeSecurityContextRepository;
 import org.springframework.security.web.context.SecurityContextRepository;
+import org.springframework.security.web.firewall.RequestRejectedException;
 import org.springframework.stereotype.Component;
 
 /**
@@ -28,8 +29,9 @@ import org.springframework.stereotype.Component;
  *
  * <p><b>Loading.</b> A request's context is loaded lazily, at most once: the first filter that asks for it (the
  * authorisation filter, the tab-binding filter of M3.12, {@link #containsContext}) triggers one
- * {@link SessionService#admit} of the session cookie's value, except on the API chain's public requests, which are
- * never admitted and give an empty context ({@link SecurityConfiguration#isPublic}). An admitted session gives an
+ * {@link SessionService#admit} of the session cookie's value, except on the API chain's public requests
+ * ({@link SecurityConfiguration#isPublic}) and, on every dispatch, on a request that carries both credentials
+ * ({@link SecurityConfiguration#carriesBothCredentials}): neither is ever admitted. An admitted session gives an
  * {@link AppSessionAuthentication}; anything else (no cookie, an unknown or ended token, a session past a deadline, a
  * user not active) gives an empty context, so the request is anonymous and a protected path answers 401, with one
  * exception: the ERROR dispatch of a request that its bearer token authenticated (compatibility C1) gets the context
@@ -168,6 +170,9 @@ class AppSecurityContextRepository implements SecurityContextRepository {
             // reads
             // that cookie itself (CurrentRequest.sessionToken) to end it as REPLACED.
             loaded = new Loaded(null);
+        } else if (carriesBothCredentialsOrAnUnreadableHeader(request)) {
+            // Never admitted either, on any dispatch (the code and privacy reviews of unit M3-U5, round 1, point 1).
+            loaded = new Loaded(null);
         } else if (token == null) {
             loaded = new Loaded(
                     SessionCookies.carriesSessionCookie(request) ? Admission.refused(AdmissionOutcome.UNKNOWN) : null);
@@ -179,9 +184,24 @@ class AppSecurityContextRepository implements SecurityContextRepository {
     }
 
     /**
+     * Whether the request carries both credentials ({@link SecurityConfiguration#carriesBothCredentials}), or its
+     * {@code Authorization} header cannot be read (Spring's firewall wrapper throws on a value it does not allow).
+     * Either way no session is admitted. The bearer token resolver refuses such a request where it runs; it does not run
+     * on the ERROR dispatch of a request that was answered before it (a URL Spring's firewall rejects), and there this
+     * is what leaves the session alone. The exception is not logged: its message holds the header's value.
+     */
+    private static boolean carriesBothCredentialsOrAnUnreadableHeader(HttpServletRequest request) {
+        try {
+            return SecurityConfiguration.carriesBothCredentials(request);
+        } catch (RequestRejectedException unreadable) {
+            return true;
+        }
+    }
+
+    /**
      * What one request's load found.
      *
-     * @param admission null when the request carried no session cookie
+     * @param admission null when the request carried no session cookie, or is never admitted
      */
     private record Loaded(Admission admission) {}
 

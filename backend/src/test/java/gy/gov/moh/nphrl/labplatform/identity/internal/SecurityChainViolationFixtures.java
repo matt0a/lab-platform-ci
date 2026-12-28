@@ -419,6 +419,32 @@ public final class SecurityChainViolationFixtures {
             return now;
         }
     }
+
+    /**
+     * Wrong (review of unit M3-U5, round 1): as {@link RogueAdmissionTimeCaller}, but the admission time is read by a
+     * method reference, which a rule on method calls alone does not see.
+     */
+    public static final class RogueAdmissionTimeReference {
+
+        private final SessionService sessions;
+
+        RogueAdmissionTimeReference(SessionService sessions) {
+            this.sessions = sessions;
+        }
+
+        void endByAReference(SessionResults.AdmittedSession admitted) {
+            Function<SessionResults.AdmittedSession, Instant> time = SessionResults.AdmittedSession::admittedAt;
+            sessions.end(admitted.sessionId(), SessionEndReason.SIGNED_OUT, time.apply(admitted));
+        }
+    }
+
+    /** Wrong (review of unit M3-U5, round 1): the same in a constructor, which a rule on methods alone does not see. */
+    public static final class RogueAdmissionTimeConstructor {
+
+        RogueAdmissionTimeConstructor(SessionService sessions, SessionResults.AdmittedSession admitted) {
+            sessions.end(admitted.sessionId(), SessionEndReason.SIGNED_OUT, admitted.admittedAt());
+        }
+    }
 }
 
 /**

@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -29,6 +30,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -41,6 +44,7 @@ import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.DispatcherServlet;
@@ -458,6 +462,77 @@ class ServletContainerLoggingIT {
                     .as("the session cookie's value is in no line of the window")
                     .isFalse();
             closed.holdsNoValue(SyntheticMarkers.REPORTER_VALUES).holdsNoLibraryLineBelowInfo();
+        }
+
+        /**
+         * Reviews of unit M3-U5, round 1, point 1: a URL that Spring's firewall rejects is answered by
+         * {@code sendError} before any security filter, so the bearer token resolver never sees it, and the ERROR
+         * dispatch runs the chain without it. With a cookie of a session past its idle deadline and a bearer token, the
+         * session is left as it was: not ended, no {@code SIGNED_OUT} row. The control: the same URL with the cookie
+         * alone does load the session there and ends it (what the ERROR dispatch of any cookie request may do).
+         */
+        @ParameterizedTest
+        @ValueSource(strings = {"//api/v1/me", "/api/v1/me;x"})
+        void aRejectedUrlWithBothCredentialsLeavesTheSessionAlone(String rejected) throws Exception {
+            JsonMapper json = context.getBean(JsonMapper.class);
+            JdbcClient jdbc = context.getBean(JdbcClient.class);
+            String cookie = signInBySession(json);
+            String token = ServletReporterSeams.signIn(http, base(), json, SEED_PASSWORD);
+            UUID session = jdbc.sql("""
+                            SELECT s.id FROM user_session s JOIN app_user u ON u.id = s.user_id
+                             WHERE u.username = :username ORDER BY s.created_at DESC LIMIT 1
+                            """)
+                    .param("username", ServletReporterSeams.SIGN_IN_USER)
+                    .query(UUID.class)
+                    .single();
+            jdbc.sql("""
+                            UPDATE user_session SET last_activity_at = last_activity_at - interval '1 hour',
+                                   idle_deadline = idle_deadline - interval '1 hour' WHERE id = :id
+                            """).param("id", session).update();
+
+            HttpResponse<String> both = rejectedRequest(rejected, cookie, token);
+            boolean endedByBoth = ended(jdbc, session);
+            int rowsAfterBoth = signedOutRows(jdbc, session);
+            HttpResponse<String> cookieAlone = rejectedRequest(rejected, cookie, null);
+
+            assertThat(endedByBoth)
+                    .as("both credentials: the session is not ended")
+                    .isFalse();
+            assertThat(rowsAfterBoth).as("both credentials: no SIGNED_OUT row").isZero();
+            assertThat(both.statusCode())
+                    .as("both credentials: refused by the ERROR dispatch, anonymous")
+                    .isEqualTo(401);
+            assertThat(cookieAlone.statusCode()).as("the cookie alone").isEqualTo(401);
+            assertThat(ended(jdbc, session))
+                    .as("control: the cookie alone is loaded on the ERROR dispatch, and its session ended")
+                    .isTrue();
+            assertThat(signedOutRows(jdbc, session)).isOne();
+        }
+
+        /** A GET of {@code rawPath}, sent as it is written, with the session cookie and, when given, a bearer token. */
+        private HttpResponse<String> rejectedRequest(String rawPath, String cookie, String token) throws Exception {
+            HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(base() + rawPath))
+                    .timeout(ServletReporterSeams.REQUEST_TIMEOUT)
+                    .header("Cookie", ApiDocs.SESSION_COOKIE_NAME + "=" + cookie)
+                    .GET();
+            if (token != null) {
+                request.header("Authorization", "Bearer " + token);
+            }
+            return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        }
+
+        private static boolean ended(JdbcClient jdbc, UUID session) {
+            return jdbc.sql("SELECT ended_at IS NOT NULL FROM user_session WHERE id = :id")
+                    .param("id", session)
+                    .query(Boolean.class)
+                    .single();
+        }
+
+        private static int signedOutRows(JdbcClient jdbc, UUID session) {
+            return jdbc.sql("SELECT count(*) FROM audit_event WHERE action = 'SIGNED_OUT' AND entity_id = :id")
+                    .param("id", session)
+                    .query(Integer.class)
+                    .single();
         }
 
         /**
