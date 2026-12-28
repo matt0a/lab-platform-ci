@@ -1,0 +1,10 @@
+{
+  "specimen": "BLOOD",
+  "category": "ORGANISM_ISOLATED",
+  "isolates": [
+    {
+      "organism": "KLEBSIELLA_PNEUMONIAE",
+      "screen_complete": false
+    }
+  ]
+}
