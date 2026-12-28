@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nphrl:haem-chem/creatinine/v2",
+  "x-illustrative": "Illustrative values (Decision D12): the plausible range, display decimals and the critical limit are placeholders. The unit and the reference interval (0.70 to 1.50 mg/dL) are as printed on NPHRL's chemistry report (Decision D106). Not NPHRL's SOP.",
+  "title": "Creatinine",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["value"],
+  "properties": {
+    "value": {
+      "type": "number",
+      "title": "Creatinine (mg/dL)",
+      "description": "Serum creatinine. Reference interval as printed on the NPHRL chemistry report.",
+      "minimum": 0.10,
+      "maximum": 35.00,
+      "x-unit": "mg/dL",
+      "x-decimals": 2,
+      "x-reference-range": { "low": 0.70, "high": 1.50 },
+      "x-critical-range": { "high": 5.66 }
+    },
+    "comment": {
+      "type": "string",
+      "title": "Comment",
+      "description": "Technical notes only. Do not enter patient names or contact details.",
+      "maxLength": 500
+    }
+  }
+}
