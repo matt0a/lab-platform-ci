@@ -23,10 +23,13 @@ import org.springframework.web.bind.annotation.RestController;
  * itself (section 5a (h)). The body is read as the legacy login reads it ({@link LoginRequestReader}: never bound, never
  * echoed). A session cookie the browser still carries is ended as {@code REPLACED} by the new lifetime.
  *
- * <p>What the answer carries: on success, status 200, the JSON body and exactly one {@code Set-Cookie} (the session
- * cookie); on any refusal, the problem of the legacy login and no {@code Set-Cookie}. A body that is not
- * {@code application/json} is refused 415 by Spring MVC before it is read: a cross-site form can send
- * {@code text/plain} or a form encoding without a preflight, and CSRF is off until step M3.12 (privacy review of unit
+ * <p>What the answer carries: on success, status 200, the JSON body and exactly two {@code Set-Cookie}s: the session
+ * cookie, and the CSRF cookie with a new token ({@link SessionCookies#csrf}; step M3.12k), made only after the session
+ * exists, so a token known before the sign-in is refused on the first write after it. On any refusal, the problem of the
+ * legacy login and no {@code Set-Cookie}: a refused sign-in changes no CSRF cookie (Amendment 23 (d)). The sign-in itself
+ * needs the CSRF token, also without a session cookie ({@link SessionCsrfRule}): without it, the chain answers 403 before
+ * this class. A body that is not {@code application/json} is refused 415 by Spring MVC before it is read, with a valid
+ * token too: a cross-site form can send {@code text/plain} or a form encoding without a preflight (privacy review of unit
  * M3-U4a, round 1, finding 2).
  */
 @RestController
@@ -38,11 +41,17 @@ class LocalSignInController {
     private final LoginRequestReader requestReader;
     private final LocalSignInService signIns;
     private final SessionClock clock;
+    private final AppCsrfTokenRepository csrfTokens;
 
-    LocalSignInController(LoginRequestReader requestReader, LocalSignInService signIns, SessionClock clock) {
+    LocalSignInController(
+            LoginRequestReader requestReader,
+            LocalSignInService signIns,
+            SessionClock clock,
+            AppCsrfTokenRepository csrfTokens) {
         this.requestReader = requestReader;
         this.signIns = signIns;
         this.clock = clock;
+        this.csrfTokens = csrfTokens;
     }
 
     @PostMapping(value = "/sign-in", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -92,12 +101,15 @@ class LocalSignInController {
         // controller may take only WebArchitectureTest's listed parameter forms (no HttpServletRequest).
         LocalSignInService.SignedIn signedIn =
                 signIns.signIn(credentials.username(), credentials.password(), CurrentRequest.sessionToken());
-        // The cookie travels as a header of the declared answer, not written to the servlet response, so the handler
+        // The session exists: only now is the forgery-protection token renewed.
+        String renewed = csrfTokens.newTokenValue(CurrentRequest.get().orElseThrow());
+        // The cookies travel as headers of the declared answer, not written to the servlet response, so the handler
         // writes nothing itself (stage 4's rule 2: an HttpServletResponse parameter counts as a streamed answer).
         return ResponseEntity.ok()
                 .header(
                         HttpHeaders.SET_COOKIE,
-                        SessionCookies.session(signedIn.session().token()).toString())
+                        SessionCookies.session(signedIn.session().token()).toString(),
+                        SessionCookies.csrf(renewed).toString())
                 .body(new SessionResponse(
                         signedIn.session().binding(),
                         signedIn.session().idleDeadline(),

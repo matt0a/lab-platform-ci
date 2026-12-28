@@ -348,6 +348,10 @@ class QualityAssuranceRoleIT extends SamplesAndResultsApiSupport {
                             + " holder signs in here (theHolderSignsInReadsTheAuditLogAndIsRefusedResultsThroughTheSession)"),
             Map.entry("GET /api/v1/auth/mode", "public: how users sign in (local or oidc), the same for every caller"),
             Map.entry(
+                    "GET /api/v1/auth/csrf",
+                    "public: the browser's own forgery-protection token, needed to sign in; no user, no department and no"
+                            + " data (M3.12e)"),
+            Map.entry(
                     "GET /api/v1/session",
                     "the caller's own session only; it needs the session cookie, so by the sweep's bearer token it"
                             + " answers 401 session-ended (pinned, PINNED); signed in, the holder reads its own (200,"
@@ -456,6 +460,14 @@ class QualityAssuranceRoleIT extends SamplesAndResultsApiSupport {
     private static final Map<String, Answer> PINNED = Map.of(
             "GET /api/v1/session", new Answer(401, null, SessionProblems.SESSION_ENDED_BODY),
             "POST /api/v1/auth/logout", new Answer(401, null, SessionProblems.SESSION_ENDED_BODY));
+
+    /**
+     * The routes that need the forgery-protection token even without a session cookie (step M3.12k): the sweep sends its
+     * cookie and header on them, so that the forged-request 403, whose body is every 403's, never stands for a refusal
+     * of the holder's permissions.
+     */
+    private static final java.util.Set<String> NEED_THE_CSRF_TOKEN =
+            java.util.Set.of("POST /api/v1/auth/local/sign-in", "POST /api/v1/auth/logout");
 
     /** The pinned routes whose answer is not their pinned status and body, or that were not asked, in words. */
     private static List<String> pinnedFindings(Map<String, Answer> answers) {
@@ -567,9 +579,10 @@ class QualityAssuranceRoleIT extends SamplesAndResultsApiSupport {
      * The number of routes ("METHOD pattern") of the application's handler mapping, test-only controllers left out, on
      * the unit's merged head (unit S5-U4a's upload included). A step that adds or removes a route changes it. 46 on
      * the design branch at f5b9813c; 50 since unit M3-U4a's merge, which adds the local sign-in, the mode, the session
-     * read and the sign-out; 52 since unit M6-U3's merge, which adds the organism list and the susceptibility cards.
+     * read and the sign-out; 52 since unit M6-U3's merge, which adds the organism list and the susceptibility cards;
+     * 53 since step M3.12e, which adds the CSRF bootstrap.
      */
-    private static final int ROUTE_COUNT = 52;
+    private static final int ROUTE_COUNT = 53;
 
     /** The controller classes whose routes the walk saw. */
     private final java.util.Set<Class<?>> controllersWalked = new java.util.HashSet<>();
@@ -655,6 +668,9 @@ class QualityAssuranceRoleIT extends SamplesAndResultsApiSupport {
         }
         if (method.equals("POST") || method.equals("PUT") || method.equals("PATCH")) {
             request = request.contentType(form.contentType()).content("{}");
+        }
+        if (NEED_THE_CSRF_TOKEN.contains(route)) {
+            request = SessionTestSupport.withCsrf(SessionTestSupport.TEST_CSRF_TOKEN, request);
         }
         try {
             MvcResult result = mockMvc.perform(request).andReturn();

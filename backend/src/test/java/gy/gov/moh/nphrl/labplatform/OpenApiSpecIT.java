@@ -53,6 +53,8 @@ class OpenApiSpecIT extends OpenApiSpecTestSupport {
             Map.entry("POST /api/v1/auth/logout", "signOut"),
             Map.entry("GET /api/v1/session", "getSession"),
             Map.entry("GET /api/v1/auth/mode", "getAuthMode"),
+            // Main-application plan M3.12e: the forgery-protection token's bootstrap.
+            Map.entry("GET /api/v1/auth/csrf", "getCsrfToken"),
             Map.entry("GET /api/v1/me", "getMe"),
             Map.entry("GET /api/v1/departments", "listDepartments"),
             Map.entry("GET /api/v1/departments/{code}/tests", "listDepartmentTests"),
@@ -115,9 +117,15 @@ class OpenApiSpecIT extends OpenApiSpecTestSupport {
             // Main-application plan S5.10: the upload of a file.
             Map.entry("POST /api/v1/imports", "uploadImport"));
 
-    /** The operations that need no credential (main-application plan M3.11 adds the local sign-in and the mode). */
-    private static final Set<String> PUBLIC_OPERATIONS =
-            Set.of("POST /api/v1/auth/login", "POST /api/v1/auth/local/sign-in", "GET /api/v1/auth/mode");
+    /**
+     * The operations that need no credential (main-application plan M3.11 adds the local sign-in and the mode, M3.12e the
+     * CSRF bootstrap).
+     */
+    private static final Set<String> PUBLIC_OPERATIONS = Set.of(
+            "POST /api/v1/auth/login",
+            "POST /api/v1/auth/local/sign-in",
+            "GET /api/v1/auth/mode",
+            "GET /api/v1/auth/csrf");
 
     /** The operations on the session cookie's scheme (main-application plan M3.11b, Errata G2; M3.13 adds one). */
     private static final Set<String> SESSION_COOKIE_OPERATIONS =

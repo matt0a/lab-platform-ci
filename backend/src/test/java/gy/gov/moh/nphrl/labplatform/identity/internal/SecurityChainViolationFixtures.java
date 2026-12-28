@@ -291,6 +291,28 @@ public final class SecurityChainViolationFixtures {
     }
 
     /**
+     * Wrong (privacy confirm of unit M3-U5): it never calls the session service, and hands out its {@code end} as a method
+     * reference, for whoever holds it to end any session at any time.
+     */
+    public static final class RogueSessionServiceReference {
+
+        /** The shape of {@code SessionService.end}. */
+        public interface End {
+            void end(UUID sessionId, SessionEndReason reason, Instant now);
+        }
+
+        private final SessionService sessions;
+
+        RogueSessionServiceReference(SessionService sessions) {
+            this.sessions = sessions;
+        }
+
+        End handsOutTheEnd() {
+            return sessions::end;
+        }
+    }
+
+    /**
      * Wrong (main-application plan M3.12, Errata G9): a second, unlisted rule for the forgery-protection token, of the
      * kind {@code SessionCsrfRule} is reviewed for; wired into a chain it would ask no request for the token.
      */
@@ -298,6 +320,17 @@ public final class SecurityChainViolationFixtures {
         @Override
         public boolean matches(HttpServletRequest request) {
             return false;
+        }
+    }
+
+    /**
+     * Wrong (main-application plan M3.12e, Errata G9): a second, unlisted class that hands out the forgery-protection
+     * token, as {@code CsrfController} is reviewed for.
+     */
+    public static class RogueCsrfBootstrap {
+        String token(CsrfTokenRepository tokens, HttpServletRequest request) {
+            CsrfToken token = tokens.loadToken(request);
+            return token == null ? null : token.getToken();
         }
     }
 
@@ -428,6 +461,32 @@ public final class SecurityChainViolationFixtures {
             Instant now = clock.now();
             sessions.end(admitted.sessionId(), SessionEndReason.SIGNED_OUT, admitted.admittedAt());
             return now;
+        }
+    }
+
+    /**
+     * Wrong (review of unit M3-U5, round 1): as {@link RogueAdmissionTimeCaller}, but the admission time is read by a
+     * method reference, which a rule on method calls alone does not see.
+     */
+    public static final class RogueAdmissionTimeReference {
+
+        private final SessionService sessions;
+
+        RogueAdmissionTimeReference(SessionService sessions) {
+            this.sessions = sessions;
+        }
+
+        void endByAReference(SessionResults.AdmittedSession admitted) {
+            Function<SessionResults.AdmittedSession, Instant> time = SessionResults.AdmittedSession::admittedAt;
+            sessions.end(admitted.sessionId(), SessionEndReason.SIGNED_OUT, time.apply(admitted));
+        }
+    }
+
+    /** Wrong (review of unit M3-U5, round 1): the same in a constructor, which a rule on methods alone does not see. */
+    public static final class RogueAdmissionTimeConstructor {
+
+        RogueAdmissionTimeConstructor(SessionService sessions, SessionResults.AdmittedSession admitted) {
+            sessions.end(admitted.sessionId(), SessionEndReason.SIGNED_OUT, admitted.admittedAt());
         }
     }
 }

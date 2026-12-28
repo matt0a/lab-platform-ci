@@ -51,8 +51,8 @@ class SessionIT extends DepartmentIsolationIT {
         assertThat(attributes).noneMatch(attribute -> attribute.startsWith("Max-Age"));
         assertThat(attributes).noneMatch(attribute -> attribute.startsWith("Expires"));
         assertThat(NoServletSessionChecks.setCookieNames(result.getResponse()))
-                .as("only the session cookie, and from M3.12 the renewed CSRF cookie")
-                .isSubsetOf(SessionCookies.SESSION, SessionCookies.CSRF);
+                .as("only the session cookie and, from M3.12k, the renewed CSRF cookie")
+                .containsExactlyInAnyOrder(SessionCookies.SESSION, SessionCookies.CSRF);
         assertThat(result.getRequest().getSession(false)).isNull();
 
         JsonNode body = json(result);
@@ -62,9 +62,11 @@ class SessionIT extends DepartmentIsolationIT {
         Instant absolute = Instant.parse(body.get("absoluteDeadline").asString());
         assertThat(idle).isBeforeOrEqualTo(absolute);
         assertThat(liveSessions(HAEM_CHEM_ENTRY)).isEqualTo(liveBefore + 1);
-        assertThat(body.toString())
-                .doesNotContain(SessionTestSupport.setCookieValue(result.getResponse(), SessionCookies.SESSION)
-                        .orElseThrow());
+        assertThat(body.toString()
+                        .contains(SessionTestSupport.setCookieValue(result.getResponse(), SessionCookies.SESSION)
+                                .orElseThrow()))
+                .as("the session cookie's value is in the body")
+                .isFalse();
     }
 
     @Test
@@ -76,7 +78,9 @@ class SessionIT extends DepartmentIsolationIT {
         MvcResult me = mockMvc.perform(as(browser, get("/api/v1/me"))).andReturn();
 
         assertThat(session.getResponse().getStatus()).isEqualTo(200);
-        assertThat(json(session).get("binding").asString()).isEqualTo(browser.binding());
+        assertThat(json(session).get("binding").asString().equals(browser.binding()))
+                .as("the session read answers the sign-in's binding")
+                .isTrue();
         assertThat(json(session).at("/user/username").asString()).isEqualTo(SEROLOGY_HEAD);
         assertThat(json(session).has("serverTime")).isTrue();
         assertThat(me.getResponse().getStatus()).isEqualTo(200);
@@ -132,7 +136,9 @@ class SessionIT extends DepartmentIsolationIT {
         Browser second = browserAfter(
                 signIn(mockMvc, HAEM_CHEM_HEAD, SEED_PASSWORD, first.csrf(), first.cookie()), jsonMapper, first.csrf());
 
-        assertThat(second.cookie()).isNotEqualTo(first.cookie());
+        assertThat(second.cookie().equals(first.cookie()))
+                .as("the second sign-in answers the first one's session cookie")
+                .isFalse();
         assertThat(jdbc.sql("SELECT end_reason FROM user_session WHERE id = :id")
                         .param("id", firstId)
                         .query(String.class)
@@ -300,26 +306,29 @@ class SessionIT extends DepartmentIsolationIT {
                 .query(UUID.class)
                 .single();
         for (MvcResult answer : List.of(signIn, read, signOut)) {
-            assertThat(answer.getResponse().getContentAsString())
-                    .as("no session id in any value")
-                    .doesNotContain(sessionId.toString());
+            assertThat(answer.getResponse().getContentAsString().contains(sessionId.toString()))
+                    .as("the session id is in an answer")
+                    .isFalse();
         }
     }
 
     /**
      * The local sign-in takes JSON only (privacy review of unit M3-U4a, round 1, finding 2): a cross-site form can send
      * {@code text/plain} (or a form encoding) without a preflight, so a body of another type is refused 415 before it is
-     * read, and no cookie is set and no session started (login CSRF while compatibility C1 leaves CSRF off).
+     * read, and no cookie is set and no session started. Sent with a valid CSRF token since step M3.12k (without one the
+     * CSRF filter refuses it first).
      */
     @ParameterizedTest
     @ValueSource(strings = {"text/plain", "application/x-www-form-urlencoded"})
     void aSignInBodyThatIsNotJsonIsRefused415AndSetsNoCookie(String contentType) throws Exception {
         int liveBefore = liveSessions(SEROLOGY_ENTRY);
 
-        MvcResult result = mockMvc.perform(post(SessionTestSupport.LOCAL_SIGN_IN)
-                        .contentType(contentType)
-                        .content("{\"username\":\"" + SEROLOGY_ENTRY + "\",\"password\":\"" + SEED_PASSWORD
-                                + "\",\"z\":\"=\"}"))
+        MvcResult result = mockMvc.perform(SessionTestSupport.withCsrf(
+                        SessionTestSupport.TEST_CSRF_TOKEN,
+                        post(SessionTestSupport.LOCAL_SIGN_IN)
+                                .contentType(contentType)
+                                .content("{\"username\":\"" + SEROLOGY_ENTRY + "\",\"password\":\"" + SEED_PASSWORD
+                                        + "\",\"z\":\"=\"}")))
                 .andReturn();
 
         assertThat(result.getResponse().getStatus()).isEqualTo(415);

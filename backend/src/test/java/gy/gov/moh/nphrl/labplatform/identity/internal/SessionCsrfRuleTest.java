@@ -28,6 +28,15 @@ class SessionCsrfRuleTest {
         "HEAD, /api/v1/samples, true, false",
         "OPTIONS, /api/v1/samples, true, false",
         "POST, /api/v1/samples, false, false",
+        // Step M3.12k: these three even without a session cookie, by their exact path and method only.
+        "POST, /api/v1/auth/local/sign-in, false, true",
+        "POST, /api/v1/auth/logout, false, true",
+        "POST, /api/v1/session/activity, false, true",
+        "GET, /api/v1/session, false, false",
+        "GET, /api/v1/auth/local/sign-in, false, false",
+        "PUT, /api/v1/auth/logout, false, false",
+        "POST, /api/v1/imports, false, false",
+        "POST, /api/v1/auth/login, false, false",
         // Compatibility C3: the legacy login, its exact path and method only.
         "POST, /api/v1/auth/login, true, false",
         "PUT, /api/v1/auth/login, true, true",

@@ -35,6 +35,9 @@ import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextImpl;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.AuthenticationFilter;
 import org.springframework.security.web.context.RequestAttributeSecurityContextRepository;
 import org.springframework.test.web.servlet.MvcResult;
 
@@ -66,6 +69,9 @@ class SessionWiringIT extends DepartmentIsolationIT {
 
     @Autowired
     private AppSecurityContextRepository repository;
+
+    @Autowired
+    private List<SecurityFilterChain> chains;
 
     private final List<UUID> started = new ArrayList<>();
 
@@ -379,6 +385,104 @@ class SessionWiringIT extends DepartmentIsolationIT {
                 .as("the session is still live: the cookie alone is admitted")
                 .isEqualTo(200);
         assertThat(json(stillLive).get("username").asString()).isEqualTo(HAEM_CHEM_HEAD);
+    }
+
+    /**
+     * Reviews of unit M3-U5, round 1, point 2: Spring Security's DPoP support is off. Its configurer adds a filter that
+     * reads {@code Authorization: DPoP} only where a chain asks for it ({@code oauth2ResourceServer(...).dPoP(...)},
+     * spring-security-config 7.1.4), and no chain of the application does. So the scheme is no credential here: beside a
+     * live cookie the request runs as the cookie's user, whatever valid token the header holds; alone it gets the
+     * application's own 401; and it does not block a sign-in. Planted fault: {@code dPoP(...)} called on the API chain
+     * turns this case and the next red.
+     */
+    @Test
+    void theDpopSchemeIsNoCredentialHere() throws Exception {
+        Browser cookie = startFor(HAEM_CHEM_HEAD);
+        UUID sessionId = started.getLast();
+        String otherUsers = "DPoP " + tokenFor(SEROLOGY_HEAD);
+        Map<String, Object> before = sessionRow(sessionId);
+
+        MvcResult besideTheCookie = mockMvc.perform(as(cookie, get("/api/v1/me"))
+                        .header(HttpHeaders.AUTHORIZATION, otherUsers)
+                        .header("DPoP", "synthetic-proof-test-only"))
+                .andReturn();
+        MvcResult alone = mockMvc.perform(get("/api/v1/me")
+                        .header(HttpHeaders.AUTHORIZATION, otherUsers)
+                        .header("DPoP", "synthetic-proof-test-only"))
+                .andReturn();
+        MvcResult signIn = mockMvc.perform(post(SessionTestSupport.LOCAL_SIGN_IN)
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"" + HAEM_CHEM_ENTRY + "\",\"password\":\"" + SEED_PASSWORD + "\"}")
+                        .cookie(new Cookie(SessionCookies.CSRF, SessionTestSupport.TEST_CSRF_TOKEN))
+                        .header(SessionCookies.CSRF_HEADER, SessionTestSupport.TEST_CSRF_TOKEN)
+                        .header(HttpHeaders.AUTHORIZATION, otherUsers)
+                        .header("DPoP", "synthetic-proof-test-only"))
+                .andReturn();
+
+        assertThat(List.of(
+                        besideTheCookie.getResponse().getStatus(),
+                        alone.getResponse().getStatus(),
+                        signIn.getResponse().getStatus()))
+                .as("beside a live cookie, alone, and on a sign-in")
+                .containsExactly(200, 401, 200);
+        assertThat(json(besideTheCookie).get("username").asString())
+                .as("the cookie's user, not the header's")
+                .isEqualTo(HAEM_CHEM_HEAD);
+        assertThat(sessionRow(sessionId)).as("the session row unchanged").isEqualTo(before);
+        assertThat(alone.getResponse().getContentAsString())
+                .as("the application's own 401 body")
+                .isEqualTo(ProblemDetailsAuthenticationEntryPoint.BODY);
+    }
+
+    /** The same point, on the chains themselves: none holds the filter that DPoP support adds. */
+    @Test
+    void noChainHoldsSpringsGenericAuthenticationFilter() {
+        assertThat(chains).as("control: the application's chains").isNotEmpty();
+        assertThat(chains.stream()
+                        .flatMap(chain -> chain.getFilters().stream())
+                        .anyMatch(BearerTokenAuthenticationFilter.class::isInstance))
+                .as("control: the API chain's bearer token filter is seen")
+                .isTrue();
+        assertThat(chains.stream()
+                        .flatMap(chain -> chain.getFilters().stream())
+                        .filter(AuthenticationFilter.class::isInstance)
+                        .count())
+                .as("AuthenticationFilter, which DPoP support adds")
+                .isZero();
+    }
+
+    /**
+     * Privacy confirm of unit M3-U5 (28 Dec 2026): Spring Security's resource server support adds a filter of its own
+     * ({@code OAuth2ProtectedResourceMetadataFilter}, spring-security-oauth2-resource-server 7.1.4) that answers
+     * {@code GET /.well-known/oauth-protected-resource}, and any path below it, before sign-in. Left as it is until step
+     * M3.28 removes the token path, and pinned here so that it never says more: exactly three fields, two of them fixed
+     * (the last is not true of this application's tokens), the first the request's own scheme, host and port and the path
+     * after the fixed part. That no credential on it is read: {@code SessionRefusalStatementsIT}.
+     */
+    @Test
+    void springsResourceMetadataAddressAnswersExactlyItsThreeFieldsBeforeSignIn() throws Exception {
+        String address = "/.well-known/oauth-protected-resource";
+        MvcResult itself = mockMvc.perform(get(address)).andReturn();
+        MvcResult below = mockMvc.perform(get(address + "/synthetic")).andReturn();
+
+        for (MvcResult answer : List.of(itself, below)) {
+            assertThat(answer.getResponse().getStatus()).isEqualTo(200);
+            assertThat(answer.getResponse().getHeaders(HttpHeaders.SET_COOKIE)).isEmpty();
+            assertThat(json(answer).propertyNames())
+                    .containsExactlyInAnyOrder(
+                            "resource", "bearer_methods_supported", "tls_client_certificate_bound_access_tokens");
+            assertThat(json(answer).get("bearer_methods_supported").toString()).isEqualTo("[\"header\"]");
+            assertThat(json(answer)
+                            .get("tls_client_certificate_bound_access_tokens")
+                            .toString())
+                    .isEqualTo("true");
+        }
+        assertThat(json(itself).get("resource").asString())
+                .as("scheme, host and port only")
+                .matches("https?://[^/?#]+");
+        assertThat(json(below).get("resource").asString())
+                .as("the path after the fixed part is repeated")
+                .matches("https?://[^/?#]+/synthetic");
     }
 
     private int signedOutRows(UUID sessionId) {

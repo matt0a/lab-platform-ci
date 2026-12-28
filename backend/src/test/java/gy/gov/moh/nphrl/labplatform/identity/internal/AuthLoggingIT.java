@@ -198,6 +198,10 @@ class AuthLoggingIT extends SeededUsersIntegrationTest {
         assertAbsent(output.getAll(), "the session cookie's value", browser.cookie());
         assertAbsent(output.getAll(), "the binding", browser.binding());
         assertAbsent(output.getAll(), "the CSRF token", csrf);
+        assertThat(browser.csrf().equals(csrf))
+                .as("control: the sign-in did not renew the CSRF token")
+                .isFalse();
+        assertAbsent(output.getAll(), "the renewed CSRF token", browser.csrf());
         assertAbsent(output.getAll(), "the never-issued cookie value", stranger);
         assertAbsent(output.getAll(), "the username", "serology.entry");
     }
@@ -240,7 +244,8 @@ class AuthLoggingIT extends SeededUsersIntegrationTest {
                 .andReturn();
         MvcResult refused = SessionTestSupport.signIn(
                 mockMvc, "haemchem.entry", "synthetic-wrong-password-test-only", csrf, browser.cookie());
-        List<String> secrets = List.of(browser.cookie(), browser.binding(), csrf, stranger, sessionId, nobody);
+        List<String> secrets =
+                List.of(browser.cookie(), browser.binding(), csrf, browser.csrf(), stranger, sessionId, nobody);
 
         // The new secrets' controls: the session id is the scenario's SIGNED_IN row's entity (so it is a real value of
         // the scenario), and the unknown username's sign-in went through the sign-in path (its fixed refusal).

@@ -25,11 +25,11 @@ import org.springframework.web.util.WebUtils;
  * <p><b>Cross-site.</b> The session cookie is {@code SameSite=Lax}. Closed since step M3.12: every request that is not a
  * {@code GET}, {@code HEAD} or {@code OPTIONS} and carries the session cookie needs the CSRF token, whatever its content
  * type ({@link SessionCsrfRule}), so neither another site nor a same-site origin (a sibling subdomain, to which Lax
- * sends the cookie on every request) can start one. Cross-site login forgery is closed by the local sign-in accepting
- * JSON only; step M3.12k adds the token to the {@code POST}s without a session cookie. Open until the cross-site rule of
- * step M3.12c (main-application plan, Erratum 6 to section 5a, X123's window paragraph; Erratum 7, X145 (i)): any
- * {@code GET}, from another site by a link or a redirect or from a same-site origin, those that write a row among them
- * (an export's audit row, an audited read).
+ * sends the cookie on every request) can start one. Since step M3.12k the local sign-in, the sign-out and the session
+ * activity endpoint need it even without a session cookie, so cross-site login forgery is closed by the token as well as
+ * by the local sign-in accepting JSON only. Open until the cross-site rule of step M3.12c (main-application plan,
+ * Erratum 6 to section 5a, X123's window paragraph; Erratum 7, X145 (i)): any {@code GET}, from another site by a link or
+ * a redirect or from a same-site origin, those that write a row among them (an export's audit row, an audited read).
  *
  * <p>Nothing here logs; the values are never written anywhere but the {@code Set-Cookie} header.
  */
@@ -46,7 +46,8 @@ final class SessionCookies {
 
     /**
      * The readable CSRF cookie, echoed in {@link #CSRF_HEADER}: written by {@link #csrf}, read by
-     * {@link AppCsrfTokenRepository}, both by this one name (M3.12j; no request sets it before M3.12e).
+     * {@link AppCsrfTokenRepository}, both by this one name (M3.12j); set by {@link CsrfController} (M3.12e) and renewed
+     * by a successful local sign-in (M3.12k).
      */
     static final String CSRF = "__Host-XSRF-TOKEN";
 

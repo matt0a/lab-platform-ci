@@ -12,6 +12,7 @@ import gy.gov.moh.nphrl.labplatform.identity.SessionMethod;
 import gy.gov.moh.nphrl.labplatform.identity.internal.SessionResults.StartedSession;
 import gy.gov.moh.nphrl.labplatform.identity.internal.SessionTestSupport.Browser;
 import gy.gov.moh.nphrl.labplatform.imports.corpus.SyntheticFiles;
+import jakarta.servlet.http.Cookie;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +21,8 @@ import java.util.TreeMap;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpHeaders;
@@ -35,7 +38,9 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
  * Protection against forged requests through real cookie and header exchanges (main-application plan section 5a (h),
  * Amendment 23 (c) and (d); Erratum 7 to section 5a, X148). Step M3.12's half: a request that carries the session cookie
  * and is not a read needs the token of the CSRF cookie in its header, whatever its content type; no refusal, no
- * anonymous read and no sign-out sets a cookie; the legacy login needs none (C3).
+ * anonymous read and no sign-out sets a cookie; the legacy login needs none (C3). Step M3.12e: the bootstrap. Step
+ * M3.12k: the local sign-in, the sign-out and the session activity endpoint need the token even without a session
+ * cookie, and a successful sign-in renews it.
  *
  * <p>The common 403 has one fixed body for a missing permission and for a missing token alike, so {@link
  * #refusedByCsrf} also asks whether a handler was chosen: the CSRF filter refuses before the request reaches Spring MVC,
@@ -66,10 +71,282 @@ class CsrfIT extends SamplesAndResultsApiSupport {
 
     private final List<UUID> started = new ArrayList<>();
 
+    /** The operation keys issued to {@code haemchem.entry} by this case, settled after it as the screens settle theirs. */
+    private final List<String> keys = new ArrayList<>();
+
     @AfterEach
-    void endSessionsStartedHere() {
+    void settleTheKeysAndEndTheSessionsOfThisCase() throws Exception {
+        for (String key : keys) {
+            settle(tokenFor(HAEM_CHEM_ENTRY), key);
+        }
+        keys.clear();
         started.forEach(session -> sessions.end(session, SessionEndReason.SIGNED_OUT, clock.now()));
         started.clear();
+    }
+
+    // ---- the bootstrap (step M3.12e) ----
+
+    @Test
+    void theBootstrapWithoutACsrfCookieSetsOneAndWritesNoRow() throws Exception {
+        long sessionRows = sessionRows();
+        RowCounts rows = counts();
+
+        MvcResult result = mockMvc.perform(get(SecurityConfiguration.CSRF_PATH)).andReturn();
+
+        assertThat(result.getResponse().getStatus()).isEqualTo(200);
+        assertThat(cookiesSet(result)).as("the CSRF cookie and no other").containsExactly(SessionCookies.CSRF);
+        assertThat(json(result).propertyNames()).containsExactlyInAnyOrder("headerName", "token");
+        assertThat(json(result).get("headerName").asString()).isEqualTo(SessionCookies.CSRF_HEADER);
+        assertThat(tokenSet(result).equals(json(result).get("token").asString()))
+                .as("the cookie and the body hold the same token")
+                .isTrue();
+        assertThat(sessionRows()).as("no session row").isEqualTo(sessionRows);
+        assertThat(counts()).as("no audit row, nor any other").isEqualTo(rows);
+    }
+
+    @Test
+    void theBootstrapWithACsrfCookieSetsNoneAndAnswersThatToken() throws Exception {
+        MvcResult result = mockMvc.perform(get(SecurityConfiguration.CSRF_PATH)
+                        .cookie(new Cookie(SessionCookies.CSRF, SessionTestSupport.TEST_CSRF_TOKEN)))
+                .andReturn();
+
+        assertThat(result.getResponse().getStatus()).isEqualTo(200);
+        assertThat(cookiesSet(result)).isEmpty();
+        assertThat(SessionTestSupport.TEST_CSRF_TOKEN.equals(
+                        json(result).get("token").asString()))
+                .as("the browser's own token")
+                .isTrue();
+    }
+
+    @Test
+    void theBootstrapsCookieHasExactlyThePinnedAttributesOnARequestThatIsNotSecure() throws Exception {
+        MvcResult result = mockMvc.perform(get(SecurityConfiguration.CSRF_PATH).secure(false))
+                .andReturn();
+
+        assertThatTheCsrfCookieIsAsPinned(result);
+    }
+
+    /**
+     * Public: with a live session cookie and a valid bearer token the bootstrap answers a token, is not refused as "both
+     * credentials", admits neither and writes nothing.
+     */
+    @Test
+    void theBootstrapWithASessionCookieAndABearerTokenAnswersATokenAndAdmitsNothing() throws Exception {
+        Browser browser = startFor(HAEM_CHEM_ENTRY);
+        String bearer = "Bearer " + tokenFor(HAEM_CHEM_ENTRY);
+        RowCounts rows = counts();
+
+        MvcResult both = mockMvc.perform(as(browser.withCsrf(null), get(SecurityConfiguration.CSRF_PATH))
+                        .header(HttpHeaders.AUTHORIZATION, bearer))
+                .andReturn();
+        MvcResult cookieAlone = mockMvc.perform(as(browser.withCsrf(null), get(SecurityConfiguration.CSRF_PATH)))
+                .andReturn();
+
+        for (MvcResult result : List.of(both, cookieAlone)) {
+            assertThat(result.getResponse().getStatus()).isEqualTo(200);
+            assertThat(json(result).get("token").asString().isEmpty())
+                    .as("no token answered")
+                    .isFalse();
+            assertThat(AppSecurityContextRepository.admittedSession(result.getRequest()) == null)
+                    .as("no session admitted")
+                    .isTrue();
+        }
+        assertThat(counts()).as("nothing written").isEqualTo(rows);
+        assertThat(isLive(started.getLast())).as("the session is untouched").isTrue();
+    }
+
+    /** The third cookie as {@code CookieAttributesTest} pins it: its name and exactly these attributes. */
+    private static void assertThatTheCsrfCookieIsAsPinned(MvcResult result) {
+        String header = SessionTestSupport.setCookieHeader(result.getResponse(), SessionCookies.CSRF)
+                .orElse("");
+        assertThat(java.util.Arrays.stream(header.split(";")).skip(1).map(String::strip))
+                .as("readable, Secure, Strict, at the root; no Domain, no Max-Age")
+                .containsExactlyInAnyOrder("Path=/", "Secure", "SameSite=Strict");
+    }
+
+    /** The CSRF token an answer sets ("" when it sets none); compared, never printed. */
+    private static String tokenSet(MvcResult result) {
+        return SessionTestSupport.setCookieValue(result.getResponse(), SessionCookies.CSRF)
+                .orElse("");
+    }
+
+    private long sessionRows() {
+        return jdbc.sql("SELECT count(*) FROM user_session").query(Long.class).single();
+    }
+
+    // ---- the sign-in endpoints, without a session cookie (step M3.12k) ----
+
+    @Test
+    void aLocalSignInWithoutATokenIsRefusedAndWithOneItSucceedsAndAnswersANewToken() throws Exception {
+        long sessionRows = sessionRows();
+
+        MvcResult without = signIn(null, null, HAEM_CHEM_ENTRY, SEED_PASSWORD);
+        long afterTheRefusal = sessionRows();
+        MvcResult with = signIn(SessionTestSupport.TEST_CSRF_TOKEN, null, HAEM_CHEM_ENTRY, SEED_PASSWORD);
+
+        assertThat(refusedByCsrf(without)).as("refused by the CSRF filter").isTrue();
+        assertThat(cookiesSet(without)).isEmpty();
+        assertThat(afterTheRefusal).as("no session started").isEqualTo(sessionRows);
+        assertThat(with.getResponse().getStatus()).isEqualTo(200);
+        assertThat(cookiesSet(with)).containsExactlyInAnyOrder(SessionCookies.SESSION, SessionCookies.CSRF);
+        assertThat(tokenSet(with).isEmpty()).as("no new token answered").isFalse();
+        assertThat(tokenSet(with).equals(SessionTestSupport.TEST_CSRF_TOKEN))
+                .as("the new token is the old one")
+                .isFalse();
+        assertThatTheCsrfCookieIsAsPinned(with);
+    }
+
+    /**
+     * As a browser goes through it, from its first request: the bootstrap; the sign-in with the cookie exactly as it was
+     * set and the body's token under the body's header name; a write with the token held before the sign-in (refused) and
+     * with the renewed one; the sign-out; the next person's sign-in with the token the browser still holds; and a second
+     * sign-in over that one.
+     */
+    @Test
+    void aFreshBrowserBootstrapsSignsInWritesSignsOutAndTheNextPersonSignsIn() throws Exception {
+        MvcResult bootstrap =
+                mockMvc.perform(get(SecurityConfiguration.CSRF_PATH)).andReturn();
+        String header = json(bootstrap).get("headerName").asString();
+        String first = json(bootstrap).get("token").asString();
+
+        MvcResult signIn = mockMvc.perform(credentials(HAEM_CHEM_ENTRY, SEED_PASSWORD)
+                        .cookie(cookieAsSet(bootstrap))
+                        .header(header, first))
+                .andReturn();
+        assertThat(signIn.getResponse().getStatus())
+                .as("the sign-in with the bootstrap's cookie and token")
+                .isEqualTo(200);
+        Browser browser = SessionTestSupport.browserAfter(signIn, jsonMapper, first);
+
+        MvcResult old =
+                mockMvc.perform(asWithCsrfHeader(browser, first, aWrite())).andReturn();
+        MvcResult renewed = mockMvc.perform(as(browser, registration(MediaType.APPLICATION_JSON_VALUE)))
+                .andReturn();
+        MvcResult signOut = mockMvc.perform(as(browser, post(SecurityConfiguration.LOGOUT_PATH)))
+                .andReturn();
+        MvcResult next = signIn(browser.csrf(), browser.cookie(), SEROLOGY_ENTRY, SEED_PASSWORD);
+
+        assertThat(refusedByCsrf(old)).as("the token held before the sign-in").isTrue();
+        assertThat(renewed.getResponse().getStatus()).as("the renewed token").isEqualTo(201);
+        assertThat(signOut.getResponse().getStatus()).isEqualTo(200);
+        assertThat(cookiesSet(signOut)).as("the sign-out renews nothing").isEmpty();
+        assertThat(next.getResponse().getStatus())
+                .as("the next sign-in, with the token the browser still holds")
+                .isEqualTo(200);
+        assertThat(tokenSet(next).isEmpty() || tokenSet(next).equals(browser.csrf()))
+                .as("the next sign-in answers no new token")
+                .isFalse();
+
+        Browser second = SessionTestSupport.browserAfter(next, jsonMapper, browser.csrf());
+        assertThat(signIn(second.csrf(), second.cookie(), SEROLOGY_ENTRY, SEED_PASSWORD)
+                        .getResponse()
+                        .getStatus())
+                .as("a second sign-in")
+                .isEqualTo(200);
+    }
+
+    @Test
+    void aRefusedLocalSignInChangesNoCsrfCookie() throws Exception {
+        UUID user = userId(SEROLOGY_ENTRY);
+
+        MvcResult wrongPassword =
+                signIn(SessionTestSupport.TEST_CSRF_TOKEN, null, SEROLOGY_ENTRY, "synthetic-wrong-password-test-only");
+        MvcResult disabled;
+        setEnabled(user, false);
+        try {
+            disabled = signIn(SessionTestSupport.TEST_CSRF_TOKEN, null, SEROLOGY_ENTRY, SEED_PASSWORD);
+        } finally {
+            setEnabled(user, true);
+        }
+
+        for (MvcResult refused : List.of(wrongPassword, disabled)) {
+            assertThat(refused.getResponse().getStatus())
+                    .as("the sign-in's own refusal")
+                    .isEqualTo(401);
+            assertThat(cookiesSet(refused)).isEmpty();
+        }
+    }
+
+    /**
+     * Errata G1: without a session cookie, the sign-out and the session activity endpoint (step M3.13 builds it) answer
+     * 403 without the token and the entry point's 401 with it.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {SecurityConfiguration.LOGOUT_PATH, SecurityConfiguration.SESSION_ACTIVITY_PATH})
+    void aCookielessSignOutOrActivityNeedsTheTokenAndWithItGets401(String path) throws Exception {
+        MvcResult without = mockMvc.perform(post(path)).andReturn();
+        MvcResult with = mockMvc.perform(SessionTestSupport.withCsrf(SessionTestSupport.TEST_CSRF_TOKEN, post(path)))
+                .andReturn();
+
+        assertThat(refusedByCsrf(without)).as("refused by the CSRF filter").isTrue();
+        assertThat(cookiesSet(without)).isEmpty();
+        assertThat(with.getResponse().getStatus()).isEqualTo(401);
+        assertThat(cookiesSet(with)).isEmpty();
+    }
+
+    /**
+     * As built, and not as G1's sentence has it (accepted by the main session, 28 Dec 2026, for the next erratum): Spring's
+     * bearer token support exempts from the CSRF check a request whose bearer token its resolver returns, so a sign-out
+     * with a bearer token alone and no CSRF token gets 401 {@code session-ended}, not 403. It carries no cookie another
+     * site could make a browser send, and it has no session to end.
+     */
+    @Test
+    void aSignOutWithABearerTokenAloneIsNotAskedForTheTokenAndEndsNothing() throws Exception {
+        startFor(HAEM_CHEM_ENTRY);
+        String bearer = "Bearer " + tokenFor(HAEM_CHEM_ENTRY);
+
+        MvcResult result = mockMvc.perform(
+                        post(SecurityConfiguration.LOGOUT_PATH).header(HttpHeaders.AUTHORIZATION, bearer))
+                .andReturn();
+
+        assertThat(result.getResponse().getStatus()).isEqualTo(401);
+        assertThat(result.getResponse().getContentAsString()).isEqualTo(SessionProblems.SESSION_ENDED_BODY);
+        assertThat(cookiesSet(result)).isEmpty();
+        assertThat(isLive(started.getLast()))
+                .as("the user's session, whose cookie was not sent, is still live")
+                .isTrue();
+    }
+
+    /** X123's must-hold: the token does not open the sign-in to a body a form can send. */
+    @ParameterizedTest
+    @ValueSource(strings = {"text/plain", "application/x-www-form-urlencoded"})
+    void aSignInWithAValidTokenThatIsNotJsonIsRefused415AndStartsNoSession(String contentType) throws Exception {
+        long sessionRows = sessionRows();
+
+        MvcResult result = mockMvc.perform(SessionTestSupport.withCsrf(
+                        SessionTestSupport.TEST_CSRF_TOKEN,
+                        credentials(HAEM_CHEM_ENTRY, SEED_PASSWORD).contentType(contentType)))
+                .andReturn();
+
+        assertThat(result.getResponse().getStatus()).isEqualTo(415);
+        assertThat(cookiesSet(result)).isEmpty();
+        assertThat(sessionRows()).as("no session started").isEqualTo(sessionRows);
+    }
+
+    /** A sign-in's credentials as JSON. */
+    private MockHttpServletRequestBuilder credentials(String username, String password) {
+        return post(SecurityConfiguration.LOCAL_SIGN_IN_PATH)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(jsonMapper.writeValueAsString(Map.of("username", username, "password", password)));
+    }
+
+    private MvcResult signIn(String csrf, String previousCookie, String username, String password) throws Exception {
+        return SessionTestSupport.signIn(mockMvc, username, password, csrf, previousCookie);
+    }
+
+    /** The CSRF cookie an answer set, under the name it was set with, as a browser sends it back. */
+    private static Cookie cookieAsSet(MvcResult result) {
+        String header = result.getResponse().getHeader(HttpHeaders.SET_COOKIE);
+        String pair = header.substring(0, header.indexOf(';'));
+        return new Cookie(pair.substring(0, pair.indexOf('=')), pair.substring(pair.indexOf('=') + 1));
+    }
+
+    private void setEnabled(UUID user, boolean enabled) {
+        jdbc.sql("UPDATE app_user SET enabled = :enabled WHERE id = :id")
+                .param("enabled", enabled)
+                .param("id", user)
+                .update();
+        identityLookup.evict(user);
     }
 
     // ---- what sets no cookie ----
@@ -137,16 +414,23 @@ class CsrfIT extends SamplesAndResultsApiSupport {
     void aJsonBodySentAsTextPlainWithoutATokenIsRefusedAndWritesNoRow() throws Exception {
         Browser browser = startFor(HAEM_CHEM_ENTRY);
         long samples = samples();
+        // One key and one body for both requests: a user holds one open key at a time, and the refused request, never
+        // having reached the registration, leaves its key as it was issued.
+        String key = issueTheKey();
+        String body = jsonMapper.writeValueAsString(sampleBody("haem-chem"));
 
-        MvcResult without = mockMvc.perform(asWithCsrfHeader(browser, null, registration(MediaType.TEXT_PLAIN_VALUE)))
+        MvcResult without = mockMvc.perform(
+                        asWithCsrfHeader(browser, null, registration(MediaType.TEXT_PLAIN_VALUE, key, body)))
                 .andReturn();
         long afterTheRefusal = samples();
-        MvcResult with = mockMvc.perform(as(browser, registration(MediaType.TEXT_PLAIN_VALUE)))
+        String keyAfterTheRefusal = operationStatus(key);
+        MvcResult with = mockMvc.perform(as(browser, registration(MediaType.TEXT_PLAIN_VALUE, key, body)))
                 .andReturn();
 
         assertThat(without.getResponse().getStatus()).isEqualTo(403);
         assertThat(refusedByCsrf(without)).as("refused by the CSRF filter").isTrue();
         assertThat(afterTheRefusal).as("no row").isEqualTo(samples);
+        assertThat(keyAfterTheRefusal).as("the key is untouched").isEqualTo("ISSUED");
         assertThat(with.getResponse().getStatus())
                 .as("control: the same body with the token is accepted")
                 .isEqualTo(201);
@@ -262,14 +546,20 @@ class CsrfIT extends SamplesAndResultsApiSupport {
      * every write a later step adds), asked with a live session cookie: without the token's header the CSRF filter
      * refuses it, before any handler is chosen and with no cookie set; with the token it reaches its handler, whatever
      * that answers. The one exception is the legacy login (C3). Each request has a session of its own, since the sign-out
-     * is one of the routes.
+     * is one of the routes. Asked with neither cookie nor token, exactly the local sign-in and the sign-out are refused
+     * by the CSRF filter (step M3.12k).
      */
     @Test
     void everyWriteOfTheRouteTableNeedsTheTokenWhenItCarriesTheSessionCookie() throws Exception {
         Map<String, MediaType> writes = writes();
+        List<String> refusedCookieless = new ArrayList<>();
         List<String> admittedWithout = new ArrayList<>();
         List<String> refusedWith = new ArrayList<>();
         for (Map.Entry<String, MediaType> write : writes.entrySet()) {
+            if (refusedByCsrf(
+                    mockMvc.perform(request(write.getKey(), write.getValue())).andReturn())) {
+                refusedCookieless.add(write.getKey());
+            }
             MvcResult without = mockMvc.perform(
                             asWithCsrfHeader(startFor(HAEM_CHEM_HEAD), null, request(write.getKey(), write.getValue())))
                     .andReturn();
@@ -289,6 +579,11 @@ class CsrfIT extends SamplesAndResultsApiSupport {
                         UPLOAD,
                         "POST /api/v1/samples",
                         "POST /api/v1/results",
+                        "POST " + SecurityConfiguration.LOCAL_SIGN_IN_PATH,
+                        "POST " + SecurityConfiguration.LOGOUT_PATH);
+        assertThat(refusedCookieless)
+                .as("writes that need the token even without a session cookie")
+                .containsExactly(
                         "POST " + SecurityConfiguration.LOCAL_SIGN_IN_PATH,
                         "POST " + SecurityConfiguration.LOGOUT_PATH);
         assertThat(admittedWithout)
@@ -342,10 +637,21 @@ class CsrfIT extends SamplesAndResultsApiSupport {
 
     /** A complete sample registration with a key of its own, its JSON body sent as {@code contentType}. */
     private MockHttpServletRequestBuilder registration(String contentType) throws Exception {
+        return registration(contentType, issueTheKey(), jsonMapper.writeValueAsString(sampleBody("haem-chem")));
+    }
+
+    private static MockHttpServletRequestBuilder registration(String contentType, String key, String body) {
         return post(SAMPLES)
-                .header(IDEMPOTENCY_KEY, issueKey(HAEM_CHEM_ENTRY, "sample", "haem-chem"))
+                .header(IDEMPOTENCY_KEY, key)
                 .contentType(contentType)
-                .content(jsonMapper.writeValueAsString(sampleBody("haem-chem")));
+                .content(body);
+    }
+
+    /** A key for one sample registration by {@code haemchem.entry}, settled after the case. */
+    private String issueTheKey() throws Exception {
+        String key = issueKey(HAEM_CHEM_ENTRY, "sample", "haem-chem");
+        keys.add(key);
+        return key;
     }
 
     private static MockHttpServletRequestBuilder upload() {

@@ -24,6 +24,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.web.firewall.RequestRejectedException;
 
 /**
  * Every refused session cookie costs the same single read (main-application plan, Errata 4 to section 5a, X70, duty 6
@@ -174,6 +175,130 @@ class SessionRefusalStatementsIT extends DepartmentIsolationIT {
                 .as("the ERROR dispatch keeps the session's authentication, the same principal")
                 .isTrue();
         assertThat(errorReads.size()).as("no second read of user_session").isZero();
+    }
+
+    /**
+     * Reviews of unit M3-U5, round 1, point 1: a request that carries both credentials is not admitted at the repository
+     * either, on a REQUEST and on an ERROR dispatch (where the bearer token resolver, which refuses it, does not run);
+     * nor is one whose {@code Authorization} header cannot be read. The cookie is of a session past its idle deadline,
+     * which an admission would end: no statement at all is sent, and the row stays as it was. The control: the same
+     * cookie alone, on an ERROR dispatch, is read and ended.
+     */
+    @Test
+    void aRequestWithBothCredentialsIsNeverAdmittedOnAnyDispatch() {
+        StartedSession old = sessions.start(
+                userId(HAEM_CHEM_ENTRY), SessionMethod.LOCAL, null, clock.now().minus(Duration.ofHours(1)));
+        started.add(old.sessionId());
+        MockHttpServletRequest onRequest = withCookie(old, DispatcherType.REQUEST);
+        onRequest.addHeader(HttpHeaders.AUTHORIZATION, "Bearer synthetic-test-only");
+        MockHttpServletRequest onError = withCookie(old, DispatcherType.ERROR);
+        onError.addHeader(HttpHeaders.AUTHORIZATION, "Bearer synthetic-test-only");
+        MockHttpServletRequest unreadable = new MockHttpServletRequest("GET", "/api/v1/me") {
+            @Override
+            public String getHeader(String name) {
+                throw new RequestRejectedException("synthetic, test only");
+            }
+        };
+        unreadable.setCookies(new Cookie(SessionCookies.SESSION, old.token()));
+
+        List<Integer> sent = new ArrayList<>();
+        List<Boolean> anonymous = new ArrayList<>();
+        for (MockHttpServletRequest request : List.of(onRequest, onError, unreadable)) {
+            statements.clear();
+            anonymous.add(repository.loadDeferredContext(request).get().getAuthentication() == null);
+            sent.add(statements.entries().size());
+        }
+        String endedAfterThem = endReason(old.sessionId());
+        statements.clear();
+        repository.loadDeferredContext(withCookie(old, DispatcherType.ERROR)).get();
+        int readByTheCookieAlone = sessionReads().size();
+
+        assertThat(sent)
+                .as("statements sent for both credentials on REQUEST, on ERROR, and for an unreadable header")
+                .containsExactly(0, 0, 0);
+        assertThat(anonymous).as("each gives an empty context").containsExactly(true, true, true);
+        assertThat(endedAfterThem).as("the session is not ended").isNull();
+        assertThat(readByTheCookieAlone)
+                .as("control: the cookie alone is read on an ERROR dispatch")
+                .isPositive();
+        assertThat(endReason(old.sessionId()))
+                .as("control: and its session, past its deadline, is ended")
+                .isEqualTo("IDLE");
+    }
+
+    private static MockHttpServletRequest withCookie(StartedSession session, DispatcherType dispatch) {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/me");
+        request.setCookies(new Cookie(SessionCookies.SESSION, session.token()));
+        request.setDispatcherType(dispatch);
+        return request;
+    }
+
+    /** Why the session ended, or null while it is live. */
+    private String endReason(UUID sessionId) {
+        return jdbc.sql("SELECT coalesce(end_reason, '') FROM user_session WHERE id = :id")
+                .param("id", sessionId)
+                .query(String.class)
+                .optional()
+                .filter(reason -> !reason.isEmpty())
+                .orElse(null);
+    }
+
+    /**
+     * Privacy and code confirms of unit M3-U5 (28 Dec 2026): Spring Security's own resource metadata address (its answer
+     * is pinned in {@code SessionWiringIT}) is answered before any credential is read. Asked with the cookie of a session
+     * past its idle deadline and a valid bearer token, and with that cookie alone, it sends no statement on
+     * {@code user_session} and leaves the row unchanged and not ended. The control: the same cookie on a protected path
+     * is read, and its session ended.
+     */
+    @Test
+    void springsResourceMetadataAddressReadsNoCredential() throws Exception {
+        StartedSession old = sessions.start(
+                userId(HAEM_CHEM_ENTRY), SessionMethod.LOCAL, null, clock.now().minus(Duration.ofHours(1)));
+        started.add(old.sessionId());
+        Browser expired = new Browser(old.token(), old.binding(), SessionTestSupport.TEST_CSRF_TOKEN);
+        String bearer = "Bearer " + tokenFor(HAEM_CHEM_ENTRY);
+        String address = "/.well-known/oauth-protected-resource";
+        java.util.Map<String, Object> before = lifetimeOf(old.sessionId());
+
+        statements.clear();
+        MockHttpServletResponse both = mockMvc.perform(
+                        as(expired, get(address)).header(HttpHeaders.AUTHORIZATION, bearer))
+                .andReturn()
+                .getResponse();
+        MockHttpServletResponse cookieAlone =
+                mockMvc.perform(as(expired, get(address))).andReturn().getResponse();
+        List<StatementObserver.Entry> reads = sessionReads();
+        java.util.Map<String, Object> after = lifetimeOf(old.sessionId());
+        statements.clear();
+        MockHttpServletResponse control =
+                mockMvc.perform(as(expired, get("/api/v1/me"))).andReturn().getResponse();
+        List<StatementObserver.Entry> controlReads = sessionReads();
+        String anonymous =
+                mockMvc.perform(get(address)).andReturn().getResponse().getContentAsString();
+
+        for (MockHttpServletResponse answer : List.of(both, cookieAlone)) {
+            assertThat(answer.getStatus()).isEqualTo(200);
+            assertThat(answer.getContentAsString())
+                    .as("the answer an anonymous request gets, pinned in SessionWiringIT")
+                    .isEqualTo(anonymous);
+            assertThat(answer.getHeaders(HttpHeaders.SET_COOKIE)).isEmpty();
+        }
+        assertThat(reads.size()).as("statements on user_session").isZero();
+        assertThat(after).as("the session row unchanged").isEqualTo(before);
+        assertThat(after.get("ended_at")).as("not ended").isNull();
+        assertThat(control.getStatus()).as("control: a protected path").isEqualTo(401);
+        assertThat(controlReads.size()).as("control: the cookie is read there").isPositive();
+        assertThat(lifetimeOf(old.sessionId()).get("end_reason"))
+                .as("control: it was past its idle deadline")
+                .isEqualTo("IDLE");
+    }
+
+    /** A session's activity, deadlines and end (no id, token hash or binding). */
+    private java.util.Map<String, Object> lifetimeOf(UUID sessionId) {
+        return jdbc.sql("""
+                        SELECT last_activity_at, idle_deadline, absolute_deadline, ended_at, end_reason
+                          FROM user_session WHERE id = :id
+                        """).param("id", sessionId).query().singleRow();
     }
 
     /** The statements recorded since the last clear that name {@code user_session}. */

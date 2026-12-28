@@ -51,6 +51,15 @@ final class AppCsrfTokenRepository implements CsrfTokenRepository {
         return cookies.generateToken(request);
     }
 
+    /**
+     * A new token's value, for the local sign-in's answer (step M3.12k), which sets it in the cookie {@link
+     * SessionCookies#csrf} builds; nothing is saved here. A plain value, so that the sign-in's controller uses no Spring
+     * Security type (Errata G9's list of reviewed classes stays as it is).
+     */
+    String newTokenValue(HttpServletRequest request) {
+        return generateToken(request).getToken();
+    }
+
     @Override
     public void saveToken(CsrfToken token, HttpServletRequest request, HttpServletResponse response) {
         if (token == null) {

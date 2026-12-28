@@ -11,6 +11,7 @@ import com.tngtech.archunit.core.domain.Dependency;
 import com.tngtech.archunit.core.domain.JavaAccess;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.domain.JavaCodeUnit;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.domain.JavaMethodCall;
 import com.tngtech.archunit.core.domain.JavaModifier;
@@ -142,6 +143,9 @@ class ScopingArchitectureTest {
 
     /** Which requests need the forgery-protection token (M3.12). */
     private static final String SESSION_CSRF_RULE = "gy.gov.moh.nphrl.labplatform.identity.internal.SessionCsrfRule";
+
+    /** The forgery-protection token's bootstrap (M3.12e). */
+    private static final String CSRF_CONTROLLER = "gy.gov.moh.nphrl.labplatform.identity.internal.CsrfController";
 
     private static final String SESSION_AUTHENTICATION =
             "gy.gov.moh.nphrl.labplatform.identity.internal.AppSessionAuthentication";
@@ -793,7 +797,13 @@ class ScopingArchitectureTest {
             Map.entry(
                     SESSION_CSRF_RULE,
                     "says which requests need the forgery-protection token (RequestMatcher; M3.12): every request that is"
-                            + " not GET, HEAD or OPTIONS and carries the session cookie, but the legacy login (C3)"),
+                            + " not GET, HEAD or OPTIONS and carries the session cookie, and from M3.12k the local sign-in, the"
+                            + " sign-out and the session activity endpoint without one, but the legacy login (C3)"),
+            Map.entry(
+                    CSRF_CONTROLLER,
+                    "the public bootstrap of the forgery-protection token (CsrfToken; M3.12e): answers the browser's own"
+                            + " token, or a new one with its cookie as a header of the declared answer; reads no"
+                            + " authentication"),
             Map.entry(
                     SESSION_AUTHENTICATION,
                     "the session-admitted authentication (AbstractAuthenticationToken; M3.11): ids only, no"
@@ -840,7 +850,8 @@ class ScopingArchitectureTest {
                             + " credentials through the one header check carriesBothCredentials, after the public check"
                             + " and before Spring's DefaultBearerTokenResolver (M3.12m); from M3.12 its API chain checks"
                             + " the CSRF token (the application's repository, handler and SessionCsrfRule, with a session"
-                            + " strategy that does nothing)"),
+                            + " strategy that does nothing); from M3.12e the CSRF bootstrap is one of its public"
+                            + " requests, never admitted on a session cookie, a bearer token on it ignored"),
             Map.entry(
                     SESSION_START_REFUSED,
                     "the session service's refusal to start a session (an AuthenticationException, so the sign-in"
@@ -1209,6 +1220,27 @@ class ScopingArchitectureTest {
                 .getDetails();
         assertThat(details).as("a second repository").anyMatch(line -> line.contains("$RogueCsrfTokenRepository"));
         assertThat(details).as("a second handler").anyMatch(line -> line.contains("$RogueCsrfTokenRequestHandler"));
+    }
+
+    /**
+     * Main-application plan M3.12e (Errata G9): the CSRF bootstrap, with its positive control (it asks the application's
+     * repository for the token) and a planted unlisted class doing the same that the rule reports.
+     */
+    @Test
+    void theCsrfBootstrapIsTheReviewedOne() {
+        assertThat(PRODUCTION.get(CSRF_CONTROLLER).getMethodCallsFromSelf())
+                .as("the bootstrap asks the application's repository")
+                .anyMatch(call -> call.getTargetOwner().getName().equals(CSRF_TOKEN_REPOSITORY)
+                        && call.getName().equals("loadToken"));
+        assertThat(REVIEWED_SECURITY_USERS).containsKey(CSRF_CONTROLLER);
+
+        assertThat(USES_SPRING_SECURITY
+                        .evaluate(new ClassFileImporter()
+                                .importClasses(SecurityChainViolationFixtures.RogueCsrfBootstrap.class))
+                        .getFailureReport()
+                        .getDetails())
+                .as("a second bootstrap")
+                .anyMatch(line -> line.contains("$RogueCsrfBootstrap"));
     }
 
     /**
@@ -1728,34 +1760,45 @@ class ScopingArchitectureTest {
      * finding 1):
      *
      * <ul>
-     *   <li>{@code SessionService}'s lifetime methods are called only by their named callers
-     *       ({@link #SESSION_SERVICE_CALLERS}), checked as an exact map over the production classes;
+     *   <li>{@code SessionService}'s lifetime methods are called, or referred to ({@code sessions::end}; privacy confirm
+     *       of unit M3-U5), only by their named callers ({@link #SESSION_SERVICE_CALLERS}), checked as an exact map over
+     *       the production classes. <b>What this cannot see:</b> a call by reflection, and who runs a reference that a
+     *       named caller made and handed on;
      *   <li>no caller takes a session id or a time from the request: no method that calls the service has a parameter
      *       Spring MVC binds from the request, no caller reads a request parameter, header, path or body (also through
      *       Spring's web request, {@code RequestContextHolder} or {@code CurrentRequest.get}), and each call of
      *       {@code end}, {@code recordActivity} or {@code stillValid} is made by a method that reads the admitted
      *       session's id;
      *   <li>the session clock is the only time source of the callers and of the service itself: each call that passes a
-     *       time is made by a method that reads {@code SessionClock.now()}, and none reads {@link #OTHER_TIME_SOURCES};
-     *   <li>the admission time ({@code AdmittedSession.admittedAt()}) reaches the service only as {@code stillValid}'s
-     *       admission-time argument: a method that reads it calls {@code stillValid} and no other lifetime method
-     *       (Erratum 7 to section 5a, X145 (k), its explicit form; X66 forbids passing it to {@code recordActivity}).
+     *       time is made by a method that reads {@code SessionClock.now()}, and none reads {@link #OTHER_TIME_SOURCES}.
+     *       The reads of a request value and of a time source are looked for as calls, so <b>a read by a method
+     *       reference</b> ({@code Instant::now}) in a named caller is not seen;
+     *   <li>the admission time ({@code AdmittedSession.admittedAt()}): each method, constructor or static initialiser
+     *       that reads it, by a call or a method reference, uses {@code stillValid} and no other lifetime method in the
+     *       same body (Erratum 7 to section 5a, X145 (k), its explicit form; X66 forbids passing it to
+     *       {@code recordActivity}). <b>What this cannot see:</b> the two times swapped in {@code stillValid}'s own
+     *       arguments (pinned for the commit guard, the one reader, by {@code AdmittedRequestCommitGuardTest} and by
+     *       {@code CommitGuardIT}'s two cases in which the deadline passes between admission and commit); and the value
+     *       handed on, to a helper, a field or a caller, that passes it to another lifetime method.
      * </ul>
      *
      * The id and the time are judged per call, on the calling method (the code confirm round's suggestion 1). The session
      * cookie's value, which {@code admit} and {@code start} take, is the credential itself, read through
-     * {@code SessionCookies}. Three planted callers: {@code SecurityChainViolationFixtures.RogueSessionEnder} (a second
+     * {@code SessionCookies}. Six planted callers: {@code SecurityChainViolationFixtures.RogueSessionEnder} (a second
      * caller of {@code end} with an id from a request parameter and {@code Instant.now()}), reported on each count;
      * {@code RogueSplitCaller} (both read properly in one method, an id of its own and the admission time in another),
-     * reported for the second method only; and {@code RogueAdmissionTimeCaller} (the clock and the admitted id read in
-     * one method that still passes the admission time as the time of {@code end}), reported for the admission time only.
+     * reported for the second method only; {@code RogueAdmissionTimeCaller} (the clock and the admitted id read in one
+     * method that still passes the admission time as the time of {@code end}), reported for the admission time only; and
+     * {@code RogueAdmissionTimeReference} and {@code RogueAdmissionTimeConstructor}, which do the same by a method
+     * reference and in a constructor; and {@code RogueSessionServiceReference}, which never calls the service and hands
+     * out {@code sessions::end}.
      */
     @Test
     void theSessionServiceGetsIdsAndTimesFromTheServerOnly() {
         Map<String, Set<String>> callers = new TreeMap<>();
         SESSION_SERVICE_CALLERS.keySet().forEach(method -> callers.put(method, new TreeSet<>()));
         for (JavaClass javaClass : PRODUCTION) {
-            for (JavaMethodCall call : javaClass.getMethodCallsFromSelf()) {
+            for (JavaAccess<?> call : methodCallsAndReferences(javaClass)) {
                 String caller = call.getOriginOwner().getName();
                 if (call.getTargetOwner().getName().equals(SESSION_SERVICE)
                         && SESSION_SERVICE_CALLERS.containsKey(call.getName())
@@ -1804,6 +1847,23 @@ class ScopingArchitectureTest {
                 .as("and only for it: the per-method checks of the id and the clock pass it")
                 .noneMatch(finding -> finding.contains("endAtTheAdmissionTime")
                         && (finding.contains("admitted session's id") || finding.contains("SessionClock.now in")));
+        // The privacy confirm of unit M3-U5: a class that only refers to a lifetime method is a caller too.
+        assertThat(sessionServiceFindings(new ClassFileImporter()
+                        .importClasses(SecurityChainViolationFixtures.RogueSessionServiceReference.class)))
+                .as("a lifetime method handed out by a method reference is reported on each count")
+                .anyMatch(finding -> finding.contains("handsOutTheEnd") && finding.contains("not a named caller"))
+                .anyMatch(finding -> finding.contains("handsOutTheEnd") && finding.contains("admitted session"))
+                .anyMatch(finding -> finding.contains("handsOutTheEnd") && finding.contains("SessionClock.now"));
+        // The reviews of unit M3-U5, round 1: the same by a method reference, and in a constructor.
+        assertThat(sessionServiceFindings(new ClassFileImporter()
+                        .importClasses(SecurityChainViolationFixtures.RogueAdmissionTimeReference.class)))
+                .as("a read by a method reference is reported")
+                .anyMatch(finding -> finding.contains("endByAReference") && finding.contains("(admission time)"));
+        assertThat(sessionServiceFindings(new ClassFileImporter()
+                        .importClasses(SecurityChainViolationFixtures.RogueAdmissionTimeConstructor.class)))
+                .as("a read in a constructor is reported")
+                .anyMatch(finding -> finding.contains("RogueAdmissionTimeConstructor.<init>")
+                        && finding.contains("(admission time)"));
     }
 
     /** The lifetime methods that take a time (all but {@code endAllFor}, which takes none). */
@@ -1824,12 +1884,19 @@ class ScopingArchitectureTest {
                         && name.equals("get"));
     }
 
+    /** Every method {@code javaClass} calls or refers to ({@code sessions::end}); both have an origin and a target. */
+    private static List<JavaAccess<?>> methodCallsAndReferences(JavaClass javaClass) {
+        List<JavaAccess<?>> accesses = new ArrayList<>(javaClass.getMethodCallsFromSelf());
+        accesses.addAll(javaClass.getMethodReferencesFromSelf());
+        return accesses;
+    }
+
     /** What breaks {@link #theSessionServiceGetsIdsAndTimesFromTheServerOnly} in {@code classes}, as text. */
     private static List<String> sessionServiceFindings(JavaClasses classes) {
         List<String> findings = new ArrayList<>();
         Set<String> callers = new TreeSet<>();
         for (JavaClass javaClass : classes) {
-            for (JavaMethodCall call : javaClass.getMethodCallsFromSelf()) {
+            for (JavaAccess<?> call : methodCallsAndReferences(javaClass)) {
                 if (!call.getTargetOwner().getName().equals(SESSION_SERVICE)
                         || !SESSION_SERVICE_CALLERS.containsKey(call.getName())) {
                     continue;
@@ -1868,29 +1935,31 @@ class ScopingArchitectureTest {
                 }
             }
         }
-        // Erratum 7 to section 5a, X145 (k), its explicit form: the admission time reaches the session service only as
-        // stillValid's admission-time argument (X66 forbids passing it to recordActivity, and no other lifetime method
-        // may take it as its time). So any method of the scanned classes that reads AdmittedSession.admittedAt() must
-        // call stillValid and no other of the service's lifetime methods; reading the clock in the same method does not
-        // excuse it.
+        // Erratum 7 to section 5a, X145 (k), its explicit form (X66 forbids passing the admission time to
+        // recordActivity, and no other lifetime method may take it as its time): any code unit of the scanned classes
+        // (a method, a constructor, a static initialiser) that reads AdmittedSession.admittedAt(), by a call or a
+        // method
+        // reference, must use stillValid and no other of the service's lifetime methods; reading the clock in the same
+        // body does not excuse it. What this cannot see is in the note of the test above.
         for (JavaClass javaClass : classes) {
             if (javaClass.getName().equals(SESSION_SERVICE)) {
                 continue;
             }
-            for (JavaMethod method : javaClass.getMethods()) {
-                Set<JavaMethodCall> inTheMethod = method.getMethodCallsFromSelf();
-                if (inTheMethod.stream()
+            for (JavaCodeUnit unit : javaClass.getCodeUnits()) {
+                List<JavaAccess<?>> inTheBody = new ArrayList<>(unit.getMethodCallsFromSelf());
+                inTheBody.addAll(unit.getMethodReferencesFromSelf());
+                if (inTheBody.stream()
                         .noneMatch(read -> read.getTargetOwner().getName().equals(ADMITTED_SESSION)
                                 && read.getName().equals("admittedAt"))) {
                     continue;
                 }
                 Set<String> lifetimeCalls = new TreeSet<>();
-                inTheMethod.stream()
+                inTheBody.stream()
                         .filter(call -> call.getTargetOwner().getName().equals(SESSION_SERVICE)
                                 && SESSION_SERVICE_CALLERS.containsKey(call.getName()))
                         .forEach(call -> lifetimeCalls.add(call.getName()));
                 if (!lifetimeCalls.equals(Set.of("stillValid"))) {
-                    findings.add(method.getFullName()
+                    findings.add(unit.getFullName()
                             + " reads the admission time (AdmittedSession.admittedAt) and calls SessionService "
                             + lifetimeCalls + ", not stillValid alone (admission time)");
                 }

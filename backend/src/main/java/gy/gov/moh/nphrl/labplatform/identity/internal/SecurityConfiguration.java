@@ -39,8 +39,13 @@ import org.springframework.util.StringUtils;
  *       answers 404, whether or not the endpoint exists, so the response does not reveal which management
  *       endpoints are present (only health and info are exposed anyway, see {@code application.yaml}).
  *   <li>Everything else is the API chain. Its public requests (the legacy {@code POST /api/v1/auth/login}, the local
- *       sign-in and {@code GET /api/v1/auth/mode}) need nothing, and neither a bearer token nor a session cookie is
- *       read on them. Every other request needs either the application's session cookie, admitted by
+ *       sign-in, {@code GET /api/v1/auth/mode} and, from step M3.12e, the CSRF bootstrap {@code GET /api/v1/auth/csrf})
+ *       need nothing, and neither a bearer token nor a session cookie is read on them. One more address is answered
+ *       before any credential is read, by Spring Security and not by the application: its resource server support adds
+ *       {@code GET /.well-known/oauth-protected-resource} (and any path below it), which holds the request's own scheme,
+ *       host and port, that a bearer token is sent in the header, and a flag on certificate-bound tokens that is not true
+ *       of this application's; nothing secret, pinned by {@code SessionWiringIT}, and removed with the token path in step
+ *       M3.28. Every other request needs either the application's session cookie, admitted by
  *       {@link AppSecurityContextRepository}, or, under compatibility C1 until step M3.28, a valid HS256 access token
  *       ({@link TokenConfiguration}); either way the user must exist and be enabled ({@link AccessContextFilter},
  *       which also opens the user's access scope). <b>A request that carries both a session cookie (whatever its
@@ -53,7 +58,9 @@ import org.springframework.util.StringUtils;
  *       and before Spring's own resolver (step M3.12m), and step M3.12f's binding filter will ask the same one. Failures
  *       answer 401 with Problem Details: a token's, and the two credentials together, with a
  *       {@code WWW-Authenticate: Bearer} challenge; a refused cookie's as {@code /problems/session-ended}
- *       ({@link ProblemDetailsAuthenticationEntryPoint}). Stateless, no login page.
+ *       ({@link ProblemDetailsAuthenticationEntryPoint}). Stateless, no login page. The {@code DPoP} scheme is no
+ *       credential here: Spring Security 7.1 adds the filter that reads it only where a chain calls
+ *       {@code oauth2ResourceServer(...).dPoP(...)}. Never call it, not even with a matcher that matches nothing.
  * </ul>
  *
  * <p><b>Sessions (main-application plan M3.11).</b> The API chain also admits the application's session cookie through
@@ -74,12 +81,14 @@ import org.springframework.util.StringUtils;
  * <p><b>What this closes and what stays open</b> (main-application plan, Erratum 6 to section 5a, X123's window
  * paragraph, (a) and (b); Erratum 7, X145 (i) and X148). The session cookie is {@code SameSite=Lax}. Closed: every
  * {@code POST}, {@code PUT}, {@code PATCH} and {@code DELETE} that carries the session cookie, from another site and
- * from a same-site origin (a sibling subdomain, to which Lax sends the cookie on every request) alike. Cross-site login
- * forgery is closed by the local sign-in accepting {@code application/json} only, which a form cannot send without a
- * preflight, and no CORS being configured; step M3.12k adds the token to the {@code POST}s without a session cookie (the
- * sign-in, the sign-out). Open until step M3.12c: any {@code GET} under {@code /api/v1}, those that write a row among
- * them (an export's audit row, an audited read), started from another site by a link or a redirect, or from a same-site
- * origin.
+ * from a same-site origin (a sibling subdomain, to which Lax sends the cookie on every request) alike; and, since step
+ * M3.12k, the {@code POST}s that need no session cookie: the local sign-in, the sign-out and the session activity
+ * endpoint need the token too. Cross-site login forgery is closed twice: by that token, which another site can neither
+ * read nor set, and by the local sign-in accepting {@code application/json} only, which a form cannot send without a
+ * preflight, no CORS being configured. Open until step M3.12c: any {@code GET} under {@code /api/v1}, those that write a
+ * row among them (an export's audit row, an audited read), started from another site by a link or a redirect, or from a
+ * same-site origin. Until units M3-U5, M3-U5c, M3-U5e, M3-U5d and M3-U5b are all merged, no deployment, no real data
+ * and no stack used by anyone but the builders signs in by cookie (register item 172, kept on {@code main}).
  */
 @Configuration(proxyBeanMethods = false)
 class SecurityConfiguration {
@@ -97,6 +106,9 @@ class SecurityConfiguration {
     /** M3.11: the identity mode (public, both modes). */
     static final String MODE_PATH = "/api/v1/auth/mode";
 
+    /** M3.12e: the CSRF bootstrap (public, both modes). */
+    static final String CSRF_PATH = "/api/v1/auth/csrf";
+
     /** M3.11: the session read (needs a session; exempt from the tab binding in M3.12). */
     static final String SESSION_PATH = "/api/v1/session";
 
@@ -108,8 +120,11 @@ class SecurityConfiguration {
 
     private static final RequestMatcher MODE = PathPatternRequestMatcher.pathPattern(HttpMethod.GET, MODE_PATH);
 
-    /** Every public request of the API chain: the legacy login (C1), the local sign-in and the mode. */
-    private static final RequestMatcher PUBLIC = new OrRequestMatcher(LOGIN, LOCAL_SIGN_IN, MODE);
+    private static final RequestMatcher CSRF_BOOTSTRAP =
+            PathPatternRequestMatcher.pathPattern(HttpMethod.GET, CSRF_PATH);
+
+    /** Every public request of the API chain: the legacy login (C1), the local sign-in, the mode, the CSRF bootstrap. */
+    private static final RequestMatcher PUBLIC = new OrRequestMatcher(LOGIN, LOCAL_SIGN_IN, MODE, CSRF_BOOTSTRAP);
 
     /**
      * Profiles in which the OpenAPI description and Swagger UI are public (S1.11): dev, and nothing else; never beside
@@ -168,13 +183,20 @@ class SecurityConfiguration {
         return http.build();
     }
 
+    /** The one repository of the forgery-protection token: the API chain's and the bootstrap's (M3.12e). */
+    @Bean
+    AppCsrfTokenRepository csrfTokens() {
+        return new AppCsrfTokenRepository();
+    }
+
     @Bean
     @Order(2)
     SecurityFilterChain defaultSecurityFilterChain(
             HttpSecurity http,
             JwtDecoder accessTokenDecoder,
             AccessContextBuilder accessContexts,
-            AppSecurityContextRepository sessionContexts)
+            AppSecurityContextRepository sessionContexts,
+            AppCsrfTokenRepository csrfTokens)
             throws Exception {
         ProblemDetailsAuthenticationEntryPoint entryPoint = new ProblemDetailsAuthenticationEntryPoint();
         http.authorizeHttpRequests(requests -> requests.requestMatchers(PUBLIC)
@@ -198,7 +220,7 @@ class SecurityConfiguration {
                 .logout(logout -> logout.disable())
                 // M3.12, section 5a (h), Amendment 23 (c) and (d): a cookie-to-header token, never in a session; not
                 // spa(), whose handler loads the token, and so writes a cookie, on every request.
-                .csrf(csrf -> csrf.csrfTokenRepository(new AppCsrfTokenRepository())
+                .csrf(csrf -> csrf.csrfTokenRepository(csrfTokens)
                         .csrfTokenRequestHandler(new AppCsrfTokenRequestHandler())
                         .requireCsrfProtectionMatcher(new SessionCsrfRule())
                         .sessionAuthenticationStrategy(new NullAuthenticatedSessionStrategy()))
@@ -222,8 +244,10 @@ class SecurityConfiguration {
      * {@code DefaultBearerTokenResolver}: it reads the first header with {@code getHeader} and returns no token unless
      * the header starts so; anything after the prefix that is not a well-formed token makes it throw), so the check is
      * true wherever Spring's resolver, built with its defaults as here, returns a token or throws; its parameter
-     * transport is off, so a token in a parameter is never read. A pure header check: it never throws, never decodes or
-     * validates a token and never calls Spring's resolver.
+     * transport is off, so a token in a parameter is never read. A pure header check: it adds no throw of its own
+     * (Spring's firewall wrapper can throw from {@code getHeader}), never decodes or validates a token and never calls
+     * Spring's resolver. {@link AppSecurityContextRepository} asks it as well, so that such a request is not admitted
+     * on an ERROR dispatch either, where the resolver does not run.
      */
     static boolean carriesBothCredentials(HttpServletRequest request) {
         return SessionCookies.carriesSessionCookie(request)
@@ -232,7 +256,7 @@ class SecurityConfiguration {
 
     /**
      * Reads the bearer token from the Authorization header only, in three steps (step M3.12m). First the public check:
-     * on the public requests (the two sign-ins and the mode) it reads no token and refuses nothing, so a stale token
+     * on the public requests (the two sign-ins, the mode and the CSRF bootstrap) it reads no token and refuses nothing, so a stale token
      * left in the browser cannot block signing in again. Then {@link #carriesBothCredentials}: a request that carries a
      * session cookie (whatever its state) and a bearer {@code Authorization} header, well formed or not, is refused: the
      * {@link OAuth2AuthenticationException} it throws leaves Spring Security's bearer token filter for the entry point

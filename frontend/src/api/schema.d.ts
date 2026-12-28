@@ -24,6 +24,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/csrf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Forgery-protection token
+         * @description The token to send in the named header on every write, on the sign-in and on the sign-out. Sets the readable CSRF cookie when the browser has none; otherwise returns the token the browser already has and sets no cookie. Public.
+         */
+        get: operations["getCsrfToken"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/local/sign-in": {
         parameters: {
             query?: never;
@@ -1406,6 +1426,11 @@ export interface components {
             /** @description Test code, e.g. glucose */
             testCode: string;
         };
+        /** @description The forgery-protection token and the header to send it in */
+        CsrfToken: {
+            headerName: string;
+            token: string;
+        };
         /** @description One chart: results.* charts have result, qc.* charts have a qc section */
         DashboardChart: {
             /** @description True to show the 95% interval of a rate */
@@ -2657,6 +2682,26 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getCsrfToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The token and the header to send it in */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CsrfToken"];
                 };
             };
         };
