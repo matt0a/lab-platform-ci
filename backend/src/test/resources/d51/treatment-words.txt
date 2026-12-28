@@ -1,0 +1,13 @@
+# D51 (figures only): treatment, isolation, prescribing or other advice wording, on word boundaries. One list shared by
+# the backend and the frontend tests (plan S3b.12, "The D51 word lists"); same format as banned-words.txt.
+\btreat(ment|ed|ing|s)?\b
+\bisolation\b
+\bprescrib(e|ed|es|ing)\b
+# Advice wording, widened after the S3b.12 privacy review (decided).
+\bshould\b
+\bavoid(s|ed|ing)?\b
+\bempiric(al|ally)?\b
+\btherap(y|ies)\b
+\bregimens?\b
+\bdrug of choice\b
+\bof choice\b
