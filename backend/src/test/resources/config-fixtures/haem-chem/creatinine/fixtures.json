@@ -1,0 +1,100 @@
+{
+  "x-illustrative": "Synthetic fixture documents; values are illustrative (Decision D12).",
+  "note": "Shared backend/frontend fixtures. 'path' is the JSON Pointer of the failing field (for 'required' and 'additionalProperties' the missing or extra property itself); 'keyword' is the JSON Schema keyword that failed (Ajv names a false subschema 'false schema'). Every invalid fixture lists all field errors expected.",
+  "department": "haem-chem",
+  "test": "creatinine",
+  "formSchema": "forms/haem-chem/creatinine.v1",
+  "fixtures": [
+    {
+      "file": "valid-typical.json",
+      "valid": true,
+      "description": "Typical value, no comment"
+    },
+    {
+      "file": "valid-with-comment.json",
+      "valid": true,
+      "description": "Value with an optional technical comment"
+    },
+    {
+      "file": "valid-minimum.json",
+      "valid": true,
+      "description": "Exactly the plausible minimum (inclusive)"
+    },
+    {
+      "file": "valid-maximum.json",
+      "valid": true,
+      "description": "Exactly the plausible maximum (inclusive)"
+    },
+    {
+      "file": "valid-critical.json",
+      "valid": true,
+      "description": "Critical but plausible value: accepted (flagged, not rejected)"
+    },
+    {
+      "file": "missing-value.json",
+      "valid": false,
+      "description": "Required value missing",
+      "errors": [
+        {
+          "path": "/value",
+          "keyword": "required"
+        }
+      ]
+    },
+    {
+      "file": "out-of-range-low.json",
+      "valid": false,
+      "description": "Below the plausible minimum",
+      "errors": [
+        {
+          "path": "/value",
+          "keyword": "minimum"
+        }
+      ]
+    },
+    {
+      "file": "out-of-range-high.json",
+      "valid": false,
+      "description": "Above the plausible maximum",
+      "errors": [
+        {
+          "path": "/value",
+          "keyword": "maximum"
+        }
+      ]
+    },
+    {
+      "file": "wrong-type.json",
+      "valid": false,
+      "description": "Number sent as a string (no enum in this schema; stands in for the bad-enum case)",
+      "errors": [
+        {
+          "path": "/value",
+          "keyword": "type"
+        }
+      ]
+    },
+    {
+      "file": "comment-too-long.json",
+      "valid": false,
+      "description": "Comment over 500 characters",
+      "errors": [
+        {
+          "path": "/comment",
+          "keyword": "maxLength"
+        }
+      ]
+    },
+    {
+      "file": "extra-field.json",
+      "valid": false,
+      "description": "Property not in the schema",
+      "errors": [
+        {
+          "path": "/patient_name",
+          "keyword": "additionalProperties"
+        }
+      ]
+    }
+  ]
+}
