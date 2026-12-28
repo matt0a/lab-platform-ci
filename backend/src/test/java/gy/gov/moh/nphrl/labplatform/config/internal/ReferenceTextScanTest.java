@@ -3,6 +3,7 @@ package gy.gov.moh.nphrl.labplatform.config.internal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 import gy.gov.moh.nphrl.labplatform.config.ReferenceKind;
 import gy.gov.moh.nphrl.labplatform.config.internal.ConfigFiles.ReleaseFile;
@@ -11,12 +12,18 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -65,6 +72,9 @@ class ReferenceTextScanTest {
         assertThat(ReferenceTextScan.listMissing("a list"))
                 .isEqualTo("The reference word list is missing from the application: a list. Every reference release"
                         + " is scanned with it, so no start goes on without it.");
+        assertThat(ReferenceTextScan.markersOutOfOrder("a list"))
+                .isEqualTo("The reference word list's marker lines are repeated or out of order: a list. Every"
+                        + " reference release is scanned with it, so no start goes on until it is corrected.");
     }
 
     // ---- the normalised copy (unit M6-U1a's reviews) ----
@@ -246,7 +256,9 @@ class ReferenceTextScanTest {
      * Every text field of every shipped release file passes, history copies included (5e (a), step 1: a word-list
      * change that would refuse a published release fails CI here). In M6.1a no shipped file is of a kind read as
      * releases yet, so the reader lists none; the two lists that become releases in M6.2 and M6.3 are scanned as files
-     * here already, so a later word-list change that would refuse them is caught before they are published.
+     * here already, so a later word-list change that would refuse them is caught before they are published. From step
+     * M6.9c each file is scanned with the parts of its own kind (the expert vocabulary with part (iii) too), so a line
+     * added to any part that a published release holds fails here (Erratum 3 to 5e, E62).
      */
     @Test
     void everyTextFieldOfEveryShippedReleaseFilePasses() {
@@ -427,6 +439,262 @@ class ReferenceTextScanTest {
                         new ReferenceReleaseReader(new PathMatchingResourcePatternResolver(), tree.location()).read())
                 .isInstanceOf(ConfigLoadException.class)
                 .hasMessage(ReferenceTextScan.refused(ReferenceKind.CARDS, release, "/cards/1/name", path));
+    }
+
+    // ---- the parts and the scan by kind (Erratum 3 to 5e, E62; decision D337 (6); step M6.9c) ----
+
+    /**
+     * Each line of part (iii), family 4 (the alert and severity wordings), in a test-only phenotype's label of the
+     * fixture release refuses the expert vocabulary, naming the field's pointer (a reader-level read of a tree copy, no
+     * database). One case per line: each word is a form its line matches.
+     */
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"Alert", "Warnings", "Urgent", "Critical", "Severe", "Severity"})
+    void eachAlertOrSeverityLineRefusesAnExpertPhenotypeLabel(String word, @TempDir Path temp) {
+        assertExpertVocabularyRefused(
+                temp,
+                ExpertVocabularyFixture.phenotype(
+                        ExpertVocabularyFixture.PHENOTYPE_A,
+                        entry -> entry.put("label", "Test phenotype A, " + word + " (test only)")),
+                "/phenotypes/0/label");
+    }
+
+    /**
+     * A family 4 word in a test-only confidence level's code ({@code CRITICAL}, a code of the code format whose word
+     * stands alone, as part (iii) is about every string of the file, codes included) and in the file's note each refuse
+     * the expert vocabulary, naming the field's pointer.
+     */
+    @Test
+    void anAlertOrSeverityWordInAnExpertCodeOrInTheNoteRefusesTheRelease(@TempDir Path temp) {
+        assertExpertVocabularyRefused(
+                temp.resolve("code"),
+                ExpertVocabularyFixture.level(ExpertVocabularyFixture.HIGH, entry -> entry.put("code", "CRITICAL")),
+                "/confidenceLevels/0/code");
+        assertExpertVocabularyRefused(
+                temp.resolve("note"),
+                file -> ((ObjectNode) file.get(ConfigTree.RELEASE_HEADER))
+                        .put("note", "Test release of the expert vocabulary, urgent (test only)."),
+                "/x-release/note");
+    }
+
+    /**
+     * Part (iii) is for the expert vocabulary only (decision D337 (6)): the same family 4 word in a test-only facility
+     * name, organism name, screening-test name and card name passes, each scanned as its own kind; scanned as the
+     * expert vocabulary, the same file is refused, so the pass is the kind's and not the text's.
+     */
+    @Test
+    void anAlertOrSeverityWordPassesInTheNamesOfEveryOtherKind() {
+        Map<ReferenceKind, String> files = Map.of(
+                ReferenceKind.FACILITIES,
+                "{\"facilities\": [{\"code\": \"TST-F\","
+                        + " \"name\": \"Test facility, Critical Care unit (test only)\"}]}",
+                ReferenceKind.ORGANISMS,
+                "{\"organisms\": [{\"code\": \"TST_ORGANISM\", \"name\": \"Test organism, severe (test only)\"}]}",
+                ReferenceKind.SCREENING_TESTS,
+                "{\"screeningTests\": [{\"code\": \"TST_SCREEN\", \"name\": \"Test screen, urgent (test only)\"}]}",
+                ReferenceKind.CARDS,
+                "{\"cards\": [{\"code\": \"TST_CARD\", \"name\": \"Test card, alert (test only)\"}]}");
+        files.forEach((kind, text) -> {
+            JsonNode file = json(text);
+            assertThatCode(() -> SCAN.scan(file, kind, 1, "a release file"))
+                    .as(kind.name())
+                    .doesNotThrowAnyException();
+            assertThat(SCAN.firstHit(file, ReferenceKind.EXPERT_VOCABULARY))
+                    .as("%s's text scanned as the expert vocabulary", kind.name())
+                    .isPresent();
+        });
+    }
+
+    /**
+     * Part (ii) applies to every kind: with a test copy of the list (the main copy with one test-only word,
+     * {@value #PART_TWO_WORD}, under part (ii)'s marker line), that word is refused in a facility name, naming the
+     * field. The scan takes its list as a parameter, so the main copy is not changed. The word is not in the main copy,
+     * so the application's scan passes the same file.
+     */
+    @Test
+    void aWordOfPartTwoIsRefusedInAFacilityName(@TempDir Path temp) throws IOException {
+        List<String> copied = new ArrayList<>();
+        for (String line : Files.readAllLines(
+                Path.of("src/main/resources", ReferenceTextScan.WORD_LIST), StandardCharsets.UTF_8)) {
+            copied.add(line);
+            if (line.strip().equals(ReferenceTextScan.EVERY_KIND_MARKER)) {
+                copied.add("\\b" + PART_TWO_WORD + "\\b");
+            }
+        }
+        Path copy = Files.write(temp.resolve("d51-words-test-copy.txt"), copied, StandardCharsets.UTF_8);
+        FileSystemResource list = new FileSystemResource(copy);
+        assertThat(ReferenceTextScan.parts(list, "a test copy of the list").everyKind())
+                .as("the test-only word is part (ii)'s first line")
+                .startsWith("\\b" + PART_TWO_WORD + "\\b");
+        ReferenceTextScan scan = ReferenceTextScan.load(list, "a test copy of the list");
+        JsonNode file = json("{\"facilities\": [{\"code\": \"TST-F\", \"name\": \"Test facility " + PART_TWO_WORD
+                + " (test only)\", \"region\": 4, \"active\": true}]}");
+
+        assertThatThrownBy(() -> scan.scan(file, ReferenceKind.FACILITIES, 2, "facilities.json"))
+                .isInstanceOf(ConfigLoadException.class)
+                .hasMessage(ReferenceTextScan.refused(
+                        ReferenceKind.FACILITIES, 2, "/facilities/0/name", "facilities.json"));
+        assertThatCode(() -> SCAN.scan(file, ReferenceKind.FACILITIES, 2, "facilities.json"))
+                .as("the main copy holds no such word")
+                .doesNotThrowAnyException();
+    }
+
+    /**
+     * The marker refusal (Erratum 4 to 5e, E161): a test copy of the list with part (ii)'s marker line twice, and one
+     * with part (iii)'s before part (ii)'s, are each refused with the fixed message, which names the list and holds no
+     * line of it. A third copy, with part (iii)'s marker and no part (ii) marker, is read: its part (ii) is empty and
+     * the lines after the marker are part (iii).
+     */
+    @Test
+    void aListWithItsMarkersRepeatedOrOutOfOrderIsRefused(@TempDir Path temp) throws IOException {
+        String everyKind = ReferenceTextScan.EVERY_KIND_MARKER;
+        String expertVocabulary = ReferenceTextScan.EXPERT_VOCABULARY_MARKER;
+        Map<String, List<String>> refused = Map.of(
+                "part (ii)'s marker twice",
+                List.of("zzsharedline", everyKind, "zzeverykindline", everyKind, expertVocabulary, "zzexpertline"),
+                "part (iii)'s marker first",
+                List.of("zzsharedline", expertVocabulary, "zzexpertline", everyKind, "zzeverykindline"));
+        org.junit.jupiter.api.Assertions.assertAll(refused.entrySet().stream()
+                .<org.junit.jupiter.api.function.Executable>map(copy -> () -> {
+                    FileSystemResource list = new FileSystemResource(Files.write(
+                            temp.resolve("d51-words-refused.txt"), copy.getValue(), StandardCharsets.UTF_8));
+                    assertThatThrownBy(() -> ReferenceTextScan.load(list, "a test copy of the list"))
+                            .as(copy.getKey())
+                            .isInstanceOf(ConfigLoadException.class)
+                            .hasMessage(ReferenceTextScan.markersOutOfOrder("a test copy of the list"))
+                            .hasMessageNotContainingAny("zzsharedline", "zzeverykindline", "zzexpertline", "#@")
+                            .hasNoCause();
+                }));
+
+        FileSystemResource withoutPartTwo = new FileSystemResource(Files.write(
+                temp.resolve("d51-words-without-part-two.txt"),
+                List.of("zzsharedline", expertVocabulary, "zzexpertline"),
+                StandardCharsets.UTF_8));
+        assertThat(ReferenceTextScan.parts(withoutPartTwo, "a test copy of the list"))
+                .isEqualTo(new ReferenceTextScan.Parts(List.of("zzsharedline"), List.of(), List.of("zzexpertline")));
+    }
+
+    /** A test-only word (no shipped list holds it), for the part (ii) case. */
+    private static final String PART_TWO_WORD = "zzpartwotestword";
+
+    // ---- the advice and ranking words (Erratum 3 to 5e, E62, families 1 to 3; step M6.9d) ----
+
+    /**
+     * One refused case per line of families 1 to 3, whether the line stayed in the shared lists (part (i)) or moved to
+     * part (ii) in the step's trial: the line is in one of the two parts the application's list scans every kind
+     * with; a test-only note holding a word of the line matches that line on its own; and the note refuses a release of
+     * a kind other than the expert vocabulary (the markers), naming the field's pointer. The notes are invented,
+     * synthetic and refused on purpose; none names an antibiotic.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("adviceAndRankingLines")
+    void eachAdviceOrRankingLineRefusesANoteOfEveryKind(String line, String note) {
+        ReferenceTextScan.Parts parts = ReferenceTextScan.parts(
+                new PathMatchingResourcePatternResolver().getResource(ReferenceTextScan.WORD_LIST_LOCATION),
+                ReferenceTextScan.WORD_LIST);
+        List<String> everyKind = new ArrayList<>(parts.shared());
+        everyKind.addAll(parts.everyKind());
+        assertThat(everyKind).as("the line is in part (i) or part (ii)").containsOnlyOnce(line);
+        assertThat(Pattern.compile(line, Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE)
+                        .matcher(ReferenceTextScan.normalise(note))
+                        .find())
+                .as("the note holds a word of its own line")
+                .isTrue();
+        ObjectNode file = JSON.createObjectNode();
+        file.putObject(ConfigTree.RELEASE_HEADER).put("note", note);
+
+        assertRefused(file, ReferenceKind.MARKERS, 2, "/x-release/note");
+    }
+
+    /** Each line of E62's families 1 to 3 (in the plan's order) with a test-only note holding a word of it. */
+    static Stream<Arguments> adviceAndRankingLines() {
+        return Stream.of(
+                // Family 1: ranking, by words and by figures.
+                arguments("\\b(second|third|last)[- ]line\\b", "A second-line note (test only)."),
+                arguments("\\b(1st|2nd|3rd)[- ]line\\b", "A 2nd line note (test only)."),
+                arguments("\\blast[- ]resort\\b", "A last resort note (test only)."),
+                arguments("\\bchoices?\\b", "Choices noted (test only)."),
+                arguments("\\balternatives?\\b", "An alternative note (test only)."),
+                arguments("\\bmost (active|effective)\\b", "The most active entry (test only)."),
+                arguments("\\b(more|less) effective\\b", "A less effective entry (test only)."),
+                arguments("\\b(superior|inferior)\\b", "A superior entry (test only)."),
+                arguments("\\b(better|worse) than\\b", "Better than the others (test only)."),
+                arguments("\\boptimal\\b", "An optimal entry (test only)."),
+                arguments("\\bmost potent\\b", "The most potent entry (test only)."),
+                // Family 2: advice and use.
+                arguments("\\b(in)?advi(ce|se|ses|sed|sing|sable|sory)\\b", "Inadvisable (test only)."),
+                arguments("\\bprefer(s|red|ence|ences|ential|entially|able|ably)?\\b", "Preferred entry (test only)."),
+                arguments("\\bsuggest(s|ed|ing|ion|ions)?\\b", "Suggested entry (test only)."),
+                arguments("\\bconsider(s|ed|ing|ation|ations)?\\b", "Considered entry (test only)."),
+                arguments("\\bcaution(s|ed|ary)?\\b", "Cautionary note (test only)."),
+                arguments("\\bcautious(ly)?\\b", "Cautiously noted (test only)."),
+                arguments("\\bdo not use\\b", "Do not use this entry (test only)."),
+                arguments("\\bnot indicated\\b", "Not indicated here (test only)."),
+                arguments("\\bindicated for\\b", "Indicated for some (test only)."),
+                arguments("\\breserved? for\\b", "Reserved for some (test only)."),
+                arguments("\\brestricted\\b", "Restricted entry (test only)."),
+                arguments("\\bconsult(s|ed|ing|ation|ations)?\\b", "Consultation noted (test only)."),
+                arguments("\\b(un)?safe\\b", "Unsafe entry (test only)."),
+                arguments("\\b(un)?suitab(le|ility)\\b", "Unsuitable entry (test only)."),
+                arguments("\\b(in)?appropriate\\b", "Inappropriate entry (test only)."),
+                arguments("\\bnot for use\\b", "Not for use here (test only)."),
+                arguments("\\boptions?\\b", "Options noted (test only)."),
+                arguments("\\bsafety\\b", "Safety noted (test only)."),
+                arguments("\\bdiscuss with\\b", "Discuss with a colleague (test only)."),
+                arguments("\\bnot to be used\\b", "Not to be used here (test only)."),
+                arguments("\\binstead of\\b", "Instead of the other entry (test only)."),
+                // Family 3: treatment, isolation, prescribing and efficacy.
+                arguments("therap(y|ies|eutic|eutics|eutically)\\b", "Monotherapy noted (test only)."),
+                arguments("\\bdos(e|es|ed|ing|age|ages)\\b", "Dosage noted (test only)."),
+                arguments("\\bcontra[- ]?indicat(e|es|ed|ion|ions)\\b", "Contra-indicated entry (test only)."),
+                arguments("\\b(de[- ]?)?escalat(e|es|ed|ing|ion)\\b", "De-escalation noted (test only)."),
+                arguments("\\bineffective\\b", "Ineffective entry (test only)."),
+                arguments("\\beffective against\\b", "Effective against some (test only)."),
+                arguments("\\befficac(y|ious)\\b", "Efficacy noted (test only)."),
+                arguments("\\bclinical(ly)? failures?\\b", "Clinical failures noted (test only)."),
+                arguments("\\bprecautions?\\b", "Precautions noted (test only)."),
+                arguments("\\binfection control\\b", "Infection control noted (test only)."),
+                arguments("\\bnotif(y|ies|ied|ying)\\b", "Notify the team (test only)."),
+                arguments("\\bprophyla(xis|ctic)\\b", "Prophylactic entry (test only)."),
+                arguments("\\bnot effective\\b", "Not effective here (test only)."),
+                arguments("\\bactive against\\b", "Active against some (test only)."),
+                arguments("\\b(un)?likely to respond\\b", "Unlikely to respond (test only)."),
+                arguments("\\bisolate (the )?patients?\\b", "Isolate the patient (test only)."),
+                arguments("\\b(barrier|cohort) nursing\\b", "Cohort nursing noted (test only)."),
+                arguments("\\bspar(e|es|ed|ing)\\b", "Sparing noted (test only)."),
+                arguments("\\bside room\\b", "Side room noted (test only)."),
+                arguments("\\bsingle room\\b", "Single room noted (test only)."),
+                arguments("\\bdecoloni[sz](e|es|ed|ing|ation)\\b", "Decolonisation noted (test only)."));
+    }
+
+    /**
+     * The cases above name the 53 lines of E62's families 1 to 3 (11, 21 and 21), each once; with each case's own check
+     * that its line is in part (i) or part (ii), a line dropped from the list while its case stays is seen.
+     */
+    @Test
+    void theAdviceAndRankingCasesNameEachLineOfTheFamiliesOnce() {
+        List<String> lines = adviceAndRankingLines()
+                .map(arguments -> (String) arguments.get()[0])
+                .toList();
+        assertThat(lines).hasSize(53).doesNotHaveDuplicates();
+    }
+
+    /**
+     * Reads a tree copy whose expert vocabulary is the shipped release followed by the fixture release changed by
+     * {@code hit}, and asserts the reader refuses it with the scan's message naming that release and {@code pointer}.
+     */
+    private static void assertExpertVocabularyRefused(
+            Path directory, java.util.function.Consumer<ObjectNode> hit, String pointer) {
+        String path = ReferenceReleaseReader.currentFile(ReferenceKind.EXPERT_VOCABULARY);
+        ConfigTree tree = ConfigTree.copyOfRealConfig(directory);
+        tree.addRelease(
+                "expert-vocabulary", ExpertVocabularyFixture.release(tree).andThen(hit));
+        int release = tree.read(path).at("/x-release/number").intValue();
+
+        assertThatThrownBy(() ->
+                        new ReferenceReleaseReader(new PathMatchingResourcePatternResolver(), tree.location()).read())
+                .isInstanceOf(ConfigLoadException.class)
+                .hasMessage(ReferenceTextScan.refused(ReferenceKind.EXPERT_VOCABULARY, release, pointer, path));
     }
 
     // ---- the reader scans history copies too ----

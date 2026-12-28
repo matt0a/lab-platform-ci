@@ -1,18 +1,31 @@
 # D51 (figures only), for reference data: the words no text of a reference release may hold (main-application plan,
-# stage 6, 5e (h); step M6.1a). Every text field of every release file, names included (names, notes, labels, group
-# labels, expert wordings), is scanned with this list when the file is read, history copies too; a hit stops the start
-# with a fixed message naming the kind, the release and the field.
+# stage 6, 5e (h); step M6.1a; its three parts from step M6.9c, Erratum 3 to 5e, E62). Every text field of every
+# release file, names included (codes, names, notes, labels, group labels, expert wordings), is scanned with this list
+# when the file is read, history copies too; a hit stops the start with a fixed message naming the kind, the release
+# and the field.
 #
-# This is the main-code copy of the backend and frontend tests' shared D51 lists (backend/src/test/resources/d51/):
-# treatment-words.txt whole, then the lines of banned-words.txt that are not antibiotic agent or class names (the
-# ranking and choice words). The agent names are left out on purpose, so that scanning names refuses no antibiotic,
-# organism or card. ReferenceWordListTest proves this copy equals those lists line for line, with the agent lines
-# named there as the only lines left out, so the copies cannot drift: change a test list and this file together.
+# The list has three parts, in this order:
+# (i)   the main-code copy of the backend and frontend tests' shared D51 lists (backend/src/test/resources/d51/):
+#       treatment-words.txt whole, then the lines of banned-words.txt that are not antibiotic agent or class names (the
+#       ranking and choice words). The agent names are left out on purpose, so that scanning names refuses no
+#       antibiotic, organism or card. ReferenceWordListTest proves that this part equals those lists line for line, with
+#       the agent lines named there as the only lines left out: change a test list and this part together.
+# (ii)  after its marker line, reference-only lines for every kind: lines the shared lists cannot hold (ordinary words
+#       of the platform's own screens). Every kind's release files are scanned with parts (i) and (ii).
+# (iii) after its marker line, reference-only lines for the expert vocabulary only (decision D337 (6)): an
+#       expert-vocabulary release file, every string of it (its codes, labels, class labels, note and header strings),
+#       is scanned with parts (i), (ii) and (iii). Facility, organism, screening-test and card names are not.
+# Parts (ii) and (iii) are reference-only: ReferenceWordListTest names each of their lines, in order, so no line is
+# added to them unseen. The two marker lines start with "#@"; the scan's reader recognises them, and the shared lists
+# never hold them. A line added to any part is first searched for in every shipped release and history copy (a hit
+# stops the step: a published release is never changed, and the main session decides).
 #
-# Same format as the test lists: one regular-expression alternative per line (letters, [- ], a group with |, ?, \b),
-# blank lines and lines starting with # ignored, the lines joined with | and matched case-insensitively.
+# Same format as the test lists: one regular-expression alternative per line, in the syntax Java and JavaScript read
+# alike (letters and digits, a space, [- ] for a hyphen or a space, a class of letters such as [sz], a group with |, ?
+# and \b; since step M6.9d), blank lines and lines starting with # ignored (except the two marker lines), the lines of
+# the parts a kind is scanned with joined with | and matched case-insensitively.
 #
-# From treatment-words.txt (treatment, isolation, prescribing or other advice wording):
+# Part (i). From treatment-words.txt (treatment, isolation, prescribing or other advice wording):
 \btreat(ment|ed|ing|s)?\b
 \bisolation\b
 \bprescrib(e|ed|es|ing)\b
@@ -23,8 +36,78 @@
 \bregimens?\b
 \bdrug of choice\b
 \bof choice\b
+# Advice and use (step M6.9d; Erratum 3 to 5e, E62, family 2), as in treatment-words.txt:
+\b(in)?advi(ce|se|ses|sed|sing|sable|sory)\b
+\bprefer(s|red|ence|ences|ential|entially|able|ably)?\b
+\bsuggest(s|ed|ing|ion|ions)?\b
+\bconsider(s|ed|ing|ation|ations)?\b
+\bcaution(s|ed|ary)?\b
+\bcautious(ly)?\b
+\bdo not use\b
+\bnot indicated\b
+\bindicated for\b
+\breserved? for\b
+\brestricted\b
+\bconsult(s|ed|ing|ation|ations)?\b
+\b(un)?safe\b
+\b(un)?suitab(le|ility)\b
+\b(in)?appropriate\b
+\bnot for use\b
+\boptions?\b
+\bsafety\b
+\bdiscuss with\b
+\bnot to be used\b
+\binstead of\b
+# Treatment, isolation, prescribing and efficacy (step M6.9d; E62, family 3), as in treatment-words.txt:
+therap(y|ies|eutic|eutics|eutically)\b
+\bdos(e|es|ed|ing|age|ages)\b
+\bcontra[- ]?indicat(e|es|ed|ion|ions)\b
+\b(de[- ]?)?escalat(e|es|ed|ing|ion)\b
+\bineffective\b
+\beffective against\b
+\befficac(y|ious)\b
+\bclinical(ly)? failures?\b
+\bprecautions?\b
+\binfection control\b
+\bnotif(y|ies|ied|ying)\b
+\bprophyla(xis|ctic)\b
+\bnot effective\b
+\bactive against\b
+\b(un)?likely to respond\b
+\bisolate (the )?patients?\b
+\b(barrier|cohort) nursing\b
+\bspar(e|es|ed|ing)\b
+\bside room\b
+\bsingle room\b
+\bdecoloni[sz](e|es|ed|ing|ation)\b
 # From banned-words.txt, its lines that are not agent names (naming an antibiotic as a choice, ranking, recommending):
 recommend
 first[- ]choice
 first[- ]line
 best (drug|antibiotic)
+# Ranking, by words and by figures (step M6.9d; E62, family 1, less the line in part (ii)), as in banned-words.txt:
+\b(second|third|last)[- ]line\b
+\b(1st|2nd|3rd)[- ]line\b
+\blast[- ]resort\b
+\balternatives?\b
+\bmost (active|effective)\b
+\b(more|less) effective\b
+\b(superior|inferior)\b
+\b(better|worse) than\b
+\boptimal\b
+\bmost potent\b
+#
+# Part (ii). Reference-only lines for every kind: a line of E62's families 1 to 3 that turned a test of the shared lists
+# red in step M6.9d's trial (Erratum 3 to 5e; Erratum 4 to 5e, E162):
+#@ reference-only: every kind
+\bchoices?\b
+#
+# Part (iii). Reference-only lines for the expert vocabulary only: the alert and severity wordings (Erratum 3 to 5e,
+# E62, family 4; decision D337 (6)):
+#@ reference-only: expert vocabulary
+\balerts?\b
+\bwarnings?\b
+\burgent\b
+\bcritical\b
+\bsevere\b
+\bseverity\b

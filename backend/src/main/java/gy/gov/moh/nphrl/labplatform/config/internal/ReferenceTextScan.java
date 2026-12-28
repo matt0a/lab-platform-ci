@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -26,8 +27,13 @@ import tools.jackson.databind.JsonNode;
  *   <li><b>The list</b> holds no antibiotic agent or class name (see the file's header), so scanning names refuses no
  *       antibiotic, organism or card; it refuses a name such as "Ceftriaxone (first-line)". It is read from the
  *       application's own classpath, never from the configuration location: it is reviewed code, not a deployment's
- *       reference data. A missing or empty list stops every start with a fixed message (the reader loads it even when
- *       no release file exists).
+ *       reference data. A missing or empty list, or one whose marker lines are repeated or out of order, stops every
+ *       start with a fixed message (the reader loads it even when no release file exists).
+ *   <li><b>Its three parts</b> (Erratum 3 to 5e, E62; step M6.9c; {@link #parts}): (i) the shared lists' lines; (ii),
+ *       after the marker line {@value #EVERY_KIND_MARKER}, reference-only lines for every kind; (iii), after the marker
+ *       line {@value #EXPERT_VOCABULARY_MARKER}, reference-only lines for the expert vocabulary only (decision D337
+ *       (6)). Every kind's release files are scanned with parts (i) and (ii); an expert-vocabulary release file, every
+ *       string of it (its codes, labels, class labels, note and header strings), with part (iii) as well.
  *   <li><b>A normalised copy</b> of each value is matched ({@link #normalise}), so that text pasted from a document
  *       cannot pass by its typography: Unicode NFKD with combining marks removed (an accented letter matches as its
  *       base letter), format characters and the other default-ignorable code points removed, every dash to "-",
@@ -54,12 +60,43 @@ final class ReferenceTextScan {
     /** A key a pointer may repeat: a letter, then letters, digits or hyphens, at most 40 characters in all. */
     static final Pattern PLAIN_KEY = Pattern.compile("[A-Za-z][A-Za-z0-9-]{0,39}");
 
+    /**
+     * The marker line that opens part (ii) of the list, its reference-only lines for every kind (Erratum 3 to 5e, E62;
+     * step M6.9c). In the shared lists' format a line starting with {@code #} is a comment; the scan's reader
+     * recognises this line, and the shared lists never hold it.
+     */
+    static final String EVERY_KIND_MARKER = "#@ reference-only: every kind";
+
+    /**
+     * The marker line that opens part (iii), its reference-only lines for the expert vocabulary only (Erratum 3 to 5e,
+     * E62; decision D337 (6); step M6.9c).
+     */
+    static final String EXPERT_VOCABULARY_MARKER = "#@ reference-only: expert vocabulary";
+
     private static final Pattern WHITE_SPACE_RUN = Pattern.compile("[\\s\\p{Z}]+");
 
+    /**
+     * The list's three parts, each its alternatives in file order (Erratum 3 to 5e, E62): (i) the shared lists' lines,
+     * (ii) reference-only lines for every kind, (iii) reference-only lines for the expert vocabulary only.
+     */
+    record Parts(List<String> shared, List<String> everyKind, List<String> expertVocabulary) {
+
+        Parts {
+            shared = List.copyOf(shared);
+            everyKind = List.copyOf(everyKind);
+            expertVocabulary = List.copyOf(expertVocabulary);
+        }
+    }
+
+    /** Parts (i) and (ii): what every kind's release files are scanned with. */
     private final Pattern words;
 
-    private ReferenceTextScan(Pattern words) {
+    /** Parts (i), (ii) and (iii): what an expert-vocabulary release file is scanned with (D337 (6)). */
+    private final Pattern expertWords;
+
+    private ReferenceTextScan(Pattern words, Pattern expertWords) {
         this.words = words;
+        this.expertWords = expertWords;
     }
 
     /**
@@ -71,28 +108,56 @@ final class ReferenceTextScan {
         return load(loader.getResource(WORD_LIST_LOCATION), WORD_LIST);
     }
 
-    /** The scan with the word list {@code resource}, called {@code name} in the messages. */
+    /**
+     * The scan with the word list {@code resource}, called {@code name} in the messages. The list is a parameter (the
+     * main copy in the application, {@link #load(ResourceLoader)}), so a test can give the scan a copy of its own.
+     */
     static ReferenceTextScan load(Resource resource, String name) {
-        return new ReferenceTextScan(compile(lines(resource, name), name));
+        Parts parts = parts(resource, name);
+        List<String> everyKind = new ArrayList<>(parts.shared());
+        everyKind.addAll(parts.everyKind());
+        List<String> expertVocabulary = new ArrayList<>(everyKind);
+        expertVocabulary.addAll(parts.expertVocabulary());
+        return new ReferenceTextScan(compile(everyKind, name), compile(expertVocabulary, name));
     }
 
     /**
-     * The list's alternatives: its lines stripped, blank lines and lines starting with {@code #} left out. A missing or
-     * unreadable resource is refused with {@link #listMissing}, without the cause (nothing of the file's text).
+     * The list's three parts (Erratum 3 to 5e, E62; step M6.9c): its lines stripped, blank lines and lines starting
+     * with {@code #} left out, except the two marker lines, {@value #EVERY_KIND_MARKER} and
+     * {@value #EXPERT_VOCABULARY_MARKER}: the lines before the first marker are part (i), those after it part (ii), and
+     * those after the second marker part (iii). Each marker may stand once, part (ii)'s before part (iii)'s; a list
+     * with a marker repeated or out of order is refused with {@link #markersOutOfOrder} (Erratum 4 to 5e, E161). A list
+     * with part (iii)'s marker and no part (ii) marker is not out of order: its part (ii) is empty
+     * ({@code ReferenceWordListTest} pins the shipped list with both). A missing or unreadable resource is refused with
+     * {@link #listMissing}, without the cause (nothing of the file's text).
      */
-    static List<String> lines(Resource resource, String name) {
+    static Parts parts(Resource resource, String name) {
         if (!resource.exists()) {
             throw new ConfigLoadException(listMissing(name));
         }
+        List<String> lines;
         try (InputStream in = resource.getInputStream()) {
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8)
+            lines = new String(in.readAllBytes(), StandardCharsets.UTF_8)
                     .lines()
                     .map(String::strip)
-                    .filter(line -> !line.isEmpty() && !line.startsWith("#"))
                     .toList();
         } catch (IOException unreadable) {
             throw new ConfigLoadException(listMissing(name));
         }
+        List<List<String>> parts = List.of(new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
+        int part = 0;
+        for (String line : lines) {
+            if (line.equals(EVERY_KIND_MARKER) || line.equals(EXPERT_VOCABULARY_MARKER)) {
+                int next = line.equals(EVERY_KIND_MARKER) ? 1 : 2;
+                if (next <= part) {
+                    throw new ConfigLoadException(markersOutOfOrder(name));
+                }
+                part = next;
+            } else if (!line.isEmpty() && !line.startsWith("#")) {
+                parts.get(part).add(line);
+            }
+        }
+        return new Parts(parts.get(0), parts.get(1), parts.get(2));
     }
 
     /** The alternatives joined with {@code |}, matched case-insensitively (the test lists' rule); none: refused. */
@@ -105,26 +170,49 @@ final class ReferenceTextScan {
 
     /**
      * Refuses {@code root}, release {@code release} of {@code kind} read from {@code path}, if any text field holds a word
-     * of the list: a {@link ConfigLoadException} with {@link #refused}'s message, naming the first such field.
+     * of the list {@code kind} is scanned with ({@link #wordsFor}): a {@link ConfigLoadException} with
+     * {@link #refused}'s message, naming the first such field. Every string of the file is a text field: its codes,
+     * names, labels, notes and header strings alike.
      */
     void scan(JsonNode root, ReferenceKind kind, int release, String path) {
-        firstHit(root).ifPresent(field -> {
+        firstHit(root, wordsFor(kind)).ifPresent(field -> {
             throw new ConfigLoadException(refused(kind, release, field, path));
         });
     }
 
-    /** The JSON pointer (see the class comment) of the first text field, in document order, that holds a word. */
+    /**
+     * The JSON pointer (see the class comment) of the first text field, in document order, that holds a word of parts
+     * (i) and (ii), the list every kind is scanned with.
+     */
     Optional<String> firstHit(JsonNode root) {
-        return firstHit(root, "");
+        return firstHit(root, words);
     }
 
-    private Optional<String> firstHit(JsonNode node, String pointer) {
+    /** The same with the list {@code kind} is scanned with. */
+    Optional<String> firstHit(JsonNode root, ReferenceKind kind) {
+        return firstHit(root, wordsFor(kind));
+    }
+
+    /**
+     * The list a kind's release files are scanned with (Erratum 3 to 5e, E62; decision D337 (6)): parts (i) and (ii)
+     * for every kind; parts (i), (ii) and (iii) for the expert vocabulary, the one kind today whose texts are an
+     * instrument's own wordings. A later kind takes part (iii) only by its own reviewed plan text (decision D340 (4)).
+     */
+    private Pattern wordsFor(ReferenceKind kind) {
+        return kind == ReferenceKind.EXPERT_VOCABULARY ? expertWords : words;
+    }
+
+    private Optional<String> firstHit(JsonNode root, Pattern list) {
+        return firstHit(root, "", list);
+    }
+
+    private Optional<String> firstHit(JsonNode node, String pointer, Pattern list) {
         if (node.isString()) {
-            return holdsAWord(node.asString()) ? Optional.of(pointer) : Optional.empty();
+            return holdsAWord(node.asString(), list) ? Optional.of(pointer) : Optional.empty();
         }
         if (node.isArray()) {
             for (int i = 0; i < node.size(); i++) {
-                Optional<String> hit = firstHit(node.get(i), pointer + "/" + i);
+                Optional<String> hit = firstHit(node.get(i), pointer + "/" + i, list);
                 if (hit.isPresent()) {
                     return hit;
                 }
@@ -132,7 +220,8 @@ final class ReferenceTextScan {
         } else if (node.isObject()) {
             int member = 0;
             for (Map.Entry<String, JsonNode> property : node.properties()) {
-                Optional<String> hit = firstHit(property.getValue(), pointer + "/" + token(property.getKey(), member));
+                Optional<String> hit =
+                        firstHit(property.getValue(), pointer + "/" + token(property.getKey(), member, list), list);
                 if (hit.isPresent()) {
                     return hit;
                 }
@@ -142,17 +231,27 @@ final class ReferenceTextScan {
         return Optional.empty();
     }
 
-    /** Whether the normalised copy of {@code text} holds a word of the list. */
+    /** Whether the normalised copy of {@code text} holds a word of parts (i) and (ii), the list of every kind. */
     boolean holdsAWord(String text) {
-        return words.matcher(normalise(text)).find();
+        return holdsAWord(text, words);
+    }
+
+    /** Whether the normalised copy of {@code text} holds a word of the list {@code kind} is scanned with. */
+    boolean holdsAWord(String text, ReferenceKind kind) {
+        return holdsAWord(text, wordsFor(kind));
+    }
+
+    private static boolean holdsAWord(String text, Pattern list) {
+        return list.matcher(normalise(text)).find();
     }
 
     /**
      * A pointer token for {@code key}, the {@code member}-th property of its object: the key itself only when it is a
-     * short plain name holding no word of the list, else {@code <member n>}. (A plain key needs no RFC 6901 escape.)
+     * short plain name holding no word of the list the file is scanned with, else {@code <member n>}. (A plain key
+     * needs no RFC 6901 escape.)
      */
-    private String token(String key, int member) {
-        if (PLAIN_KEY.matcher(key).matches() && !holdsAWord(key)) {
+    private static String token(String key, int member, Pattern list) {
+        if (PLAIN_KEY.matcher(key).matches() && !holdsAWord(key, list)) {
             return key;
         }
         return "<member " + member + ">";
@@ -218,6 +317,15 @@ final class ReferenceTextScan {
     static String listMissing(String classpathResource) {
         return "The reference word list is missing from the application: " + classpathResource
                 + ". Every reference release is scanned with it, so no start goes on without it.";
+    }
+
+    /**
+     * A word list whose marker lines are repeated or out of order (every start stops; Erratum 4 to 5e, E161): names the
+     * list only, never a line or a word of it.
+     */
+    static String markersOutOfOrder(String classpathResource) {
+        return "The reference word list's marker lines are repeated or out of order: " + classpathResource
+                + ". Every reference release is scanned with it, so no start goes on until it is corrected.";
     }
 
     /** A word list with no word (every start stops). */

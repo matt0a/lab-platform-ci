@@ -747,7 +747,7 @@ class ImportUploadIT extends DepartmentIsolationIT {
         Map<String, Integer> checkedByDepartment = new HashMap<>();
         for (CorpusFile file : java.util.stream.Stream.concat(
                         SyntheticFiles.all().stream(), HostileFiles.all().stream())
-                .filter(file -> file.size() <= ImportService.BODY_LIMIT_BYTES)
+                .filter(file -> file.size() <= Integer.parseInt(ImportsProperties.DEFAULT_BODY_LIMIT_BYTES))
                 .toList()) {
             java.util.Optional<ImportProfiles.ImportProfile> profile =
                     profiles.find(file.department(), file.test()).profile();
@@ -854,7 +854,7 @@ class ImportUploadIT extends DepartmentIsolationIT {
     void aBodyOverTheLimitIsRefusedAndNothingIsWritten() throws Exception {
         long before = loads();
         CorpusFile file = UploadFixtures.file("size/body-5mib-plus-one.csv");
-        assertThat(file.size()).isEqualTo(ImportService.BODY_LIMIT_BYTES + 1);
+        assertThat(file.size()).isEqualTo(Integer.parseInt(ImportsProperties.DEFAULT_BODY_LIMIT_BYTES) + 1);
 
         MvcResult result = upload(HAEM_CHEM_ENTRY, "haem-chem", "glucose", file.bytes());
 

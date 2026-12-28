@@ -190,6 +190,44 @@ class ProfileConfigFilesTest {
         }
     }
 
+    /**
+     * The file import's bounds as settings (main-application plan 5c (c); S5.10b: the three deadlines): no configuration
+     * file, packaged or test, at any depth, sets one, so the settings record's defaults (pinned by
+     * {@code ImportsPropertiesTest}) are in force in every profile; a test that needs another value sets it as a test
+     * property ({@code ImportUploadSocketIT}). Later steps add their settings to {@link #IMPORT_BOUNDS}.
+     */
+    @Test
+    void noConfigurationFileSetsTheImportsBounds() throws IOException {
+        List<Path> files = configurationFiles(List.of(Path.of("src/main/resources"), Path.of("src/test/resources")));
+        assertThat(files).extracting(file -> file.getFileName().toString()).contains("application.yaml");
+
+        for (Path file : files) {
+            String name = file.getFileName().toString();
+            PropertySourceLoader loader = name.endsWith(".properties")
+                    ? new PropertiesPropertySourceLoader()
+                    : new YamlPropertySourceLoader();
+            for (PropertySource<?> source : loader.load(name, new FileSystemResource(file))) {
+                assertThat(((EnumerablePropertySource<?>) source).getPropertyNames())
+                        .as(file.toString())
+                        .noneMatch(IMPORT_BOUNDS::contains);
+            }
+        }
+    }
+
+    /** The file import's bounds that no configuration file may set ({@link #noConfigurationFileSetsTheImportsBounds}). */
+    static final List<String> IMPORT_BOUNDS = List.of(
+            "labplatform.imports.request-deadline",
+            "labplatform.imports.receive-deadline",
+            "labplatform.imports.write-allowance",
+            // S5.10i.
+            "labplatform.imports.uploads-at-once",
+            // S5.10j.
+            "labplatform.imports.body-limit-bytes",
+            "labplatform.imports.max-rows",
+            "labplatform.imports.max-cell-chars",
+            "labplatform.imports.max-record-chars",
+            "labplatform.imports.request-lock-timeout");
+
     /** OpenAPI (S1.11): off unless a profile switches it on; springdoc's paths are not moved. */
     @Test
     void baseConfigurationSwitchesOpenApiOff() throws IOException {

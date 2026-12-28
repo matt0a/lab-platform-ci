@@ -1,15 +1,19 @@
 package gy.gov.moh.nphrl.labplatform.imports.internal;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import gy.gov.moh.nphrl.labplatform.DepartmentIsolationIT;
 import gy.gov.moh.nphrl.labplatform.config.SealedFixtureDepartment;
 import gy.gov.moh.nphrl.labplatform.identity.AccessContext;
+import gy.gov.moh.nphrl.labplatform.identity.AccessContextHolder;
 import gy.gov.moh.nphrl.labplatform.imports.corpus.CorpusSamples;
 import gy.gov.moh.nphrl.labplatform.imports.corpus.SyntheticFiles;
+import gy.gov.moh.nphrl.labplatform.shared.UuidV7;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
@@ -21,9 +25,12 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -73,6 +80,12 @@ class ImportSealedDepartmentIT extends DepartmentIsolationIT {
 
     @Autowired
     private PasswordEncoder passwordEncoder;
+
+    @Autowired
+    private ImportBatchJdbc batches;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     /** The catalog the upload is given: the one in front ({@code @Primary}). */
     @Autowired
@@ -192,6 +205,79 @@ class ImportSealedDepartmentIT extends DepartmentIsolationIT {
                 .as("its own staff pass the department checks and the gate: no profile names the department")
                 .isEqualTo("/problems/import-not-offered");
         assertThat(loads()).isEqualTo(loads);
+    }
+
+    // ==== the second safeguard: the import SQL's scope ====
+
+    /**
+     * Register item 173 (b) (Erratum 5, E145 (b)): behind the department checks, the imports module's own SQL refuses a
+     * sealed department to E93's sealed caller ({@code ImportScope.requireDepartment}): {@link ImportBatchJdbc#find}
+     * and {@link ImportBatchJdbc#insert} for the sealed department throw {@link AccessDeniedException} before any
+     * statement, so nothing is written there. <b>The positive control:</b> the same calls in the caller's own department
+     * (Haematology/Chemistry) pass, and the load inserted there is found.
+     */
+    @Test
+    void theImportScopeRefusesTheSealedDepartmentToTheSealedCallerAndAdmitsItsOwnDepartment() {
+        AccessContext outsider = accessContextOf(OUTSIDER);
+        assertThat(outsider.knowsDepartment(SEALED))
+                .as("sealed: unknown to the outsider")
+                .isFalse();
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        UUID caller = userId(OUTSIDER);
+
+        try (AccessContextHolder.OpenScope scope = AccessContextHolder.openUserScope(outsider)) {
+            assertThatThrownBy(() -> transaction.execute(status -> batches.find(SEALED, UuidV7.next())))
+                    .as("find in the sealed department")
+                    .isInstanceOf(AccessDeniedException.class)
+                    .hasMessage(ImportScope.NOT_PERMITTED);
+            assertThatThrownBy(() -> transaction.execute(status -> {
+                        batches.insert(aLoad(SEALED, 1, caller));
+                        return null;
+                    }))
+                    .as("insert in the sealed department")
+                    .isInstanceOf(AccessDeniedException.class)
+                    .hasMessage(ImportScope.NOT_PERMITTED);
+
+            ImportBatchJdbc.NewBatch own = transaction.execute(status -> {
+                ImportBatchJdbc.NewBatch load = aLoad(HAEM_CHEM, batches.nextBatchNo(HAEM_CHEM), caller);
+                batches.insert(load);
+                return load;
+            });
+            java.util.Optional<ImportBatchJdbc.BatchRow> found =
+                    transaction.execute(status -> batches.find(HAEM_CHEM, own.id()));
+            assertThat(found)
+                    .as("the control: the caller's own department passes the same scope check")
+                    .isPresent();
+        }
+        assertThat(jdbc.sql("SELECT count(*) FROM import_batch WHERE department_id = :d")
+                        .param("d", SEALED)
+                        .query(Long.class)
+                        .single())
+                .as("nothing written in the sealed department")
+                .isZero();
+    }
+
+    /** A synthetic {@code STAGED} load with made-up counts and a made-up fingerprint. */
+    private static ImportBatchJdbc.NewBatch aLoad(UUID department, int batchNo, UUID createdBy) {
+        return new ImportBatchJdbc.NewBatch(
+                UuidV7.next(),
+                department,
+                batchNo,
+                "glucose",
+                1,
+                BatchStatus.STAGED,
+                null,
+                "cd".repeat(32),
+                100,
+                1,
+                0,
+                0,
+                0,
+                LocalDate.parse("2026-11-23"),
+                LocalDate.parse("2026-11-23"),
+                createdBy,
+                Instant.now(),
+                true);
     }
 
     // ==== the stored rows ====

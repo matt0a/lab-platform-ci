@@ -1,5 +1,8 @@
 # D51 (figures only): treatment, isolation, prescribing or other advice wording, on word boundaries. One list shared by
-# the backend and the frontend tests (plan S3b.12, "The D51 word lists"); same format as banned-words.txt.
+# the backend and the frontend tests (plan S3b.12, "The D51 word lists"); same format as banned-words.txt: one
+# alternative per line in the syntax Java and JavaScript read alike, letters and digits, a space, [- ] (a hyphen or a
+# space), a class of letters such as [sz], a group with |, ? and \b (since step M6.9d of the main-application plan,
+# Erratum 3 to 5e, E62; one line below starts without \b on purpose, so that compounds such as "monotherapy" match).
 \btreat(ment|ed|ing|s)?\b
 \bisolation\b
 \bprescrib(e|ed|es|ing)\b
@@ -11,3 +14,47 @@
 \bregimens?\b
 \bdrug of choice\b
 \bof choice\b
+# Advice and use (main-application plan, stage 6, step M6.9d; Erratum 3 to 5e, E62, family 2).
+\b(in)?advi(ce|se|ses|sed|sing|sable|sory)\b
+\bprefer(s|red|ence|ences|ential|entially|able|ably)?\b
+\bsuggest(s|ed|ing|ion|ions)?\b
+\bconsider(s|ed|ing|ation|ations)?\b
+\bcaution(s|ed|ary)?\b
+\bcautious(ly)?\b
+\bdo not use\b
+\bnot indicated\b
+\bindicated for\b
+\breserved? for\b
+\brestricted\b
+\bconsult(s|ed|ing|ation|ations)?\b
+\b(un)?safe\b
+\b(un)?suitab(le|ility)\b
+\b(in)?appropriate\b
+\bnot for use\b
+\boptions?\b
+\bsafety\b
+\bdiscuss with\b
+\bnot to be used\b
+\binstead of\b
+# Treatment, isolation, prescribing and efficacy (step M6.9d; Erratum 3 to 5e, E62, family 3).
+therap(y|ies|eutic|eutics|eutically)\b
+\bdos(e|es|ed|ing|age|ages)\b
+\bcontra[- ]?indicat(e|es|ed|ion|ions)\b
+\b(de[- ]?)?escalat(e|es|ed|ing|ion)\b
+\bineffective\b
+\beffective against\b
+\befficac(y|ious)\b
+\bclinical(ly)? failures?\b
+\bprecautions?\b
+\binfection control\b
+\bnotif(y|ies|ied|ying)\b
+\bprophyla(xis|ctic)\b
+\bnot effective\b
+\bactive against\b
+\b(un)?likely to respond\b
+\bisolate (the )?patients?\b
+\b(barrier|cohort) nursing\b
+\bspar(e|es|ed|ing)\b
+\bside room\b
+\bsingle room\b
+\bdecoloni[sz](e|es|ed|ing|ation)\b

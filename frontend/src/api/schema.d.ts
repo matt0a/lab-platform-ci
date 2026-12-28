@@ -3417,6 +3417,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description The upload was too slow and nothing was loaded: bytes kept coming past the receive deadline (problem type /problems/upload-too-slow), or none came for the upload read timeout (the server's own answer, not Problem Details) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description The test is no longer in use (problem type /problems/test-retired, code TEST_RETIRED) */
             409: {
                 headers: {
@@ -3446,6 +3455,24 @@ export interface operations {
             };
             /** @description The body is not text/csv */
             415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Other files are being uploaded on this server; nothing was read or loaded, and the upload may be tried again (problem type /problems/import-busy) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The upload was stopped before anything was saved, so nothing was loaded: it took too long (problem type /problems/import-too-slow; with code FILE_TOO_SLOW_TO_READ when reading the file took too long), or the database was too busy (problem type /problems/import-database-busy) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
