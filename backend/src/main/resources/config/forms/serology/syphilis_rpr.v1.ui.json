@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "x-illustrative": "Illustrative layout (Decision D12) until the Serology questionnaire answers are confirmed.",
+  "layout": [
+    { "type": "section", "title": "Result", "fields": ["result", "titre"] },
+    { "type": "section", "title": "Run details", "fields": ["kit_lot"] },
+    { "type": "section", "title": "Notes", "fields": ["comment"] }
+  ],
+  "widgets": { "result": "radio", "titre": "select", "kit_lot": "text", "comment": "textarea" }
+}

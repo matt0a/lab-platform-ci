@@ -1,0 +1,14 @@
+{
+  "x-illustrative": "Illustrative values (Decision D12): this import profile is the template of an illustrative result form (main-application plan, stage 5, step S5.4); its columns follow the form and change only with it, by a reviewed change. Not NPHRL's SOP.",
+  "department": "serology",
+  "test": "hiv_rapid",
+  "version": 1,
+  "formVersion": 1,
+  "fileKind": "CSV",
+  "columns": [
+    {"header": "accession_no", "type": "ACCESSION_NO", "required": true},
+    {"header": "hiv_rapid.result", "type": "ENUM", "required": true},
+    {"header": "hiv_rapid.kit_lot", "type": "CODE", "required": true},
+    {"header": "hiv_rapid.released_at", "type": "DATE_TIME", "required": true}
+  ]
+}
