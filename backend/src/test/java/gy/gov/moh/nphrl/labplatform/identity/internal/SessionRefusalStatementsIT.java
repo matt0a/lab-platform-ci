@@ -1,0 +1,159 @@
+package gy.gov.moh.nphrl.labplatform.identity.internal;
+
+import static gy.gov.moh.nphrl.labplatform.identity.internal.SessionTestSupport.as;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+
+import gy.gov.moh.nphrl.labplatform.DepartmentIsolationIT;
+import gy.gov.moh.nphrl.labplatform.identity.SessionEndReason;
+import gy.gov.moh.nphrl.labplatform.identity.SessionMethod;
+import gy.gov.moh.nphrl.labplatform.identity.internal.SessionResults.StartedSession;
+import gy.gov.moh.nphrl.labplatform.identity.internal.SessionTestSupport.Browser;
+import gy.gov.moh.nphrl.labplatform.testsupport.StatementObserver;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpHeaders;
+import org.springframework.mock.web.MockHttpServletResponse;
+
+/**
+ * Every refused session cookie costs the same single read (main-application plan, Errata 4 to section 5a, X70, duty 6
+ * of unit M3-U4's privacy review; code review of unit M3-U4a, round 1, finding 2): an unknown token, an ended session
+ * and a session whose user is not active each send exactly one statement, the session row read by its token's hash with
+ * its user ({@code SessionService.admit}), and nothing more before the same 401 {@code session-ended}, so the paths do
+ * not differ by a second query. <b>The one exception, named:</b> a live session found past a deadline is ended on that
+ * path (its end and its {@code SIGNED_OUT} written, section 5a (c)), which shows only what the token's holder already
+ * knows; the case also proves the counter sees a second statement when there is one.
+ *
+ * <p><b>The counting mechanism:</b> step M4.2c's {@link StatementObserver}, installed in this class's own context
+ * ({@link StatementObserver.Install}): a JDK proxy over the application's {@code DataSource} that records each statement
+ * the application's code executes, never a value. Counted: entries of kind {@code EXECUTE} (each execution of a prepared
+ * statement) and of plain statements, between the request's start and its answer. The session-check pool is not that
+ * data source and is not used on these paths (no write is made).
+ */
+@Import(StatementObserver.Install.class)
+class SessionRefusalStatementsIT extends DepartmentIsolationIT {
+
+    @Autowired
+    private StatementObserver statements;
+
+    @Autowired
+    private SessionService sessions;
+
+    @Autowired
+    private SessionClock clock;
+
+    private final List<UUID> started = new ArrayList<>();
+
+    @AfterEach
+    void endSessionsStartedHere() {
+        for (UUID sessionId : started) {
+            sessions.end(sessionId, SessionEndReason.SIGNED_OUT, clock.now());
+        }
+        started.clear();
+    }
+
+    @Test
+    void anUnknownTokenAnEndedSessionAndAnInactiveUserEachCostOneRead() throws Exception {
+        Browser unknown = new Browser(SessionTokens.newValue(), null, SessionTestSupport.TEST_CSRF_TOKEN);
+        Browser ended = startFor(HAEM_CHEM_ENTRY);
+        sessions.end(started.getLast(), SessionEndReason.SIGNED_OUT, clock.now());
+        Browser inactive = startFor(SEROLOGY_ENTRY);
+
+        List<String> unknownReads = refused(unknown);
+        List<String> endedReads = refused(ended);
+        UUID user = userId(SEROLOGY_ENTRY);
+        setEnabled(user, false);
+        List<String> inactiveReads;
+        try {
+            inactiveReads = refused(inactive);
+        } finally {
+            setEnabled(user, true);
+        }
+
+        assertThat(unknownReads).as("an unknown token").hasSize(1);
+        assertThat(unknownReads.getFirst())
+                .as("the session row by its token's hash")
+                .contains("user_session");
+        assertThat(endedReads).as("an ended session: the same read").isEqualTo(unknownReads);
+        assertThat(inactiveReads).as("a user not active: the same read").isEqualTo(unknownReads);
+    }
+
+    /** The named exception, and the counter's positive control: a session past its deadline is ended on the path. */
+    @Test
+    void aSessionFoundPastItsDeadlineIsEndedOnThePathTheOneNamedException() throws Exception {
+        StartedSession old = sessions.start(
+                userId(HAEM_CHEM_ENTRY), SessionMethod.LOCAL, null, clock.now().minus(Duration.ofHours(9)));
+        started.add(old.sessionId());
+        Browser expired = new Browser(old.token(), old.binding(), SessionTestSupport.TEST_CSRF_TOKEN);
+
+        List<String> expiredStatements = refused(expired);
+
+        assertThat(expiredStatements)
+                .as("the read, then the end in its own transaction")
+                .hasSizeGreaterThan(1);
+        assertThat(expiredStatements.getFirst()).contains("user_session");
+    }
+
+    /**
+     * A session cookie and a bearer token together (the main session's decision of 26 Dec 2026): refused before the
+     * session is read, so the request sends no statement at all (no admission, no user lookup); the control: the same
+     * cookie alone sends the admission read.
+     */
+    @Test
+    void aCookieAndABearerTokenTogetherAreRefusedBeforeAnyRead() throws Exception {
+        Browser live = startFor(HAEM_CHEM_ENTRY);
+        String token = tokenFor(SEROLOGY_ENTRY);
+
+        statements.clear();
+        MockHttpServletResponse both = mockMvc.perform(
+                        as(live, get("/api/v1/me")).header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andReturn()
+                .getResponse();
+        List<StatementObserver.Entry> sentWithBoth = statements.entries();
+        statements.clear();
+        MockHttpServletResponse alone =
+                mockMvc.perform(as(live, get("/api/v1/me"))).andReturn().getResponse();
+        List<StatementObserver.Entry> sentAlone = statements.entries();
+
+        assertThat(both.getStatus()).isEqualTo(401);
+        assertThat(sentWithBoth).as("nothing read, nothing written").isEmpty();
+        assertThat(alone.getStatus()).isEqualTo(200);
+        assertThat(sentAlone)
+                .as("control: the cookie alone is read")
+                .anyMatch(entry -> entry.sql() != null && entry.sql().contains("user_session"));
+    }
+
+    /** One request to a protected path with {@code browser}'s cookie: the 401, and the statements it sent. */
+    private List<String> refused(Browser browser) throws Exception {
+        statements.clear();
+        MockHttpServletResponse answer =
+                mockMvc.perform(as(browser, get("/api/v1/me"))).andReturn().getResponse();
+        List<String> sent = statements.entries().stream()
+                .filter(entry -> entry.kind() == StatementObserver.Kind.EXECUTE)
+                .map(entry -> entry.sql() == null ? "" : entry.sql())
+                .toList();
+        assertThat(answer.getStatus()).isEqualTo(401);
+        assertThat(answer.getContentAsString()).isEqualTo(SessionProblems.SESSION_ENDED_BODY);
+        return sent;
+    }
+
+    private Browser startFor(String username) {
+        StartedSession session = sessions.start(userId(username), SessionMethod.LOCAL, null, clock.now());
+        started.add(session.sessionId());
+        return new Browser(session.token(), session.binding(), SessionTestSupport.TEST_CSRF_TOKEN);
+    }
+
+    private void setEnabled(UUID user, boolean enabled) {
+        jdbc.sql("UPDATE app_user SET enabled = :enabled WHERE id = :id")
+                .param("enabled", enabled)
+                .param("id", user)
+                .update();
+        identityLookup.evict(user);
+    }
+}

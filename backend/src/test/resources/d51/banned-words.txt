@@ -1,0 +1,72 @@
+# D51 (figures only): wording that names an antibiotic as a choice, ranks antibiotics or recommends one, and the
+# antibiotic agents themselves. One list shared by the backend and the frontend tests (plan S3b.12, "The D51 word
+# lists"). One regular-expression alternative per line, using only syntax Java and JavaScript read alike (letters,
+# [- ], a group with |, ?, \b). Blank lines and lines starting with # are ignored. The lines are joined with | and
+# matched case-insensitively.
+#
+# The resistance class names inside the phenotype names (carbapenem, methicillin, clindamycin) are not listed because
+# this list also runs over screens that legitimately show the culture form's phenotype labels (for example "Inducible
+# clindamycin resistance"). Culture exports are covered separately by an export-only check in the backend tests
+# (D51Lists.EXPORT_ONLY): there those names, and vancomycin from this list, may appear only inside the exact pinned
+# phenotype meaning cells.
+recommend
+first[- ]choice
+first[- ]line
+best (drug|antibiotic)
+amoxicillin
+ampicillin
+ceftriaxone
+cefotaxime
+ceftazidime
+meropenem
+imipenem
+ertapenem
+vancomycin
+ciprofloxacin
+gentamicin
+amikacin
+colistin
+linezolid
+piperacillin
+cotrimoxazole
+trimethoprim
+nitrofurantoin
+oxacillin
+cefoxitin
+# Widened after the S3b.12 privacy review (decided).
+cefepime
+cefuroxime
+cefazolin
+cefalexin
+cephalexin
+ceftaroline
+cefiderocol
+aztreonam
+doripenem
+tobramycin
+levofloxacin
+moxifloxacin
+ofloxacin
+norfloxacin
+azithromycin
+erythromycin
+clarithromycin
+doxycycline
+minocycline
+tetracycline
+tigecycline
+fosfomycin
+metronidazole
+rifampicin
+rifampin
+daptomycin
+teicoplanin
+penicillin
+flucloxacillin
+cloxacillin
+tazobactam
+sulbactam
+clavulanate
+sulfamethoxazole
+chloramphenicol
+polymyxin

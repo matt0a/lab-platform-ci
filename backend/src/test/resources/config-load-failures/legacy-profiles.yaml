@@ -1,0 +1,4 @@
+labplatform:
+  note: ordinary
+spring:
+  profiles: zz-invented-profile
