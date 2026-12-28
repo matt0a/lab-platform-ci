@@ -1,0 +1,943 @@
+# CI for the NPHRL Lab Data Platform.
+# Runs the full test suite on pushes to main, on pull requests and on manual dispatch (work branches, D97)
+# so the suite can only grow safely.
+# No secrets are needed: tests use Testcontainers (PostgreSQL 17) and fake test-only values.
+# Jobs: hooks, frontend, backend, api-client-drift (S1.12: generated client must match the backend spec),
+# e2e (S1.15: Playwright against the packaged backend on a throwaway seeded database).
+# The two small jobs (hooks, api-client-drift) stay jobs of their own although each is billed a whole minute for under
+# 30 s of work: folded into another job, a failure of one check would stop the others from running (review of 14 Dec 2026).
+#
+# Two forms, chosen by the `scope` input of a manual dispatch:
+# - `full` (the default, and every push and pull request): exactly the jobs, steps and commands above.
+# - `after-test-repair` (by hand only): completes an earlier FULL run whose only failures were faults of tests, after
+#   those tests were repaired. The hooks, api-client-drift and e2e jobs run as in a full run. The frontend job only
+#   installs, builds and uploads the build. The backend job runs Spotless, compiles everything, runs only the named
+#   test classes plus OpenApiSpecExportIT (the drift job needs its export), packages the jar and uploads what the
+#   other jobs need. It first fails unless the only files that differ from the earlier run's commit are under
+#   backend/src/test/, .reviews/ or reports/, root *.md files or this workflow. Its run name starts with
+#   "PARTIAL: after test repair", and its summary names the full run it completes and what it did not run.
+#   Example: gh workflow run ci.yml --ref <branch> -f scope=after-test-repair -f earlier_run_id=<id>
+#   -f earlier_commit=<40-character commit id> -f backend_classes=SomeServiceIT,SomeRuleTest
+#   A job of its own, partial-baseline (only in this form, the only job with actions: read), checks the earlier run
+#   against GitHub's own record: this workflow file, that commit (not this run's), a push or workflow_dispatch run (a
+#   pull_request run tests a merge commit), completed, a full run (by its job names; a full run of this file lists the
+#   PARTIAL job only as skipped), hooks and frontend succeeded, backend succeeded or failed (not cancelled, skipped
+#   or timed out). From that run's backend-test-reports artifact it also checks that the backend failure came from
+#   integration tests only (every unit test passed, the integration tests all ran) and that every class with a failure
+#   or error is named. The other jobs do not wait for it (a `needs` would change the full form's graph); its failure
+#   makes the run red. The backend job's guard also requires the earlier run's version of this file to be this one,
+#   or one listed there as having the same full form (accepted_versions; a reviewed commit extends that list).
+#   Inputs are never part of a script: they reach the shell only through environment variables, and each script
+#   checks them against strict patterns before using them. They can still be SHOWN unchecked: the run name holds
+#   earlier_run_id, and the runner prints each step's environment before the step runs.
+#   Still open, for the people who dispatch this form: that each failure WAS a fault of the test (a person decides);
+#   that a changed shared test file (helper, resource) does not change classes that are not named (only warned);
+#   and the steps the earlier backend job skipped after its failure (the coverage report and the uploads; this run
+#   repeats the uploads, not the coverage report). The artifact is kept 14 days: an older run cannot be completed.
+name: ci
+# Empty (the default name) except in the partial form; GitHub uses its own default name for an empty run-name.
+# The partial form's name shows earlier_run_id as given, before any check (partial-baseline checks it).
+run-name: "${{ inputs.scope == 'after-test-repair' && format('PARTIAL: after test repair (completes run {0})', inputs.earlier_run_id) || '' }}"
+
+# Private repo: GitHub Free includes 2,000 Actions minutes/month. To stay frugal,
+# commits that only touch documentation, plans, reviews or weekly reports skip CI.
+# Cost (D97, 23 Nov 2026): a push starts CI only on main. A work branch is run once,
+# by hand, when it is finished and reviewed: `gh workflow run ci.yml --ref <branch>`.
+# Pushing every small commit of a branch started a full run each time, and a cancelled
+# run is still billed.
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "docs/**"
+      - "reports/**"
+      - ".reviews/**"
+      - "*.md"
+  pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "reports/**"
+      - ".reviews/**"
+      - "*.md"
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: "full (the whole suite) or after-test-repair (a PARTIAL run that completes an earlier full run)"
+        type: choice
+        options:
+          - full
+          - after-test-repair
+        default: full
+      backend_classes:
+        description: "after-test-repair only (required there): the repaired test classes, simple names separated by commas, e.g. SomeServiceIT,SomeRuleTest"
+        type: string
+        required: false
+        default: ""
+      earlier_run_id:
+        description: "after-test-repair only (required there): the id of the full run this completes"
+        type: string
+        required: false
+        default: ""
+      earlier_commit:
+        description: "after-test-repair only (required there): that full run's commit, all 40 characters"
+        type: string
+        required: false
+        default: ""
+
+concurrency:
+  # On main every run has its own group, so a newer push neither cancels a running run nor replaces a
+  # waiting one (GitHub keeps only one waiting run per group): every main commit keeps its own result.
+  # Other refs share one group per ref, and a newer run cancels the older one.
+  group: ci-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # Partial form only (skipped in every full run): the earlier run this run completes, checked against GitHub's own
+  # record with this job's token (actions: read, nothing else; no checkout, no third-party action). The full job names
+  # below are those of this file; a run's caller cannot choose them, while a run's title can be anything. Renaming a
+  # job makes this check refuse every earlier run until the names here follow.
+  # From the earlier run's backend-test-reports artifact (uploaded by the backend job, kept 14 days): the unit tests all
+  # passed (a failed one stops Maven before the integration tests), the integration tests all ran (failsafe-summary.xml
+  # agrees with the reports: its `completed` counts skipped tests too, as the reports' `tests` do), and every class
+  # with a failure or an error is among backend_classes. Reports are parsed as XML (one declaring a DOCTYPE or an
+  # entity is refused before it is read); a failure is read from the
+  # attributes AND the <testcase> elements (nested classes are written into the outer class's report, and its
+  # attributes can count fewer tests). The zip is unpacked into a new folder; any entry outside the two report folders,
+  # with `..`, absolute, with a drive or a backslash, or a link, refuses the run before anything is unpacked.
+  partial-baseline:
+    name: "PARTIAL: check the earlier full run this run completes"
+    if: ${{ inputs.scope == 'after-test-repair' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: "PARTIAL: check the earlier run and its test reports against GitHub's own record"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EARLIER_RUN_ID: ${{ inputs.earlier_run_id }}
+          EARLIER_COMMIT: ${{ inputs.earlier_commit }}
+          BACKEND_CLASSES: ${{ inputs.backend_classes }}
+        run: |
+          set -euo pipefail
+          refuse() {
+            echo "::error::$1"
+            printf '## PARTIAL run: the earlier run was REFUSED\n\n%s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+          [[ "$EARLIER_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]] || refuse "earlier_run_id is not a run number."
+          [[ "$EARLIER_COMMIT" =~ ^[0-9a-f]{40}$ ]] || refuse "earlier_commit is not a 40-character commit id."
+          [[ "$BACKEND_CLASSES" =~ ^[A-Z][A-Za-z0-9]*(,[A-Z][A-Za-z0-9]*)*$ ]] \
+            || refuse "backend_classes is not a list of simple class names separated by commas."
+          [ "$EARLIER_COMMIT" != "$GITHUB_SHA" ] \
+            || refuse "earlier_commit is this run's own commit: a partial run completes a full run of an earlier commit."
+          work="$RUNNER_TEMP/partial-baseline"
+          mkdir "$work"
+          cat > "$work/check.py" <<'PYEOF'
+          import json, os, stat, sys, zipfile
+          import xml.etree.ElementTree as ET
+          import xml.parsers.expat as expat
+          from datetime import datetime, timedelta
+
+          mode, work = sys.argv[1], sys.argv[2]
+          run_id, commit = os.environ["EARLIER_RUN_ID"], os.environ["EARLIER_COMMIT"]
+          one_line = lambda v: str(v).replace("\r", " ").replace("\n", " ")
+          problems = []
+
+          def need(ok, msg):
+              if not ok:
+                  problems.append(msg)
+
+          def finish(accepted):
+              if problems:
+                  print("\n**REFUSED:**\n")
+                  for p in problems:
+                      print(f"- {p}")
+                      sys.stderr.write(f"::error::Earlier run {run_id}: {p}\n")
+                  sys.exit(1)
+              print("\n" + accepted)
+
+          def pages(name):  # gh --paginate prints one JSON object per page, one after another
+              raw, out, i, dec = open(os.path.join(work, name), encoding="utf-8").read(), [], 0, json.JSONDecoder()
+              while True:
+                  while i < len(raw) and raw[i].isspace():
+                      i += 1
+                  if i >= len(raw):
+                      return out
+                  page, i = dec.raw_decode(raw, i)
+                  out.append(page)
+
+          when = lambda s: datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+          if mode == "record":
+              repo = os.environ["GITHUB_REPOSITORY"]
+              run = json.load(open(os.path.join(work, "run.json"), encoding="utf-8"))
+              job_pages = pages("jobs.json")
+              jobs = [j for p in job_pages for j in p.get("jobs", [])]
+              need((run.get("repository") or {}).get("full_name") == repo, "the run is not one of this repository")
+              need(run.get("path") == ".github/workflows/ci.yml", f"the run is not of .github/workflows/ci.yml (it is of {one_line(run.get('path'))})")
+              need(run.get("head_sha") == commit, "the run's commit is not earlier_commit")
+              need(run.get("status") == "completed", f"the run is not completed (status {one_line(run.get('status'))})")
+              # Only these events test exactly head_sha with this file as it was at that commit; a pull_request run tests
+              # a merge commit with the base branch, which head_sha does not name.
+              need(run.get("event") in ("push", "workflow_dispatch"),
+                   f"the run was started by the event '{one_line(run.get('event'))}'; only push and workflow_dispatch runs are accepted")
+              need((run.get("head_repository") or {}).get("full_name") == repo, "the run's code is not from this repository")
+              need(bool(job_pages) and job_pages[0].get("total_count") == len(jobs), "not every job of the run could be read")
+              # A full run of this file lists this very job, skipped. Any other PARTIAL name, or this job not skipped,
+              # means the run was a partial one.
+              BASELINE_JOB = "PARTIAL: check the earlier full run this run completes"
+              for j in jobs:
+                  nm = j.get("name", "")
+                  if "PARTIAL" in nm:
+                      need(nm == BASELINE_JOB and j.get("status") == "completed" and j.get("conclusion") == "skipped",
+                           f"the run was itself a PARTIAL run: job '{one_line(nm)}' concluded {one_line(j.get('conclusion'))}")
+              # timeout-minutes of the backend job is 60: a job this long may have been stopped by the time-out, whatever
+              # its conclusion says.
+              BACKEND_LIMIT_S = 59 * 60
+              wanted = [
+                  ("claude hooks (guard + formatter tests)", {"success"}),
+                  ("frontend (typecheck, lint, test, build)", {"success"}),
+                  ("backend (./mvnw verify)", {"success", "failure"}),
+              ]
+              rows, backend = [], None
+              for name, allowed in wanted:
+                  found = [j for j in jobs if j.get("name") == name]
+                  if len(found) != 1:
+                      problems.append(f"the run has {len(found)} jobs named '{name}', not exactly one")
+                      rows.append((name, "missing" if not found else "more than one", ""))
+                      continue
+                  j = found[0]
+                  conclusion = one_line(j.get("conclusion"))
+                  minutes = ""
+                  if j.get("started_at") and j.get("completed_at"):
+                      seconds = (when(j["completed_at"]) - when(j["started_at"])).total_seconds()
+                      minutes = f"{seconds / 60:.1f}"
+                      if name.startswith("backend") and seconds >= BACKEND_LIMIT_S:
+                          problems.append(f"the backend job ran {minutes} min, at its time-out; it may have been stopped")
+                  need(j.get("status") == "completed" and j.get("conclusion") in allowed,
+                       f"job '{name}' concluded {conclusion}; allowed: {', '.join(sorted(allowed))}")
+                  rows.append((name, conclusion, minutes))
+                  if name.startswith("backend"):
+                      backend = j
+              # The backend job's test reports of the LATEST attempt: the one artifact of that name made while that
+              # attempt's backend job ran (an earlier attempt's artifact was made before it started).
+              art_pages = pages("artifacts.json")
+              arts = [a for p in art_pages for a in p.get("artifacts", [])]
+              need(bool(art_pages) and art_pages[0].get("total_count") == len(arts), "not every artifact of the run could be read")
+              chosen = []
+              if backend and backend.get("started_at") and backend.get("completed_at"):
+                  lo, hi = when(backend["started_at"]), when(backend["completed_at"]) + timedelta(minutes=2)
+                  chosen = [a for a in arts if a.get("name") == "backend-test-reports" and a.get("created_at")
+                            and lo <= when(a["created_at"]) <= hi]
+              if len(chosen) != 1:
+                  problems.append(f"{len(chosen)} backend-test-reports artifacts belong to the latest attempt's backend job, not exactly one")
+              else:
+                  a = chosen[0]
+                  wr = a.get("workflow_run") or {}
+                  need(a.get("expired") is False, "the backend-test-reports artifact has expired (it is kept 14 days)")
+                  need(str(wr.get("id")) == run_id and wr.get("head_sha") == commit, "the artifact is not of this run and commit")
+                  need(isinstance(a.get("size_in_bytes"), int) and 0 < a["size_in_bytes"] <= 50 * 1024 * 1024,
+                       "the artifact's size is not between 1 byte and 50 MB")
+                  need(isinstance(a.get("id"), int) and a["id"] > 0, "the artifact has no id")
+                  if not problems:
+                      open(os.path.join(work, "artifact-id"), "w").write(str(a["id"]))
+                      open(os.path.join(work, "backend-conclusion"), "w").write(backend["conclusion"])
+              print(f"## PARTIAL run: the earlier run {run_id}, as GitHub records it\n")
+              print(f"Commit `{one_line(run.get('head_sha'))}`, workflow `{one_line(run.get('path'))}`, status {one_line(run.get('status'))}, "
+                    f"conclusion {one_line(run.get('conclusion'))}, attempt {one_line(run.get('run_attempt'))}, {len(jobs)} job(s) read.\n")
+              print("| Job (full name) | Conclusion | Minutes |\n|---|---|---|")
+              for r in rows:
+                  print(f"| {r[0]} | {r[1]} | {r[2]} |")
+              finish("The run: accepted (a completed full run of earlier_commit; hooks and frontend succeeded; backend concluded "
+                     + one_line(backend["conclusion"] if backend else "") + "). Its test reports follow.")
+
+          elif mode == "reports":
+              named = set(os.environ["BACKEND_CLASSES"].split(","))
+              backend_conclusion = open(os.path.join(work, "backend-conclusion"), encoding="utf-8").read()
+              dest = os.path.join(work, "reports")
+              os.makedirs(dest)  # a new folder; it must not exist yet
+              root_dir = os.path.realpath(dest)
+              FOLDERS = ("surefire-reports", "failsafe-reports")
+              print("\n### The earlier run's test reports\n")
+              try:
+                  z = zipfile.ZipFile(os.path.join(work, "reports.zip"))
+                  infos = z.infolist()
+              except (zipfile.BadZipFile, OSError) as e:
+                  problems.append(f"the artifact is not a readable zip ({one_line(type(e).__name__)})")
+                  finish("")
+              need(0 < len(infos) <= 5000, f"the zip holds {len(infos)} entries, not 1 to 5000")
+              need(sum(i.file_size for i in infos) <= 300 * 1024 * 1024, "the zip unpacks to more than 300 MB")
+              for i in infos:
+                  n, parts = i.filename, i.filename.split("/")
+                  kind = (i.external_attr >> 16) & 0o170000
+                  target = os.path.realpath(os.path.join(dest, n))
+                  if (n.startswith("/") or "\\" in n or ":" in n or any(p in ("..", ".") for p in parts)
+                          or parts[0] not in FOLDERS or kind == stat.S_IFLNK
+                          or not target.startswith(root_dir + os.sep)):
+                      problems.append(f"zip entry refused: {one_line(n)[:200]}")
+              if problems:
+                  finish("")
+              z.extractall(dest)
+
+              def read_xml(path):
+                  # Reports never declare a DOCTYPE or an entity; one that does is refused before ElementTree reads it
+                  # (no entity expansion, no external entity).
+                  guard = expat.ParserCreate()
+
+                  def no_dtd(*_):
+                      raise ValueError("DOCTYPE or ENTITY declaration")
+
+                  guard.StartDoctypeDeclHandler = no_dtd
+                  guard.EntityDeclHandler = no_dtd
+                  try:
+                      with open(path, "rb") as fh:
+                          guard.ParseFile(fh)
+                      return ET.parse(path).getroot()
+                  except (ValueError, expat.ExpatError, ET.ParseError, OSError) as e:
+                      problems.append(f"{os.path.basename(path)} is not readable XML ({one_line(type(e).__name__)})")
+                      return None
+
+              def count(el, attr):
+                  try:
+                      v = int(el.get(attr, "0"))
+                  except ValueError:
+                      problems.append(f"a report's {attr} is not a number")
+                      return 0
+                  if v < 0:
+                      problems.append(f"a report's {attr} is negative")
+                  return v
+
+              totals, failed = {}, {}
+              for folder in FOLDERS:
+                  d = os.path.join(dest, folder)
+                  files = sorted(f for f in os.listdir(d) if f.startswith("TEST-") and f.endswith(".xml")) if os.path.isdir(d) else []
+                  need(bool(files), f"{folder} holds no TEST-*.xml report")
+                  t = {"reports": len(files), "tests": 0, "testcases": 0, "failures": 0, "errors": 0, "skipped": 0}
+                  failed[folder] = []
+                  for f in files:
+                      el = read_xml(os.path.join(d, f))
+                      if el is None:
+                          continue
+                      if el.tag != "testsuite":
+                          problems.append(f"{f} is not a testsuite report")
+                          continue
+                      for k in ("tests", "failures", "errors", "skipped"):
+                          t[k] += count(el, k)
+                      cases = el.findall("testcase")
+                      t["testcases"] += len(cases)
+                      bad_cases = sum(1 for c in cases if c.find("failure") is not None or c.find("error") is not None)
+                      if count(el, "failures") + count(el, "errors") > 0 or bad_cases > 0:
+                          failed[folder].append(one_line(el.get("name", f)))
+                  totals[folder] = t
+              need(not failed.get("surefire-reports"), "unit tests failed in the earlier run: " + ", ".join(failed.get("surefire-reports", [])))
+              fs = totals.get("failsafe-reports", {})
+              summary_path = os.path.join(dest, "failsafe-reports", "failsafe-summary.xml")
+              s = read_xml(summary_path) if os.path.isfile(summary_path) else None
+              if s is None:
+                  problems.append("failsafe-reports/failsafe-summary.xml is missing or unreadable")
+              elif s.tag != "failsafe-summary":
+                  problems.append("failsafe-summary.xml is not a failsafe summary")
+              else:
+                  num = {}
+                  for k in ("completed", "errors", "failures", "skipped"):
+                      e = s.find(k)
+                      try:
+                          num[k] = int((e.text or "").strip()) if e is not None else None
+                      except ValueError:
+                          num[k] = None
+                      need(num[k] is not None and num[k] >= 0, f"failsafe-summary.xml has no valid <{k}>")
+                  need(s.get("timeout") == "false", "failsafe-summary.xml does not say timeout=\"false\"")
+                  fm = s.find("failureMessage")
+                  nil = fm is not None and fm.get("{http://www.w3.org/2001/XMLSchema-instance}nil") == "true"
+                  need(fm is None or nil or not (fm.text or "").strip(), "failsafe-summary.xml holds a failureMessage (the integration tests did not finish normally)")
+                  if None not in num.values():
+                      need(num["completed"] > 0, "failsafe-summary.xml: completed is 0")
+                      need(num["completed"] == fs.get("tests"),
+                           f"failsafe-summary.xml: completed {num['completed']} is not the reports' {fs.get('tests')} tests")
+                      need(num["failures"] + num["errors"] == fs.get("failures", 0) + fs.get("errors", 0),
+                           "failsafe-summary.xml's failures and errors differ from the reports'")
+                  print(f"failsafe-summary.xml: completed {num.get('completed')}, failures {num.get('failures')}, errors {num.get('errors')}, "
+                        f"skipped {num.get('skipped')}, timeout {one_line(s.get('timeout'))}.\n")
+              failed_it = failed.get("failsafe-reports", [])
+              simple = {c.rsplit(".", 1)[-1] for c in failed_it}
+              missing = sorted(simple - named)
+              need(not missing, "classes with a failure or error that are not named in backend_classes: " + ", ".join(missing))
+              if backend_conclusion == "failure":
+                  need(bool(failed_it), "the backend job failed, but no test report holds a failure or error: it failed for another reason")
+              else:
+                  need(not failed_it, "the backend job succeeded, but test reports hold failures or errors")
+              print("| Reports | Files | tests (attributes) | testcase elements | failures | errors | skipped |\n|---|---|---|---|---|---|---|")
+              for folder, t in totals.items():
+                  print(f"| {folder} | {t['reports']} | {t['tests']} | {t['testcases']} | {t['failures']} | {t['errors']} | {t['skipped']} |")
+              print("\nClasses with a failure or error: " + (", ".join(sorted(failed_it + failed.get("surefire-reports", []))) or "none") + ".")
+              finish("The test reports: accepted (every unit test passed, the integration tests all ran, every failed class is named).")
+          PYEOF
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$EARLIER_RUN_ID" > "$work/run.json" \
+            || refuse "Run $EARLIER_RUN_ID could not be read in this repository."
+          # Latest attempt only; every page.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$EARLIER_RUN_ID/jobs?filter=latest&per_page=100" \
+            > "$work/jobs.json" || refuse "The jobs of run $EARLIER_RUN_ID could not be read."
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$EARLIER_RUN_ID/artifacts?name=backend-test-reports&per_page=100" \
+            > "$work/artifacts.json" || refuse "The artifacts of run $EARLIER_RUN_ID could not be read."
+          python3 -I "$work/check.py" record "$work" >> "$GITHUB_STEP_SUMMARY"
+          artifact_id="$(cat "$work/artifact-id")"
+          [[ "$artifact_id" =~ ^[1-9][0-9]{0,19}$ ]] || refuse "The artifact's id is not a number."
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$work/reports.zip" \
+            || refuse "The backend-test-reports artifact of run $EARLIER_RUN_ID could not be downloaded."
+          python3 -I "$work/check.py" reports "$work" >> "$GITHUB_STEP_SUMMARY"
+
+  hooks:
+    name: claude hooks (guard + formatter tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - run: bash .claude/hooks/tests/run-guard-tests.sh
+      - run: node .claude/hooks/tests/spotless-regex.test.js
+
+  frontend:
+    name: "${{ inputs.scope == 'after-test-repair' && 'frontend (PARTIAL: build only)' || 'frontend (typecheck, lint, test, build)' }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      # Partial form only. Fixed text: no input is written here (the backend job checks the inputs and names the run).
+      - name: "PARTIAL: say what this job does not run"
+        if: ${{ inputs.scope == 'after-test-repair' }}
+        working-directory: .
+        run: |
+          {
+            echo "## PARTIAL run after a test repair: frontend job"
+            echo ""
+            echo "Not run in this job: typecheck, lint, format check, the Vitest suite and its coverage report."
+            echo "Run here: npm ci, npm run build (which runs tsc -b and the built-CSS check) and the frontend-dist upload for the e2e job."
+            echo "The full run this completes is named in the backend job's summary. That run passed these checks, and this run's guard there allows no change outside backend tests, documents and this workflow."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@v7
+
+      - name: Set up Node (version from frontend/.nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+      - run: npm run typecheck
+        if: ${{ inputs.scope != 'after-test-repair' }}
+      - run: npm run lint
+        if: ${{ inputs.scope != 'after-test-repair' }}
+      - run: npm run format:check
+        if: ${{ inputs.scope != 'after-test-repair' }}
+
+      # The runner has 2 vCPUs and Vitest's run-mode default is CPUs - 1, so the 128 files ran one after
+      # another in one worker (run 48828370527, 11 Dec 2026: 15.7 min). Two workers; isolation per file and
+      # coverage unchanged (`npm test` is `vitest run --coverage`).
+      - name: Unit + component tests with coverage
+        if: ${{ inputs.scope != 'after-test-repair' }}
+        run: npm test -- --maxWorkers=2
+
+      - name: Check coverage report exists
+        if: ${{ inputs.scope != 'after-test-repair' }}
+        run: test -s coverage/index.html
+
+      - run: npm run build
+
+      # The e2e job serves this build instead of building the frontend again.
+      - name: Upload the production build (for the e2e job)
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-dist
+          path: frontend/dist/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload coverage report
+        if: ${{ always() && inputs.scope != 'after-test-repair' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-coverage
+          path: frontend/coverage/
+          if-no-files-found: error
+          retention-days: 14
+
+  backend:
+    name: "${{ inputs.scope == 'after-test-repair' && 'backend (PARTIAL: named test classes only)' || 'backend (./mvnw verify)' }}"
+    runs-on: ubuntu-latest
+    # The suite grew with S2.15 (larger seeds, more integration tests): about 24 min before, over 30 after;
+    # 40.7 min on 11 Dec 2026 (run 48828370527), so the limit was raised from 50 to 60.
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      # Partial form only, and first: check the inputs against strict patterns (the script writes none of them before it
+      # passes; the runner itself shows the step's environment), then write into the summary which full run this
+      # completes and what this run does not run.
+      - name: "PARTIAL: check the inputs and say what this run does not run"
+        if: ${{ inputs.scope == 'after-test-repair' }}
+        working-directory: .
+        env:
+          BACKEND_CLASSES: ${{ inputs.backend_classes }}
+          EARLIER_RUN_ID: ${{ inputs.earlier_run_id }}
+          EARLIER_COMMIT: ${{ inputs.earlier_commit }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$EARLIER_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]] || fail "earlier_run_id is required: the number of the full run this run completes."
+          [[ "$EARLIER_COMMIT" =~ ^[0-9a-f]{40}$ ]] || fail "earlier_commit is required: that full run's commit id, all 40 characters, lower case."
+          [ "${#BACKEND_CLASSES}" -le 2000 ] || fail "backend_classes is too long."
+          [[ "$BACKEND_CLASSES" =~ ^[A-Z][A-Za-z0-9]*(,[A-Z][A-Za-z0-9]*)*$ ]] \
+            || fail "backend_classes is required: simple class names (a capital letter, then letters and digits) separated by commas, no spaces, no wildcards, no methods."
+          {
+            echo "## PARTIAL run after a test repair: NOT a full run"
+            echo ""
+            echo "Completes full run **$EARLIER_RUN_ID** (commit \`$EARLIER_COMMIT\`). The partial-baseline job checks that run against GitHub's own record; see its summary."
+            echo ""
+            echo "Backend test classes named: $(printf '%s' "$BACKEND_CLASSES" | sed 's/,/, /g'); plus OpenApiSpecExportIT (the drift job needs its export)."
+            echo ""
+            echo "Not run in this run:"
+            echo "- backend: every unit and integration test class not named above, and the coverage report and its upload;"
+            echo "- frontend: typecheck, lint, format check, the Vitest suite and its coverage report."
+            echo ""
+            echo "Run as in a full run: the hooks job, Spotless, the compilation of all main and test sources, the packaged jar, the api-client-drift job and the whole e2e job."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@v7
+
+      # Partial form only: nothing but tests, documents, reviews, reports and this workflow may differ from the earlier
+      # full run's commit, so the program the full run tested is the program here. The checkout is one commit deep, so
+      # the earlier commit is fetched by its id, one commit deep as well (a diff of two commits needs only their trees).
+      # --no-renames: a file moved out of the application's sources shows as its deletion, which the guard refuses.
+      - name: "PARTIAL: fail unless only tests, documents and this workflow changed since the earlier full run"
+        if: ${{ inputs.scope == 'after-test-repair' }}
+        working-directory: .
+        env:
+          BACKEND_CLASSES: ${{ inputs.backend_classes }}
+          EARLIER_COMMIT: ${{ inputs.earlier_commit }}
+        run: |
+          set -euo pipefail
+          [[ "$EARLIER_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::earlier_commit is not a 40-character commit id."; exit 1; }
+          git fetch --no-tags --depth=1 origin "$EARLIER_COMMIT"
+          git cat-file -e "${EARLIER_COMMIT}^{commit}"
+          # The earlier run ran this workflow as it was at its commit (partial-baseline accepts only push and
+          # workflow_dispatch runs). That version must be this one, or an earlier one listed here whose full form was
+          # proven identical to this file's (the same jobs, steps and commands), so that a run of a version with fewer
+          # checks cannot count as full. A reviewed commit that changes this file adds the previous version's blob id
+          # here only if the full form stays identical; otherwise runs of the previous version are no longer baselines.
+          #   fc135c698cda1eafca3abc9617bdb6b756d42724: the version at 0b47e692, before the reduced form was added.
+          accepted_versions="fc135c698cda1eafca3abc9617bdb6b756d42724"
+          earlier_version="$(git rev-parse "${EARLIER_COMMIT}:.github/workflows/ci.yml")"
+          this_version="$(git rev-parse "HEAD:.github/workflows/ci.yml")"
+          if [ "$earlier_version" != "$this_version" ] && ! printf '%s\n' $accepted_versions | grep -q -x -F -e "$earlier_version"; then
+            echo "::error::The earlier run ran another version of .github/workflows/ci.yml ($earlier_version), not this one and not one listed as having the same full form. Run the full suite instead."
+            exit 1
+          fi
+          echo "Workflow version of the earlier run: $earlier_version ($([ "$earlier_version" = "$this_version" ] && echo 'this file' || echo 'listed as the same full form'))." >> "$GITHUB_STEP_SUMMARY"
+          changed="$(git diff --no-renames --name-only "$EARLIER_COMMIT" HEAD)"
+          allowed='^(backend/src/test/.+|\.github/workflows/ci\.yml|[^/]+\.md|\.reviews/.+|reports/.+)$'
+          refused="$(printf '%s\n' "$changed" | grep -v -E -e "$allowed" -e '^$' || true)"
+          {
+            echo "### Files changed since the earlier full run's commit"
+            echo ""
+            if [ -z "$changed" ]; then echo "None."; else printf '%s\n' "$changed" | sed 's/^/- /'; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$refused" ]; then
+            echo "::error::Files outside backend/src/test/, .reviews/, reports/, root *.md and this workflow changed since the earlier full run. Run the full suite instead."
+            printf '%s\n' "$refused" | sed 's/^/  not allowed: /'
+            exit 1
+          fi
+          # A changed test file that is not a named class (a shared helper, a resource, another test) may change classes
+          # this run does not re-run: said in the log and the summary, for the reader to weigh.
+          unnamed=""
+          while IFS= read -r f; do
+            case "$f" in
+              backend/src/test/*)
+                base="$(basename "$f")"; base="${base%.java}"
+                case ",$BACKEND_CLASSES," in *",$base,"*) ;; *) unnamed="$unnamed$f"$'\n' ;; esac
+                ;;
+            esac
+          done <<< "$changed"
+          if [ -n "$unnamed" ]; then
+            echo "::warning::Changed test files that are not among the named classes; classes that use them are not re-run here."
+            {
+              echo ""
+              echo "**Warning:** changed test files that are not among the named classes (classes that use them are not re-run here):"
+              printf '%s' "$unnamed" | sed 's/^/- /'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      # Formatting first, so a formatting slip fails in seconds rather than after the whole suite; verify then
+      # skips the pom's spotless-check execution (spotless.check.skip), so the check still runs exactly once.
+      - name: Formatting, then unit + integration tests and coverage
+        if: ${{ inputs.scope != 'after-test-repair' }}
+        run: ./mvnw -B -ntp spotless:check && ./mvnw -B -ntp verify -Dspotless.check.skip=true
+
+      # Partial form: the same two commands, restricted to the named classes. Names ending in IT go to Failsafe
+      # (it.test), all others to Surefire (test), so no class runs in the wrong plugin. OpenApiSpecExportIT always runs:
+      # it writes target/openapi/openapi.json for the drift job. With no unit class named, Surefire gets a name that
+      # matches nothing and is told not to fail for it; every named class is then checked by the step after this.
+      # verify still compiles all main and test sources and packages the jar.
+      - name: "PARTIAL: formatting, then only the named test classes, and the jar"
+        id: partial-tests
+        if: ${{ inputs.scope == 'after-test-repair' }}
+        env:
+          BACKEND_CLASSES: ${{ inputs.backend_classes }}
+        run: |
+          set -euo pipefail
+          [[ "$BACKEND_CLASSES" =~ ^[A-Z][A-Za-z0-9]*(,[A-Z][A-Za-z0-9]*)*$ ]] || { echo "::error::backend_classes is not a list of class names."; exit 1; }
+          unit=""
+          it="OpenApiSpecExportIT"
+          IFS=',' read -r -a names <<< "$BACKEND_CLASSES"
+          for n in "${names[@]}"; do
+            case "$n" in
+              OpenApiSpecExportIT) ;;
+              *IT) it="$it,$n" ;;
+              *) unit="${unit:+$unit,}$n" ;;
+            esac
+          done
+          if [ -n "$unit" ]; then
+            unit_args=("-Dtest=$unit")
+          else
+            unit_args=("-Dtest=NoUnitTestClassIsNamedInThisPartialRun" "-Dsurefire.failIfNoSpecifiedTests=false")
+          fi
+          echo "Surefire: ${unit:-(none)}; Failsafe: $it"
+          ./mvnw -B -ntp spotless:check
+          ./mvnw -B -ntp verify -Dspotless.check.skip=true "${unit_args[@]}" "-Dit.test=$it"
+
+      # A name that matches no class must fail the job: every named class (and OpenApiSpecExportIT) must have its own
+      # report, in the plugin its name belongs to, with at least one test that ran (not skipped). Runs after a test
+      # failure too, so a wrong name is reported either way.
+      - name: "PARTIAL: fail unless every named class ran at least one test"
+        if: ${{ !cancelled() && inputs.scope == 'after-test-repair' && steps.partial-tests.outcome != 'skipped' }}
+        env:
+          BACKEND_CLASSES: ${{ inputs.backend_classes }}
+        run: |
+          set -uo pipefail
+          shopt -s nullglob
+          [[ "$BACKEND_CLASSES" =~ ^[A-Z][A-Za-z0-9]*(,[A-Z][A-Za-z0-9]*)*$ ]] || { echo "::error::backend_classes is not a list of class names."; exit 1; }
+          bad=0
+          {
+            echo "### Named test classes"
+            echo ""
+            echo "| Class | Plugin | Tests run (not skipped) |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          IFS=',' read -r -a names <<< "$BACKEND_CLASSES,OpenApiSpecExportIT"
+          for n in "${names[@]}"; do
+            case "$n" in *IT) plugin=failsafe ;; *) plugin=surefire ;; esac
+            # Reports are named TEST-<package>.<Class>.xml (every test class is in a package); nested classes have their own.
+            files=("target/$plugin-reports/TEST-"*".$n.xml")
+            ran=0
+            for f in "${files[@]}"; do
+              head="$(grep -o -m1 '<testsuite [^>]*' "$f" || true)"
+              t="$(printf '%s' "$head" | grep -o ' tests="[0-9]*"' | grep -o '[0-9][0-9]*' || true)"
+              s="$(printf '%s' "$head" | grep -o ' skipped="[0-9]*"' | grep -o '[0-9][0-9]*' || true)"
+              ran=$((ran + ${t:-0} - ${s:-0}))
+            done
+            if [ "${#files[@]}" -eq 0 ]; then
+              echo "::error::No $plugin report for $n: the name matches no test class, or the tests never started (see the step before)."
+              echo "| $n | $plugin | no report |" >> "$GITHUB_STEP_SUMMARY"
+              bad=1
+            elif [ "$ran" -le 0 ]; then
+              echo "::error::$n ran no test (none found, or all skipped)."
+              echo "| $n | $plugin | 0 |" >> "$GITHUB_STEP_SUMMARY"
+              bad=1
+            else
+              echo "$n: $ran test(s) ran ($plugin)"
+              echo "| $n | $plugin | $ran |" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          exit "$bad"
+
+      - name: Check coverage report exists
+        if: ${{ inputs.scope != 'after-test-repair' }}
+        run: test -s target/site/jacoco/index.html
+
+      # The repackaged executable jar that PackagedJarIT checked; the e2e job runs it instead of packaging again.
+      - name: Upload the packaged jar (for the e2e job)
+        uses: actions/upload-artifact@v7
+        with:
+          name: backend-jar
+          path: backend/target/lab-platform-*.jar
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload coverage report
+        if: ${{ always() && inputs.scope != 'after-test-repair' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: backend-coverage
+          path: backend/target/site/jacoco/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload OpenAPI description (for the client drift check)
+        uses: actions/upload-artifact@v7
+        with:
+          name: openapi-spec
+          path: backend/target/openapi/openapi.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: backend-test-reports
+          path: |
+            backend/target/surefire-reports/
+            backend/target/failsafe-reports/
+          if-no-files-found: warn
+          retention-days: 14
+
+  api-client-drift:
+    name: api client matches backend (schema.d.ts)
+    needs: backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Node (version from frontend/.nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+
+      - name: Download the OpenAPI description exported by the backend tests
+        uses: actions/download-artifact@v7
+        with:
+          name: openapi-spec
+          path: backend/target/openapi
+
+      - name: Regenerate the typed client and fail if it differs from the committed one
+        run: |
+          npm run gen:api
+          git diff --exit-code -- src/api/schema.d.ts || { echo "::error::src/api/schema.d.ts is out of date. Run 'npm run gen:api' after the backend tests and commit the result."; exit 1; }
+
+  # S1.15: the packaged backend on a disposable PostgreSQL, seeded with synthetic data, behind the production build.
+  # Every credential below is fake and only valid on this throwaway runner; no developer .env exists here.
+  e2e:
+    name: e2e (Playwright on the seeded stack)
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    # About 15 min for the shared suite, plus about 5 for the demo story's own fresh seed (S3.7).
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: labplatform
+          POSTGRES_USER: labplatform
+          POSTGRES_PASSWORD: fake-ci-only-db-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U labplatform -d labplatform"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Profile ci has no configuration file of its own: application.yaml keeps Docker Compose support off and never
+      # reads .env, and Spring Boot takes the datasource from these variables.
+      SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/labplatform
+      SPRING_DATASOURCE_USERNAME: labplatform
+      SPRING_DATASOURCE_PASSWORD: fake-ci-only-db-password
+      JWT_SECRET: fake-ci-only-jwt-secret-0123456789abcdef
+      SEED_USER_PASSWORD: fake-ci-only-seed-password
+      SERVER_PORT: "8080"
+      BACKEND_URL: http://localhost:8080
+      API_PROXY_TARGET: http://localhost:8080
+      PREVIEW_PORT: "5173"
+      E2E_BASE_URL: http://localhost:5173
+      E2E_PASSWORD: fake-ci-only-seed-password
+      # The CI stack is throwaway (seeded in this job), so the specs that write resistant cultures at real
+      # facilities run here (S3b.11 code review). Never set this against the demo or rehearsal database.
+      E2E_ALLOW_REAL_FACILITY_WRITES: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      # The last day of the seeded data is the run's own Guyana day (S2.8a review): the dashboard's preset ranges
+      # end on the server's today, so they always cover seeded days. results.spec.ts holds the browser's clock on
+      # this day; dashboard.spec.ts refuses any other anchor.
+      - name: Set the seed anchor to today in Guyana
+        run: echo "E2E_SEED_ANCHOR=$(TZ=America/Guyana date +%F)" >> "$GITHUB_ENV"
+
+      # Only the JDK to run the jar: Maven does not run in this job.
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Node (version from frontend/.nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # The jar the backend job built and verified (PackagedJarIT); the only file in backend/target here.
+      - name: Download the packaged backend from the backend job
+        id: jar
+        uses: actions/download-artifact@v7
+        with:
+          name: backend-jar
+          path: backend/target
+
+      - name: Start the backend (profile ci, synthetic seed)
+        working-directory: backend
+        run: |
+          nohup java -jar target/*.jar \
+            --spring.profiles.active=ci \
+            --labplatform.seed.enabled=true \
+            --labplatform.seed.anchor="$E2E_SEED_ANCHOR" \
+            > ../backend.log 2>&1 &
+          echo $! > "$RUNNER_TEMP/backend.pid"
+
+      # The wait (readiness, seed, statistics, every seeded sign-in) is a script, as the demo story's own
+      # stack below waits the same way.
+      - name: Wait for readiness UP, the seed and the statistics, then sign in with each seeded role
+        timeout-minutes: 8
+        run: bash .github/scripts/wait-for-seeded-backend.sh backend.log "$RUNNER_TEMP/backend.pid"
+
+      # Dependencies for vite preview and Playwright; the build itself is the frontend job's.
+      - name: Install the frontend's dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Download the production build from the frontend job
+        id: dist
+        uses: actions/download-artifact@v7
+        with:
+          name: frontend-dist
+          path: frontend/dist
+
+      - name: Serve the build with vite preview (proxies /api to the backend)
+        working-directory: frontend
+        run: |
+          nohup npx vite preview --port "$PREVIEW_PORT" --strictPort > "$RUNNER_TEMP/vite-preview.log" 2>&1 &
+
+      - name: Wait for the frontend
+        timeout-minutes: 2
+        run: |
+          deadline=$((SECONDS + 60))
+          while :; do
+            left=$((deadline - SECONDS))
+            if [ "$left" -le 0 ]; then
+              echo "::error::vite preview did not answer HTTP 200 within 60 s."
+              cat "$RUNNER_TEMP/vite-preview.log" || true
+              exit 1
+            fi
+            limit=$((left < 5 ? left : 5))
+            status=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout "$limit" --max-time "$limit" "$E2E_BASE_URL/" || true)
+            if [ "$status" = "200" ]; then
+              break
+            fi
+            left=$((deadline - SECONDS))
+            if [ "$left" -gt 0 ]; then sleep $((left < 2 ? left : 2)); fi
+          done
+
+      - name: Install Chromium for Playwright
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      # Correctness only: performance gates run on the demo laptop, never on shared runners (D26, S2.11).
+      # The demo story (@story, S3.7) asserts an untouched seed, so it runs apart, on its own seed below.
+      - name: Run the Playwright suite
+        working-directory: frontend
+        run: npx playwright test --grep-invert "@perf|@story"
+
+      # S3.7: the demo story starts by asserting that nothing of the story exists yet (no notification,
+      # acknowledgement or corrective action), so it needs a database no other spec has written to. The
+      # backend is stopped, the database recreated empty, and the backend started again with a fresh
+      # seed. The anchor follows the plan's "Data on the day": today in Guyana when the backend starts at
+      # or after 11:30 Guyana time (the normal case: every seeded QC run of the day is earlier than the
+      # story's), yesterday before then (the early case). The vite preview keeps running: it proxies to
+      # the same port.
+      - name: Stop the backend and recreate the database for the demo story
+        timeout-minutes: 2
+        run: |
+          pid=$(cat "$RUNNER_TEMP/backend.pid")
+          kill "$pid"
+          for _ in $(seq 1 60); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+          if kill -0 "$pid" 2>/dev/null; then
+            echo "::error::The backend did not stop within 60 s."
+            exit 1
+          fi
+          docker exec "${{ job.services.postgres.id }}" psql -v ON_ERROR_STOP=1 -U labplatform -d postgres \
+            -c 'DROP DATABASE labplatform WITH (FORCE)' -c 'CREATE DATABASE labplatform'
+          if [ "$(TZ=America/Guyana date +%H%M)" -ge 1130 ]; then
+            anchor=$(TZ=America/Guyana date +%F)
+          else
+            anchor=$(TZ=America/Guyana date -d yesterday +%F)
+          fi
+          echo "Demo story seed anchor: $anchor"
+          echo "STORY_SEED_ANCHOR=$anchor" >> "$GITHUB_ENV"
+
+      - name: Start the backend again with a fresh seed for the demo story
+        working-directory: backend
+        run: |
+          nohup java -jar target/*.jar \
+            --spring.profiles.active=ci \
+            --labplatform.seed.enabled=true \
+            --labplatform.seed.anchor="$STORY_SEED_ANCHOR" \
+            > ../backend-story.log 2>&1 &
+          echo $! > "$RUNNER_TEMP/backend.pid"
+
+      - name: Wait for the demo story's backend to be ready
+        timeout-minutes: 8
+        run: bash .github/scripts/wait-for-seeded-backend.sh backend-story.log "$RUNNER_TEMP/backend.pid"
+
+      # Only this file is loaded (the other specs refuse an anchor other than today). It writes no culture
+      # at a real facility, so the flag that allows that is cleared for this step (S3.7, D88).
+      - name: Run the demo story on its own seed (S3.7)
+        working-directory: frontend
+        env:
+          E2E_SEED_ANCHOR: ${{ env.STORY_SEED_ANCHOR }}
+          E2E_ALLOW_REAL_FACILITY_WRITES: ""
+        run: npx playwright test demo-story.spec.ts --grep @story --retries=0
+
+      # The jar and the build are kept one day. Re-running only this job later than that finds them gone, and the
+      # jobs that made them are not run again: the whole run must be re-run.
+      - name: Say how to recover when a build artifact of this run is no longer stored
+        if: ${{ failure() && (steps.jar.outcome == 'failure' || steps.dist.outcome == 'failure') }}
+        run: echo "::error::The backend jar or the frontend build made by this run's other jobs could not be downloaded (they are kept one day). Re-run ALL jobs of this run, not only the failed ones."
+
+      - name: Upload Playwright report, traces and backend log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-artifacts
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/
+            backend.log
+            backend-story.log
+          if-no-files-found: warn
+          retention-days: 7
