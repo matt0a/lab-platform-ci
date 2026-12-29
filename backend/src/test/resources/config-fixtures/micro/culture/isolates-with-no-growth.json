@@ -1,0 +1,10 @@
+{
+  "specimen": "BLOOD",
+  "category": "NO_GROWTH",
+  "isolates": [
+    {
+      "organism": "ESCHERICHIA_COLI",
+      "screen_complete": false
+    }
+  ]
+}
