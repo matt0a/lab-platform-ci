@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "x-illustrative": "Illustrative layout (Decision D12) until the Haem/Chem questionnaire answers are confirmed.",
+  "layout": [
+    { "type": "section", "title": "Result", "fields": ["value"] },
+    { "type": "section", "title": "Notes", "fields": ["comment"] }
+  ],
+  "widgets": { "value": "number", "comment": "textarea" }
+}

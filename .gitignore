@@ -1,0 +1,48 @@
+# Secrets: never commit
+.env
+.env.*
+secrets/
+
+# Claude / Codex working files
+.verification/
+.reviews/tmp/
+.claude/settings.local.json
+# Temporary git worktrees used by parallel coding agents (merged into main, then removed)
+.claude/worktrees/
+
+# Build output
+coverage/
+node_modules/
+target/
+dist/
+playwright-report/
+test-results/
+blob-report/
+
+# IDE / OS
+.idea/
+*.iws
+.DS_Store
+Thumbs.db
+
+# Department questionnaires (reference only, never committed)
+questionaires/
+
+# Real lab data must never be committed (CLAUDE.md section 9; synthetic data only until hosting
+# approval and the DPIA). Spreadsheets and database files under docs/ stay local.
+docs/**/*.xlsx
+docs/**/*.xls
+docs/**/*.xlsm
+docs/**/*.csv
+docs/**/*.accdb
+docs/**/*.mdb
+docs/**/*.db
+docs/**/*.sqlite
+# De-identified copies and reference files derived from real data stay local (D53).
+docs/deidentified/
+
+# Department questionnaire answers (local reference only; may name staff)
+/*[Aa]nswers*/
+
+# Playwright MCP browser artefacts (downloads, snapshots, logs)
+.playwright-mcp/

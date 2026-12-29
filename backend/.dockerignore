@@ -1,0 +1,4 @@
+# The build context of backend/Dockerfile (plan M2.2) is the packaged jar alone: no sources, no configuration
+# files, no .env, no secrets directory, no test output. Build the jar first: ./mvnw -B -ntp -DskipTests package
+**
+!target/lab-platform-*.jar

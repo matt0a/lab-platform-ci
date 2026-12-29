@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nphrl:serology/hiv_screen/v1",
+  "x-illustrative": "Illustrative values (Decision D12): result codes, methods and the kit-lot format are placeholders until the Serology questionnaire answers are confirmed. Not NPHRL's SOP or national HIV testing algorithm.",
+  "title": "HIV screen",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["result", "method", "kit_lot"],
+  "properties": {
+    "result": {
+      "type": "string",
+      "title": "Result",
+      "description": "Screening result from the kit insert. Reactive and indeterminate results follow the confirmatory testing procedure.",
+      "enum": ["REACTIVE", "NON_REACTIVE", "INDETERMINATE"],
+      "x-enum-labels": {
+        "REACTIVE": "Reactive",
+        "NON_REACTIVE": "Non-reactive",
+        "INDETERMINATE": "Indeterminate"
+      }
+    },
+    "method": {
+      "type": "string",
+      "title": "Method",
+      "enum": ["RDT", "ELISA"],
+      "x-enum-labels": { "RDT": "Rapid diagnostic test", "ELISA": "ELISA (antigen/antibody)" }
+    },
+    "kit_lot": {
+      "type": "string",
+      "title": "Kit lot number",
+      "pattern": "^[A-Z0-9-]{3,20}$",
+      "maxLength": 20
+    },
+    "comment": {
+      "type": "string",
+      "title": "Comment",
+      "description": "Technical notes only. Do not enter patient names or contact details.",
+      "maxLength": 500
+    }
+  }
+}
