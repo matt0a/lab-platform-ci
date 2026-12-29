@@ -1,0 +1,6 @@
+# Profile "ci": the CI pipeline's throwaway database and the tests' application starts. Only the identity mode is set
+# here (main-application plan M3.9); everything else comes from application.yaml and the pipeline. Local sign-in
+# (passwords checked by the application against the synthetic seed users) is allowed only in dev, demo, ci and test.
+labplatform:
+  identity:
+    mode: local

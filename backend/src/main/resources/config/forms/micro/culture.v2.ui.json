@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "x-illustrative": "Illustrative layout (Decision D12) until the head of Microbiology confirms the culture form.",
+  "layout": [
+    { "type": "section", "title": "Specimen", "fields": ["specimen", "specimen_other"] },
+    { "type": "section", "title": "Culture result", "fields": ["category"] },
+    { "type": "section", "title": "Isolates", "fields": ["isolates"] }
+  ],
+  "widgets": { "specimen": "radio", "specimen_other": "select", "category": "radio" }
+}

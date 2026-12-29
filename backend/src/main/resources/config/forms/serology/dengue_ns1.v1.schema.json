@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nphrl:serology/dengue_ns1/v1",
+  "x-illustrative": "Illustrative values (Decision D12): result codes, methods, the ELISA index rule, the kit-lot format and the ranges are placeholders until the Serology questionnaire answers are confirmed. Not NPHRL's SOP.",
+  "title": "Dengue NS1 antigen",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["result", "method", "kit_lot"],
+  "properties": {
+    "result": {
+      "type": "string",
+      "title": "Result",
+      "description": "Interpretation from the kit insert.",
+      "enum": ["POS", "NEG", "EQV"],
+      "x-enum-labels": { "POS": "Positive", "NEG": "Negative", "EQV": "Equivocal" }
+    },
+    "method": {
+      "type": "string",
+      "title": "Method",
+      "enum": ["ELISA", "RDT"],
+      "x-enum-labels": { "ELISA": "ELISA", "RDT": "Rapid diagnostic test" }
+    },
+    "index_value": {
+      "type": "number",
+      "title": "Index value (ratio)",
+      "description": "Sample OD divided by the cut-off. ELISA only.",
+      "minimum": 0,
+      "maximum": 50,
+      "x-unit": "ratio",
+      "x-decimals": 2
+    },
+    "kit_lot": {
+      "type": "string",
+      "title": "Kit lot number",
+      "pattern": "^[A-Z0-9-]{3,20}$",
+      "maxLength": 20
+    },
+    "days_since_onset": {
+      "type": "integer",
+      "title": "Days since symptom onset",
+      "description": "From the request form, if recorded.",
+      "minimum": 0,
+      "maximum": 60
+    },
+    "comment": {
+      "type": "string",
+      "title": "Comment",
+      "description": "Technical notes only. Do not enter patient names or contact details.",
+      "maxLength": 500
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "method": { "const": "ELISA" } }, "required": ["method"] },
+      "then": { "properties": { "index_value": true }, "required": ["index_value"] }
+    }
+  ]
+}
