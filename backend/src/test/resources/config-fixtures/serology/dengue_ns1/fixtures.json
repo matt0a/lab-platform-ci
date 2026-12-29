@@ -1,0 +1,106 @@
+{
+  "x-illustrative": "Synthetic fixture documents; values are illustrative (Decision D12).",
+  "note": "Shared backend/frontend fixtures. 'path' is the JSON Pointer of the failing field (for 'required' and 'additionalProperties' the missing or extra property itself); 'keyword' is the JSON Schema keyword that failed (Ajv names a false subschema 'false schema'). Every invalid fixture lists all field errors expected.",
+  "department": "serology",
+  "test": "dengue_ns1",
+  "formSchema": "forms/serology/dengue_ns1.v1",
+  "fixtures": [
+    {
+      "file": "valid-elisa.json",
+      "valid": true,
+      "description": "ELISA with its index value"
+    },
+    {
+      "file": "valid-rdt.json",
+      "valid": true,
+      "description": "RDT without an index value (the other side of the ELISA rule)"
+    },
+    {
+      "file": "valid-rdt-with-index.json",
+      "valid": true,
+      "description": "v1 does not forbid an index value for RDT (schema copied exactly from the skill example)"
+    },
+    {
+      "file": "valid-all-fields.json",
+      "valid": true,
+      "description": "Every optional field filled"
+    },
+    {
+      "file": "missing-result.json",
+      "valid": false,
+      "description": "Required result missing",
+      "errors": [
+        {
+          "path": "/result",
+          "keyword": "required"
+        }
+      ]
+    },
+    {
+      "file": "elisa-no-index.json",
+      "valid": false,
+      "description": "ELISA without index value (if/then conditional requirement)",
+      "errors": [
+        {
+          "path": "/index_value",
+          "keyword": "required"
+        }
+      ]
+    },
+    {
+      "file": "bad-enum.json",
+      "valid": false,
+      "description": "Unknown result code",
+      "errors": [
+        {
+          "path": "/result",
+          "keyword": "enum"
+        }
+      ]
+    },
+    {
+      "file": "out-of-range.json",
+      "valid": false,
+      "description": "Index value above the plausible maximum",
+      "errors": [
+        {
+          "path": "/index_value",
+          "keyword": "maximum"
+        }
+      ]
+    },
+    {
+      "file": "days-out-of-range.json",
+      "valid": false,
+      "description": "Days since onset above the maximum",
+      "errors": [
+        {
+          "path": "/days_since_onset",
+          "keyword": "maximum"
+        }
+      ]
+    },
+    {
+      "file": "bad-kit-lot.json",
+      "valid": false,
+      "description": "Kit lot does not match the pattern",
+      "errors": [
+        {
+          "path": "/kit_lot",
+          "keyword": "pattern"
+        }
+      ]
+    },
+    {
+      "file": "extra-field.json",
+      "valid": false,
+      "description": "Property not in the schema",
+      "errors": [
+        {
+          "path": "/patient_name",
+          "keyword": "additionalProperties"
+        }
+      ]
+    }
+  ]
+}
