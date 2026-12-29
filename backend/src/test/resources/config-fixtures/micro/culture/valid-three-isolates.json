@@ -1,0 +1,28 @@
+{
+  "specimen": "URINE",
+  "category": "ORGANISM_ISOLATED",
+  "isolates": [
+    {
+      "organism": "ESCHERICHIA_COLI",
+      "screen_complete": true,
+      "phenotypes": [
+        "ESBL"
+      ]
+    },
+    {
+      "organism": "STAPHYLOCOCCUS_AUREUS",
+      "screen_complete": true,
+      "phenotypes": [
+        "MRSA",
+        "ICR"
+      ]
+    },
+    {
+      "organism": "ENTEROCOCCUS_FAECIUM",
+      "screen_complete": true,
+      "phenotypes": [
+        "VRE"
+      ]
+    }
+  ]
+}

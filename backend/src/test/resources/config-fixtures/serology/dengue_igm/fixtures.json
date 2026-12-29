@@ -1,0 +1,150 @@
+{
+  "x-illustrative": "Synthetic fixture documents; values are illustrative (Decision D12).",
+  "note": "Shared backend/frontend fixtures. 'path' is the JSON Pointer of the failing field (for 'required' and 'additionalProperties' the missing or extra property itself); 'keyword' is the JSON Schema keyword that failed (Ajv names a false subschema 'false schema'). Every invalid fixture lists all field errors expected.",
+  "department": "serology",
+  "test": "dengue_igm",
+  "formSchema": "forms/serology/dengue_igm.v1",
+  "fixtures": [
+    {
+      "file": "valid-positive.json",
+      "valid": true,
+      "description": "Positive with its OD"
+    },
+    {
+      "file": "valid-negative-with-comment.json",
+      "valid": true,
+      "description": "Negative with its OD and a technical comment"
+    },
+    {
+      "file": "valid-od-minimum.json",
+      "valid": true,
+      "description": "OD at the lowest plausible reading"
+    },
+    {
+      "file": "valid-od-maximum.json",
+      "valid": true,
+      "description": "OD at the highest plausible reading"
+    },
+    {
+      "file": "missing-result.json",
+      "valid": false,
+      "description": "Required result missing",
+      "errors": [
+        {
+          "path": "/result",
+          "keyword": "required"
+        }
+      ]
+    },
+    {
+      "file": "missing-od.json",
+      "valid": false,
+      "description": "Required OD missing (always recorded)",
+      "errors": [
+        {
+          "path": "/od_value",
+          "keyword": "required"
+        }
+      ]
+    },
+    {
+      "file": "missing-kit-lot.json",
+      "valid": false,
+      "description": "Required kit lot missing",
+      "errors": [
+        {
+          "path": "/kit_lot",
+          "keyword": "required"
+        }
+      ]
+    },
+    {
+      "file": "equivocal.json",
+      "valid": false,
+      "description": "Equivocal is not a result code (repeated, never reported)",
+      "errors": [
+        {
+          "path": "/result",
+          "keyword": "enum"
+        }
+      ]
+    },
+    {
+      "file": "od-out-of-range.json",
+      "valid": false,
+      "description": "OD above the plausible range",
+      "errors": [
+        {
+          "path": "/od_value",
+          "keyword": "maximum"
+        }
+      ]
+    },
+    {
+      "file": "od-negative.json",
+      "valid": false,
+      "description": "OD below zero",
+      "errors": [
+        {
+          "path": "/od_value",
+          "keyword": "minimum"
+        }
+      ]
+    },
+    {
+      "file": "od-not-a-number.json",
+      "valid": false,
+      "description": "OD given as text",
+      "errors": [
+        {
+          "path": "/od_value",
+          "keyword": "type"
+        }
+      ]
+    },
+    {
+      "file": "bad-kit-lot.json",
+      "valid": false,
+      "description": "Kit lot with lower case and a space",
+      "errors": [
+        {
+          "path": "/kit_lot",
+          "keyword": "pattern"
+        }
+      ]
+    },
+    {
+      "file": "comment-too-long.json",
+      "valid": false,
+      "description": "Comment over 500 characters",
+      "errors": [
+        {
+          "path": "/comment",
+          "keyword": "maxLength"
+        }
+      ]
+    },
+    {
+      "file": "extra-field.json",
+      "valid": false,
+      "description": "Property not in the schema",
+      "errors": [
+        {
+          "path": "/patient_name",
+          "keyword": "additionalProperties"
+        }
+      ]
+    },
+    {
+      "file": "ns1-fields.json",
+      "valid": false,
+      "description": "A field of the retired Dengue NS1 form",
+      "errors": [
+        {
+          "path": "/method",
+          "keyword": "additionalProperties"
+        }
+      ]
+    }
+  ]
+}
