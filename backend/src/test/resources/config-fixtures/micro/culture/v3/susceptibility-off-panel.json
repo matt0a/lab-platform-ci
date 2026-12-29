@@ -1,0 +1,14 @@
+{
+  "specimen": "BLOOD",
+  "category": "ORGANISM_ISOLATED",
+  "isolates": [
+    {
+      "organism": "ESCHERICHIA_COLI",
+      "screen_complete": false,
+      "susceptibility": {
+        "CIP": "S",
+        "OXA": "S"
+      }
+    }
+  ]
+}
