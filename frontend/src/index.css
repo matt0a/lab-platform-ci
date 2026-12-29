@@ -1,0 +1,188 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import 'shadcn/tailwind.css';
+@import '@fontsource-variable/public-sans';
+@import './styles/tokens.css';
+
+/*
+ * Light theme only. shadcn components ship `dark:` utilities; scoping the
+ * variant to a `.dark` ancestor (which the app never sets) stops them from
+ * following the operating system's dark-mode preference.
+ */
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * shadcn/ui expects these variable names. Each one points at an NPHRL token
+ * from styles/tokens.css; no shadcn palette values remain.
+ * Name clash: shadcn uses `muted` as a background colour; for us `--muted` is
+ * secondary text (#57606a). Use `bg-subtle` for light grey backgrounds and
+ * `text-muted` / `text-muted-foreground` for secondary text. Never `bg-muted`.
+ */
+:root {
+  --background: var(--surface);
+  --foreground: var(--text);
+  --card: var(--surface);
+  --card-foreground: var(--text);
+  --popover: var(--surface);
+  --popover-foreground: var(--text);
+  --primary-foreground: var(--on-primary);
+  --secondary: var(--surface);
+  --secondary-foreground: var(--text);
+  --muted-foreground: var(--muted);
+  --accent: var(--subtle);
+  --accent-foreground: var(--text);
+  --destructive: var(--error);
+  --input: var(--border-strong);
+  --ring: var(--focus);
+}
+
+/*
+ * Tailwind theme. Default namespaces are reset with `initial` so only our
+ * tokens exist as utilities: no default palettes, no radii above 4px, no
+ * shadows other than the overlay shadow, only weights 400 and 600, and only
+ * the six sizes of our type scale.
+ * `inline` writes `var(--token)` straight into each utility; `reference`
+ * stops Tailwind re-emitting these names (several equal our token names, e.g.
+ * --radius-sm, --font-sans, --text-xl), so tokens.css stays the only place the
+ * runtime variables are declared.
+ */
+@theme inline reference {
+  --color-*: initial;
+  --radius-*: initial;
+  --shadow-*: initial;
+  --inset-shadow-*: initial;
+  --drop-shadow-*: initial;
+  --text-shadow-*: initial;
+  --blur-*: initial;
+  --text-*: initial;
+  --font-*: initial;
+  --font-weight-*: initial;
+
+  /* Our tokens */
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-subtle: var(--primary-subtle);
+  --color-on-primary: var(--on-primary);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-border-subtle: var(--border-subtle);
+  --color-surface: var(--surface);
+  --color-subtle: var(--subtle);
+  --color-focus: var(--focus);
+  --color-success: var(--success);
+  --color-success-bg: var(--success-bg);
+  --color-warning: var(--warning);
+  --color-warning-bg: var(--warning-bg);
+  --color-error: var(--error);
+  --color-error-bg: var(--error-bg);
+  --color-info: var(--info);
+  --color-info-bg: var(--info-bg);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-chart-6: var(--chart-6);
+
+  /* shadcn names, resolved through the aliases above */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  /* Typography */
+  --font-sans: var(--font-sans);
+  --font-heading: var(--font-sans);
+  --font-weight-normal: var(--font-weight-normal);
+  --font-weight-semibold: var(--font-weight-semibold);
+  --text-xs: var(--text-xs);
+  --text-xs--line-height: var(--text-xs--line-height);
+  --text-sm: var(--text-sm);
+  --text-sm--line-height: var(--text-sm--line-height);
+  --text-base: var(--text-base);
+  --text-base--line-height: var(--text-base--line-height);
+  --text-lg: var(--text-lg);
+  --text-lg--line-height: var(--text-lg--line-height);
+  --text-lg--font-weight: var(--font-weight-semibold);
+  --text-xl: var(--text-xl);
+  --text-xl--line-height: var(--text-xl--line-height);
+  --text-xl--font-weight: var(--font-weight-semibold);
+  --text-2xl: var(--text-2xl);
+  --text-2xl--line-height: var(--text-2xl--line-height);
+  --text-2xl--font-weight: var(--font-weight-semibold);
+
+  /* Radius: 2px for badges and inputs, 4px for everything else */
+  --radius-xs: var(--radius-sm);
+  --radius-sm: var(--radius-sm);
+  --radius-md: var(--radius);
+  --radius-lg: var(--radius);
+  --radius-xl: var(--radius);
+  --radius-2xl: var(--radius);
+  --radius-3xl: var(--radius);
+  --radius-4xl: var(--radius);
+
+  /* Shadow: overlays only */
+  --shadow-overlay: var(--shadow-overlay);
+
+  /* Motion */
+  --default-transition-duration: 150ms;
+  --default-transition-timing-function: ease-out;
+}
+
+@layer base {
+  /*
+   * outline-color: the focus colour at rest too. `transition-colors` (Tailwind
+   * v4) includes outline-color, and the focus utilities set it only under
+   * :focus-visible, so the ring used to fade for 150 ms from the text colour
+   * (teal or white) to the focus blue. With the same colour before and after,
+   * nothing transitions. No outline is drawn at rest: its style stays `none`
+   * until a focus rule gives it a width and style.
+   */
+  * {
+    border-color: var(--border);
+    outline-color: var(--focus);
+  }
+
+  html {
+    font-family: var(--font-sans);
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: var(--text-base);
+    line-height: var(--text-base--line-height);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Visible 2px focus ring, offset 2px, on every focusable element */
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+}
+
+/* Unlayered so it overrides every utility and component style */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

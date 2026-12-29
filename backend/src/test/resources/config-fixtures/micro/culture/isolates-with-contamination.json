@@ -1,0 +1,10 @@
+{
+  "specimen": "BLOOD",
+  "category": "CONTAMINATED",
+  "isolates": [
+    {
+      "organism": "COAG_NEG_STAPHYLOCOCCI",
+      "screen_complete": false
+    }
+  ]
+}
