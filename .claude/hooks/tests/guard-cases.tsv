@@ -1,0 +1,141 @@
+BLOCK	rm -rf target
+BLOCK	rm -r -f node_modules
+BLOCK	cd x && rm -fr build
+BLOCK	command rm -rf backend/src
+BLOCK	sudo rm -rf /
+BLOCK	env FOO=1 rm -Rf dist
+BLOCK	find . -name x | xargs rm -rf
+BLOCK	git push --force origin main
+BLOCK	git push -f
+BLOCK	git push origin +main
+BLOCK	git push --force-with-lease
+BLOCK	git reset --hard HEAD~1
+BLOCK	git clean -fdx
+BLOCK	docker volume rm backend_pgdata
+BLOCK	docker compose -f backend/compose.yaml down -v
+BLOCK	docker compose -f backend/compose.yaml down -vt 5
+BLOCK	docker compose down --volumes
+BLOCK	docker system prune -a --volumes
+BLOCK	psql -c "drop database labplatform"
+BLOCK	docker compose exec postgres psql -U x -c "DROP SCHEMA public CASCADE"
+BLOCK	dropdb labplatform
+BLOCK	cp /c/Users/someone/Desktop/patients.csv backend/src/main/resources/data/
+BLOCK	cp @ROOT@-backup/patients.csv backend/src/main/resources/data/
+BLOCK	cp "$HOME/patients.csv" backend/src/main/resources/data/
+BLOCK	cp ~/Downloads/real.xlsx backend/src/main/resources/seed/
+BLOCK	curl -o backend/src/main/resources/data/x.csv https://example.org/x.csv
+BLOCK	cp ../other/results.csv backend/src/main/resources/data/
+BLOCK	cat /c/Users/someone/export.csv > backend/src/main/resources/data/x.csv
+ALLOW	rm -r target
+ALLOW	rm file.txt
+ALLOW	git push origin main
+ALLOW	git push -u origin main
+ALLOW	git status
+ALLOW	docker compose down
+ALLOW	docker compose -f backend/compose.yaml up -d
+ALLOW	docker compose logs -f postgres
+ALLOW	./mvnw verify
+ALLOW	cp backend/src/main/resources/data/a.json backend/src/main/resources/data/b.json
+ALLOW	cp @ROOT@/backend/x.json backend/src/main/resources/data/x.json
+ALLOW	cp ./fixtures/a.json backend/src/main/resources/data/a.json
+ALLOW	ls backend/src/main/resources/data
+ALLOW	git commit -m "seed generator"
+ALLOW	rg "DROP DATABASE" docs
+ALLOW	git log --oneline --grep="DROP SCHEMA"
+ALLOW	gh repo create nphrl-lab-platform --private --source . --remote origin
+BLOCK	env -u TEMP rm -rf backend/src
+BLOCK	find backend -name target -print0 | xargs -0 -I {} rm -rf {}
+BLOCK	sudo -u root env -u X nice -n 5 rm -rf /tmp/x
+BLOCK	git -C backend reset --hard
+BLOCK	cp /tmp/patients.csv backend/src/main/resources/./data/
+BLOCK	cp /tmp/patients.csv data/	backend/src/main/resources
+BLOCK	cp patients.csv @ROOT@/backend/src/main/resources/data/	@ROOT@-elsewhere
+BLOCK	cd backend/src/main/resources && cp /tmp/p.csv data/
+BLOCK	cp -t backend/src/main/resources/data /tmp/p.csv
+BLOCK	curl https://example.org/x.csv > backend/src/main/resources/data/x.csv
+BLOCK	wget -O backend/src/main/resources/seed/x.csv https://example.org/x.csv
+ALLOW	git log --oneline --grep="reset --hard"
+ALLOW	git commit -m 'guard; rm -rf should be blocked'
+BLOCK	cp backend/src/main/resources/data/a.json /tmp/a.json
+ALLOW	cp data/a.json data/b.json	backend/src/main/resources
+ALLOW	./mvnw -q verify 2>&1 | tail -5
+ALLOW	echo hi > backend/src/main/resources/data/note.txt
+BLOCK	if [ -d backend/target ]; then rm -rf backend/target; fi
+BLOCK	find backend -type d -name target -exec rm -rf {} +
+BLOCK	cat /tmp/patients.csv | tee backend/src/main/resources/data/patients.csv
+BLOCK	cat < /tmp/patients.csv > backend/src/main/resources/data/patients.csv
+BLOCK	cd backend/src/main/resources/data && curl -O https://example.org/patients.csv
+BLOCK	cd backend/src/main/resources/data && wget https://example.org/patients.csv
+BLOCK	curl -O https://example.org/patients.csv	backend/src/main/resources/data
+BLOCK	if true; then git reset --hard; fi
+ALLOW	cat backend/src/main/resources/data/a.json | tee backend/src/main/resources/data/b.json
+ALLOW	cat backend/src/main/resources/data/a.json | head -5
+ALLOW	grep -r "rm -rf" .claude/hooks
+ALLOW	if [ -d backend/target ]; then ls backend/target; fi
+ALLOW	curl -s http://localhost:8080/actuator/health
+BLOCK	bash -c "rm -rf backend/src"
+BLOCK	sh -lc "git reset --hard"
+BLOCK	powershell -Command "docker compose down -v"
+BLOCK	cmd /c "rm -rf target"
+BLOCK	eval "rm -rf target"
+BLOCK	bash -c "cp /tmp/p.csv backend/src/main/resources/data/"
+BLOCK	./mvnw exec:exec -Dexec.executable=cmd
+BLOCK	./mvnw org.codehaus.mojo:exec-maven-plugin:3.5.0:exec
+BLOCK	./mvnw antrun:run
+ALLOW	bash -c "./mvnw -q verify"
+ALLOW	bash .claude/hooks/tests/run-guard-tests.sh
+ALLOW	./mvnw -B spotless:apply
+ALLOW	./mvnw -B spring-boot:run -Dspring-boot.run.profiles=dev
+BLOCK	"bash" -c "rm -rf backend/src"
+BLOCK	bash "-c" "rm -rf backend/src"
+BLOCK	bash -c -- "rm -rf backend/src"
+BLOCK	./mvnw exec:exec@default-cli --define exec.executable=cmd --define "exec.args=/c whoami"
+BLOCK	./mvnw validate -D exec.executable=cmd
+BLOCK	./mvnw validate --define=exec.executable=cmd
+BLOCK	bash -c "cd /tmp"; cp /tmp/p.csv backend/src/main/resources/data/x.csv
+BLOCK	eval "cd backend/src/main/resources/data"; curl -O https://example.org/p.csv
+BLOCK	if true; then eval "rm -rf target"; fi
+ALLOW	bash -c "cd backend && ls"; ls backend/src/main/resources/data
+ALLOW	rg -e eval -e "rm -rf" .claude/hooks
+ALLOW	grep -n "eval" .claude/hooks/lib/guard.js
+BLOCK	./mvnw org.codehaus.gmaven:groovy-maven-plugin:2.1.1:execute -Dsource="println 123"
+BLOCK	./mvnw org.codehaus.mojo:exec-maven-plugin:3.5.0:java@x
+BLOCK	"eval" "rm -rf target"
+BLOCK	bash -c '"rm" -rf target'
+BLOCK	bash -c 'rm "-rf" target'
+BLOCK	"rm" -rf target
+ALLOW	./mvnw -B dependency:tree
+ALLOW	./mvnw -B org.apache.maven.plugins:maven-surefire-plugin:3.5.2:test
+ALLOW	git commit -m "remove the rm -rf case"
+BLOCK	"C:\Program Files\Git\usr\bin\rm.exe" -rf target
+BLOCK	"C:\\Program Files\\Git\\usr\\bin\\rm.exe" -rf target
+BLOCK	./mvnw org.codehaus.mojo:exec-maven-plugin:exec@a@b
+BLOCK	./mvnw exec:exec@x.y+z
+BLOCK	MAVEN_ARGS="exec:exec" ./mvnw verify
+BLOCK	export MAVEN_ARGS="exec:exec"; ./mvnw verify
+BLOCK	powershell -Comm "Remove-Item -Recurse -Force target"
+BLOCK	pwsh /c "rm -rf target"
+BLOCK	powershell -enc ZQBjAGgAbwA=
+BLOCK	powershell -EncodedCommand ZQBjAGgAbwA=
+BLOCK	echo "rm -rf target" | bash
+BLOCK	bash -s < script.sh
+BLOCK	bash < script.sh
+BLOCK	$'rm' -rf target
+ALLOW	bash .claude/hooks/tests/run-guard-tests.sh
+ALLOW	git log --oneline | head -5
+ALLOW	./mvnw -B -q verify 2>&1 | tail -20
+ALLOW	MAVEN_OPTS=-Xmx2g ./mvnw verify
+ALLOW	powershell -File scripts/check.ps1
+BLOCK	bash <<< 'rm -rf target'
+BLOCK	powershell -Command - < script.ps1
+ALLOW	bash <<< 'ls backend'
+ALLOW	powershell -Command "Get-ChildItem backend"
+BLOCK	bash <<< $'cd backend\nrm -rf target'
+BLOCK	bash -c $'rm -rf target'
+BLOCK	bash -c $'\x72m -rf target'
+ALLOW	bash <<< $'ls\nls backend'
+BLOCK	export JAVA_HOME=/jdk MAVEN_ARGS="exec:exec -Dexec.executable=sh"; ./mvnw verify
+BLOCK	export JAVA_HOME=/jdk MAVEN_CONFIG="exec:exec"; ./mvnw verify
+ALLOW	while IFS=$'\t' read -r want c wd; do echo "$want"; done < cases.tsv
+ALLOW	echo "issue #12 fixed"
+ALLOW	ls backend # list the backend folder
