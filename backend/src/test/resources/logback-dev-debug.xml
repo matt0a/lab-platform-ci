@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  DEVELOPMENT ONLY, TEST RESOURCES ONLY (main-application plan M2.6f, Amendment 14, D191). This file is
+  src/main/resources/logback-spring.xml with the library level floor's lift ASKED for, and nothing else differs:
+  <lifted>true</lifted> on the floor (LibraryLevelFloor) and on the redacting appender (RedactingAppender).
+  DevDebugConfigurationTest compares the two files. The lift is granted only where the test sources' marker class
+  (shared.logging.DevDebugMarker) is visible; anywhere else the start stops with a logback configuration error.
+  The packaged application holds neither this file nor the marker. A lifted start lets library DEBUG lines through,
+  never TRACE and never the deny-list in LibraryLevelFloor; every line still passes the redacting appender and the
+  scrubbing encoder. Use it only against made-up data: ENVIRONMENT.md, "Library DEBUG lines for a developer".
+-->
+<!--
+  Logging configuration: Spring Boot's defaults (console only, as Boot does when no log file is configured), with what
+  reaches the log settled by three measures that stand in front of everything else (main-application plan, Amendment
+  13, steps M2.6a and M2.6b), and the privacy pins below as a second line.
+
+  WHAT REACHES THE LOG.
+  1. No message of any throwable: every event reaches the console through the REDACTING appender, which hands on a copy
+     whose throwables keep their class names and stack frames but not their messages, and whose arguments were turned
+     into text by our own code (RedactingAppender, RedactedEvent, RedactedThrowableProxy, SafeText).
+  2. No patient code and no accession number in any line. There is ONE scrubber, IdentifierScrubber, applied in two
+     places: to the thread's name and the logger's name before the layout sees them (in the copy REDACTING hands on,
+     the ordinary copy and the fallback event alike), and to every rendered line in the console's encoder,
+     ScrubbingEncoder, whichever field carried the value. The two names are scrubbed first because the console pattern
+     cuts them to a maximum width, and a cut identifier loses its shape (correction 3).
+     The console pattern is a CONSTANT of ScrubbingEncoder (Spring Boot's default console pattern with its defaults
+     written out and the process id as digits), not configurable: logging.pattern.console, logging.pattern.level,
+     logging.pattern.dateformat, logging.pattern.correlation and logging.exception-conversion-word have no effect on a
+     console line. An encoder given a pattern records an error and does not start, and Spring Boot stops the start.
+  3. No library line below INFO: the turbo filter LibraryLevelFloor refuses an event below INFO from any logger outside
+     gy.gov.moh.nphrl.labplatform before it becomes an event, whatever levels are configured or raised.
+  No property or profile switches any of this off in the packaged application (Amendment 14, plan M2.6f: only a
+  start with the test classes and the test resources' logback-dev-debug.xml can let library DEBUG lines through).
+
+  FOR WHOEVER ADDS AN APPENDER LATER: every appender goes INSIDE the REDACTING element (an appender-ref there), never
+  beside it, and never on the root or on a logger directly; and its encoder is
+  gy.gov.moh.nphrl.labplatform.shared.logging.ScrubbingEncoder, with no pattern and without outputPatternAsHeader. Do not include Spring
+  Boot's console-appender.xml or file-appender.xml (their encoders do not scrub), and never include Spring Boot's
+  structured console or file appender: with a stack-trace printer its formatters read the ORIGINAL throwable, message
+  included. LoggingRedactionIT reads this file and refuses each of these.
+
+  The console appender is declared here rather than taken from Spring Boot's console-appender.xml: the same
+  ConsoleAppender named CONSOLE, with the same threshold filter (Spring Boot's property, from
+  defaults.xml, which is the only include and also supplies the conversion rules the pattern uses), and
+  ScrubbingEncoder, with its fixed pattern, in place of the plain pattern encoder.
+
+  PRIVACY PINS (the second line). Request paths can contain an accession number (GET
+  /api/v1/samples/by-accession/{accessionNo}), a patient identifier that must never be logged. These loggers print the
+  request path (or a body or exception message that contains it) at DEBUG/TRACE, so they are fixed at INFO here, even
+  when their parent loggers are raised to DEBUG or TRACE. The floor already refuses every library line below INFO; the
+  pins stay so that each of these loggers is off on its own as well.
+
+  They live in this file, not in application.yaml (logging.level.*), because this file is applied on EVERY logging
+  (re)initialisation, whatever the environment: a second application context in the same JVM that has no
+  application.yaml reset logback and silently dropped yaml-defined levels (CI failure of SamplesAndResultsLoggingIT,
+  18 Nov 2026). Proven by SamplesAndResultsLoggingIT and LoggingPinsIT. Keep the list in LoggingPins (test sources)
+  in step with this file.
+
+  Never set org.hibernate.orm.jdbc.bind or org.springframework.jdbc.core.StatementCreatorUtils to TRACE (or
+  org.hibernate.SQL with bind logging): they log SQL bind values, which include patient codes and accession numbers.
+  Both are pinned at INFO below, so a raised parent (root, org.hibernate, org.hibernate.orm, org.springframework or
+  org.springframework.jdbc at TRACE) does not switch them on (M2-U1 privacy review, note B).
+-->
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+
+    <!-- Measure 3: no library line below INFO. -->
+    <turboFilter class="gy.gov.moh.nphrl.labplatform.shared.logging.LibraryLevelFloor">
+        <lifted>true</lifted>
+    </turboFilter>
+
+    <!-- The only sink. Measure 2: its encoder scrubs patient codes and accession numbers from the rendered line. -->
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <filter class="ch.qos.logback.classic.filter.ThresholdFilter">
+            <level>${CONSOLE_LOG_THRESHOLD}</level>
+        </filter>
+        <!-- No pattern: the encoder's own fixed pattern (correction 3); a pattern given here stops the start. -->
+        <!-- No charset either: the encoder writes UTF-8 and refuses any other (plan M2.6v), so
+             CONSOLE_LOG_CHARSET and logging.charset.console have no effect. -->
+        <encoder class="gy.gov.moh.nphrl.labplatform.shared.logging.ScrubbingEncoder"/>
+    </appender>
+
+    <!-- Measure 1: every event reaches a sink only through this appender, as a copy without throwable messages. -->
+    <appender name="REDACTING" class="gy.gov.moh.nphrl.labplatform.shared.logging.RedactingAppender">
+        <lifted>true</lifted>
+        <appender-ref ref="CONSOLE"/>
+    </appender>
+
+    <!-- Logs "Securing GET /path" and "Secured GET /path". -->
+    <logger name="org.springframework.security.web.FilterChainProxy" level="INFO"/>
+    <!-- Authorization filter and request matchers log the request at TRACE. -->
+    <logger name="org.springframework.security.web.access.intercept" level="INFO"/>
+    <!-- Logs the request line at DEBUG. -->
+    <logger name="org.springframework.web.servlet.DispatcherServlet" level="INFO"/>
+    <!-- Logs every resolved exception with its message; a NoResourceFoundException message is the path. -->
+    <logger name="org.springframework.web.servlet.mvc.method.annotation.ExceptionHandlerExceptionResolver" level="INFO"/>
+    <!-- A path that matches no endpoint falls through to static resources: "Resource not found for path [...]". -->
+    <logger name="org.springframework.web.servlet.resource.ResourceHttpRequestHandler" level="INFO"/>
+    <!-- Logs "Writing [<body>]"; Problem Details carry a fixed instance, this is defence in depth. -->
+    <logger name="org.springframework.web.servlet.mvc.method.annotation.HttpEntityMethodProcessor" level="INFO"/>
+    <!--
+      Hibernate's SQL error logger (S2.13 privacy review, defence in depth): its WARN lines carry the SQLState and the
+      driver's message only (pgjdbc logServerErrorDetail=false keeps out server detail); at DEBUG it adds more about the
+      failed statement. Kept at INFO so a raised parent never turns that on.
+    -->
+    <logger name="org.hibernate.orm.jdbc.error" level="INFO"/>
+    <!-- Logs every SQL bind value at TRACE: patient codes and accession numbers. -->
+    <logger name="org.hibernate.orm.jdbc.bind" level="INFO"/>
+    <!-- Logs JDBC parameter values at TRACE: patient codes and accession numbers. -->
+    <logger name="org.springframework.jdbc.core.StatementCreatorUtils" level="INFO"/>
+    <!--
+      Logs "Initiating transaction rollback on application exception" WITH the exception (and its message) at DEBUG
+      (main-application plan M2.6, Amendment 11, Change 6). A second line only: the job runner never gives the template
+      a handler's throwable. This pin does not stop the template's ERROR line when a rollback itself fails.
+    -->
+    <logger name="org.springframework.transaction.support.TransactionTemplate" level="INFO"/>
+
+    <!-- The root refers to REDACTING only. -->
+    <root level="INFO">
+        <appender-ref ref="REDACTING"/>
+    </root>
+</configuration>
