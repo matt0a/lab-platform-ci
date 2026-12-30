@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nphrl:serology/hiv_rapid/v1",
+  "x-illustrative": "Illustrative values (Decision D12): result codes and the kit-lot format are placeholders shaped by the Serology questionnaire (Decision D61). The single result stands in for NPHRL's three-test HIV algorithm, which is main-app work. Not NPHRL's SOP or the national HIV testing algorithm.",
+  "title": "HIV rapid test",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["result", "kit_lot"],
+  "properties": {
+    "result": {
+      "type": "string",
+      "title": "Result",
+      "description": "Rapid test reading. A positive result follows the confirmatory testing procedure.",
+      "enum": ["POSITIVE", "NEGATIVE"],
+      "x-enum-labels": { "POSITIVE": "Positive", "NEGATIVE": "Negative" }
+    },
+    "kit_lot": {
+      "type": "string",
+      "title": "Kit lot number",
+      "pattern": "^[A-Z0-9-]{3,20}$",
+      "maxLength": 20
+    },
+    "comment": {
+      "type": "string",
+      "title": "Comment",
+      "description": "Technical notes only. Do not enter patient names or contact details.",
+      "maxLength": 500
+    }
+  }
+}
