@@ -1,0 +1,13 @@
+{
+  "specimen": "BLOOD",
+  "category": "ORGANISM_ISOLATED",
+  "isolates": [
+    {
+      "organism": "CANDIDA_ALBICANS",
+      "screen_complete": true,
+      "phenotypes": [
+        "ESBL"
+      ]
+    }
+  ]
+}
