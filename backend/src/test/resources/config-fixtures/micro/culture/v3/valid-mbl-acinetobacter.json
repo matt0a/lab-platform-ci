@@ -1,0 +1,13 @@
+{
+  "specimen": "BLOOD",
+  "category": "ORGANISM_ISOLATED",
+  "isolates": [
+    {
+      "organism": "ACINETOBACTER_BAUMANNII",
+      "screen_complete": true,
+      "phenotypes": [
+        "MBL"
+      ]
+    }
+  ]
+}
