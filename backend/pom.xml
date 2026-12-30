@@ -1,0 +1,442 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<modelVersion>4.0.0</modelVersion>
+	<parent>
+		<groupId>org.springframework.boot</groupId>
+		<artifactId>spring-boot-starter-parent</artifactId>
+		<version>4.1.4</version>
+		<relativePath/> <!-- lookup parent from repository -->
+	</parent>
+	<groupId>gy.gov.moh.nphrl</groupId>
+	<artifactId>lab-platform</artifactId>
+	<version>0.0.1-SNAPSHOT</version>
+	<name>lab-platform</name>
+	<description>NPHRL Lab Data Platform</description>
+	<url/>
+	<licenses>
+		<license/>
+	</licenses>
+	<developers>
+		<developer/>
+	</developers>
+	<scm>
+		<connection/>
+		<developerConnection/>
+		<tag/>
+		<url/>
+	</scm>
+	<properties>
+		<java.version>21</java.version>
+		<spring-modulith.version>2.1.1</spring-modulith.version>
+		<jacoco.version>0.8.16</jacoco.version>
+		<!--
+			Test JVM heap cap. Without one, Java lets the Surefire and Failsafe forks grow to a quarter of the machine's
+			memory (4 GB on the 16 GB build laptop); on 25 Nov 2026 the Failsafe fork reached 3.4 GB beside Docker and
+			full verifies were stopped for lack of memory. argLine is empty here so that @{argLine} below resolves when
+			JaCoCo is skipped; JaCoCo's prepare-agent goals overwrite it with the agent's options.
+		-->
+		<test.jvm.maxHeap>2560m</test.jvm.maxHeap>
+		<argLine></argLine>
+		<!-- Versions checked on Maven Central 16 Nov 2026 (plan step S1.1). Boot-managed artifacts have no version here. -->
+		<springdoc.version>3.2.0</springdoc.version>
+		<json-schema-validator.version>3.0.9</json-schema-validator.version>
+		<poi.version>6.0.0</poi.version>
+		<commons-csv.version>1.14.1</commons-csv.version>
+		<pdfbox.version>3.0.8</pdfbox.version>
+		<spotless.version>3.11.0</spotless.version>
+		<palantir-java-format.version>2.103.0</palantir-java-format.version>
+		<!--
+			Jackson pinned above what Spring Boot 4.1.4 manages (3.1.9 and 2.21.9), for three advisories (plan
+			Amendment 24, change (h); D223):
+			- GHSA-qfgh-52x5-cx93 / CVE-2026-142547: tools.jackson.core:jackson-core >= 3.0.0, < 3.1.10 and
+			  >= 3.2.0, < 3.3.1; com.fasterxml.jackson.core:jackson-core >= 2.6.0, < 2.21.10 and >= 2.22.0, < 2.23.1.
+			- GHSA-wvjw-39xc-4jxc / CVE-2026-142546: tools.jackson.core:jackson-databind >= 3.0.0, < 3.1.10 and
+			  >= 3.2.0, < 3.3.1; com.fasterxml.jackson.core:jackson-databind >= 2.0.0, < 2.21.10 and >= 2.22.0, < 2.23.1.
+			- GHSA-6rrf-47c2-6jh9 / CVE-2026-150521: tools.jackson.core:jackson-databind >= 3.0.0, < 3.1.10 and
+			  >= 3.2.0, < 3.3.1; com.fasterxml.jackson.core:jackson-databind >= 2.12.0, < 2.18.13, >= 2.19.0, < 2.21.10
+			  and >= 2.22.0, < 2.23.1.
+			Keep both pins until Spring Boot manages a fixed version on a line that JacksonFixedVersions (test sources)
+			accepts: today 3.1.x from 3.1.10 and 2.21.x from 2.21.10. Then remove them. Moving to another Jackson line
+			means reading the advisories for that line and changing JacksonFixedVersions and its test first;
+			JacksonFixedVersionTest and PackagedJacksonVersionIT fail until then.
+		-->
+		<jackson-bom.version>3.1.10</jackson-bom.version>
+		<jackson-2-bom.version>2.21.10</jackson-2-bom.version>
+	</properties>
+	<dependencies>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-actuator</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-cache</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-data-jpa</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-flyway</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-security</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-security-oauth2-resource-server</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-validation</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-webmvc</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.flywaydb</groupId>
+			<artifactId>flyway-database-postgresql</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.modulith</groupId>
+			<artifactId>spring-modulith-observability-api</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.modulith</groupId>
+			<artifactId>spring-modulith-starter-core</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.modulith</groupId>
+			<artifactId>spring-modulith-starter-jpa</artifactId>
+		</dependency>
+		<!-- OpenAPI document + Swagger UI (typed TS client is generated from it, S1.11). -->
+		<dependency>
+			<groupId>org.springdoc</groupId>
+			<artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+			<version>${springdoc.version}</version>
+		</dependency>
+		<!-- In-process cache for analytics metrics (Boot-managed version). -->
+		<dependency>
+			<groupId>com.github.ben-manes.caffeine</groupId>
+			<artifactId>caffeine</artifactId>
+		</dependency>
+		<!-- JSON Schema (draft 2020-12) validation of department result attributes. -->
+		<dependency>
+			<groupId>com.networknt</groupId>
+			<artifactId>json-schema-validator</artifactId>
+			<version>${json-schema-validator.version}</version>
+		</dependency>
+		<!-- Excel exports. -->
+		<dependency>
+			<groupId>org.apache.poi</groupId>
+			<artifactId>poi-ooxml</artifactId>
+			<version>${poi.version}</version>
+		</dependency>
+		<!-- CSV exports. -->
+		<dependency>
+			<groupId>org.apache.commons</groupId>
+			<artifactId>commons-csv</artifactId>
+			<version>${commons-csv.version}</version>
+		</dependency>
+		<!-- PDF summary (plan S3.10, D91): Apache PDFBox used directly, Apache-2.0. Brings pdfbox-io, fontbox and
+		     commons-logging (version managed by Boot). -->
+		<dependency>
+			<groupId>org.apache.pdfbox</groupId>
+			<artifactId>pdfbox</artifactId>
+			<version>${pdfbox.version}</version>
+		</dependency>
+
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-devtools</artifactId>
+			<scope>runtime</scope>
+			<optional>true</optional>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-docker-compose</artifactId>
+			<scope>runtime</scope>
+			<optional>true</optional>
+		</dependency>
+		<dependency>
+			<groupId>org.postgresql</groupId>
+			<artifactId>postgresql</artifactId>
+			<scope>runtime</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.modulith</groupId>
+			<artifactId>spring-modulith-actuator</artifactId>
+			<scope>runtime</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.modulith</groupId>
+			<artifactId>spring-modulith-observability-core</artifactId>
+			<scope>runtime</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.modulith</groupId>
+			<artifactId>spring-modulith-runtime</artifactId>
+			<scope>runtime</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-actuator-test</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-cache-test</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-data-jpa-test</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-flyway-test</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-security-oauth2-resource-server-test</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-security-test</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-validation-test</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-webmvc-test</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-testcontainers</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.modulith</groupId>
+			<artifactId>spring-modulith-starter-test</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.testcontainers</groupId>
+			<artifactId>testcontainers-junit-jupiter</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.testcontainers</groupId>
+			<artifactId>testcontainers-postgresql</artifactId>
+			<scope>test</scope>
+		</dependency>
+	</dependencies>
+	<dependencyManagement>
+		<dependencies>
+			<dependency>
+				<groupId>org.springframework.modulith</groupId>
+				<artifactId>spring-modulith-bom</artifactId>
+				<version>${spring-modulith.version}</version>
+				<type>pom</type>
+				<scope>import</scope>
+			</dependency>
+		</dependencies>
+	</dependencyManagement>
+
+	<build>
+		<plugins>
+			<plugin>
+				<!-- Build only on Java 21 and a recent Maven (plan §3: JAVA_HOME must point at Temurin 21). -->
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-enforcer-plugin</artifactId>
+				<executions>
+					<execution>
+						<id>enforce-build-environment</id>
+						<goals>
+							<goal>enforce</goal>
+						</goals>
+						<configuration>
+							<rules>
+								<requireJavaVersion>
+									<version>[21,22)</version>
+									<message>Build with JDK 21 (set JAVA_HOME to Temurin 21).</message>
+								</requireJavaVersion>
+								<requireMavenVersion>
+									<version>[3.9,)</version>
+								</requireMavenVersion>
+							</rules>
+						</configuration>
+					</execution>
+				</executions>
+			</plugin>
+			<plugin>
+				<groupId>org.springframework.boot</groupId>
+				<artifactId>spring-boot-maven-plugin</artifactId>
+				<configuration>
+					<!-- ./mvnw spring-boot:run starts the dev profile: .env import + Docker Compose PostgreSQL. -->
+					<profiles>
+						<profile>dev</profile>
+					</profiles>
+				</configuration>
+			</plugin>
+			<plugin>
+				<!-- Unit tests (*Test, *Tests). Never read .env: the test profile is always active. -->
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-surefire-plugin</artifactId>
+				<configuration>
+					<argLine>@{argLine} -Xmx${test.jvm.maxHeap}</argLine>
+					<systemPropertyVariables>
+						<spring.profiles.active>test</spring.profiles.active>
+						<!--
+							Spring keeps up to 32 test application contexts alive by default, and each one holds its own PostgreSQL
+							container (TestcontainersConfiguration). On 24 Nov 2026 a full verify had about 30 containers running
+							at once and the laptop ran out of memory. With this cap, the least recently used context is closed, and
+							its container stopped, when a fifth is needed. No test changes; an evicted context is rebuilt if needed.
+						-->
+						<spring.test.context.cache.maxSize>4</spring.test.context.cache.maxSize>
+						<!--
+							The secrets directory (application.yaml's config tree import, plan M2.1) points at a folder that
+							does not exist, so no test start reads a real one such as /run/secrets/ (on Windows, on the current drive)
+							(M2-U1 review, note N2). Tests of the directory itself set their own.
+						-->
+						<LABPLATFORM_SECRETS_DIR>${project.build.directory}/no-secrets-directory/</LABPLATFORM_SECRETS_DIR>
+					</systemPropertyVariables>
+				</configuration>
+			</plugin>
+			<plugin>
+				<!-- Integration tests (*IT): integration-test + verify goals are bound by the Boot parent, so a failing IT fails ./mvnw verify. -->
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-failsafe-plugin</artifactId>
+				<configuration>
+					<argLine>@{argLine} -Xmx${test.jvm.maxHeap}</argLine>
+					<systemPropertyVariables>
+						<spring.profiles.active>test</spring.profiles.active>
+						<!--
+							Spring keeps up to 32 test application contexts alive by default, and each one holds its own PostgreSQL
+							container (TestcontainersConfiguration). On 24 Nov 2026 a full verify had about 30 containers running
+							at once and the laptop ran out of memory. With this cap, the least recently used context is closed, and
+							its container stopped, when a fifth is needed. No test changes; an evicted context is rebuilt if needed.
+						-->
+						<spring.test.context.cache.maxSize>4</spring.test.context.cache.maxSize>
+						<!--
+							The secrets directory (application.yaml's config tree import, plan M2.1) points at a folder that
+							does not exist, so no test start reads a real one such as /run/secrets/ (on Windows, on the current drive)
+							(M2-U1 review, note N2). Tests of the directory itself set their own.
+						-->
+						<LABPLATFORM_SECRETS_DIR>${project.build.directory}/no-secrets-directory/</LABPLATFORM_SECRETS_DIR>
+					</systemPropertyVariables>
+				</configuration>
+			</plugin>
+			<plugin>
+				<!--
+					Test coverage: unit (jacoco.exec) and integration (jacoco-it.exec) data are merged and
+					reported to target/site/jacoco/ during verify (no threshold yet; added in stage 2 for qc/analytics).
+				-->
+				<groupId>org.jacoco</groupId>
+				<artifactId>jacoco-maven-plugin</artifactId>
+				<version>${jacoco.version}</version>
+				<executions>
+					<execution>
+						<id>prepare-agent</id>
+						<goals>
+							<goal>prepare-agent</goal>
+						</goals>
+					</execution>
+					<execution>
+						<id>prepare-agent-integration</id>
+						<goals>
+							<goal>prepare-agent-integration</goal>
+						</goals>
+					</execution>
+					<execution>
+						<id>merge-unit-and-integration</id>
+						<phase>verify</phase>
+						<goals>
+							<goal>merge</goal>
+						</goals>
+						<configuration>
+							<fileSets>
+								<fileSet>
+									<directory>${project.build.directory}</directory>
+									<includes>
+										<include>jacoco.exec</include>
+										<include>jacoco-it.exec</include>
+									</includes>
+								</fileSet>
+							</fileSets>
+							<destFile>${project.build.directory}/jacoco-merged.exec</destFile>
+						</configuration>
+					</execution>
+					<execution>
+						<id>report</id>
+						<phase>verify</phase>
+						<goals>
+							<goal>report</goal>
+						</goals>
+						<configuration>
+							<dataFile>${project.build.directory}/jacoco-merged.exec</dataFile>
+							<outputDirectory>${project.reporting.outputDirectory}/jacoco</outputDirectory>
+						</configuration>
+					</execution>
+				</executions>
+			</plugin>
+			<plugin>
+				<!-- Formatting: palantir-java-format; spotless:check fails ./mvnw verify, run ./mvnw spotless:apply to fix. -->
+				<groupId>com.diffplug.spotless</groupId>
+				<artifactId>spotless-maven-plugin</artifactId>
+				<version>${spotless.version}</version>
+				<configuration>
+					<java>
+						<palantirJavaFormat>
+							<version>${palantir-java-format.version}</version>
+						</palantirJavaFormat>
+						<removeUnusedImports/>
+					</java>
+				</configuration>
+				<executions>
+					<execution>
+						<id>spotless-check</id>
+						<phase>verify</phase>
+						<goals>
+							<goal>check</goal>
+						</goals>
+					</execution>
+				</executions>
+			</plugin>
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-compiler-plugin</artifactId>
+				<executions>
+					<execution>
+						<id>default-compile</id>
+						<phase>compile</phase>
+						<goals>
+							<goal>compile</goal>
+						</goals>
+						<configuration>
+							<annotationProcessorPaths>
+								<path>
+									<groupId>org.springframework.boot</groupId>
+									<artifactId>spring-boot-configuration-processor</artifactId>
+								</path>
+							</annotationProcessorPaths>
+						</configuration>
+					</execution>
+				</executions>
+			</plugin>
+		</plugins>
+	</build>
+
+</project>
