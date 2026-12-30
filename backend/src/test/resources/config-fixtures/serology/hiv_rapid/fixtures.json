@@ -1,0 +1,100 @@
+{
+  "x-illustrative": "Synthetic fixture documents; values are illustrative (Decision D12).",
+  "note": "Shared backend/frontend fixtures. 'path' is the JSON Pointer of the failing field (for 'required' and 'additionalProperties' the missing or extra property itself); 'keyword' is the JSON Schema keyword that failed (Ajv names a false subschema 'false schema'). Every invalid fixture lists all field errors expected.",
+  "department": "serology",
+  "test": "hiv_rapid",
+  "formSchema": "forms/serology/hiv_rapid.v1",
+  "fixtures": [
+    {
+      "file": "valid-negative.json",
+      "valid": true,
+      "description": "Negative rapid test"
+    },
+    {
+      "file": "valid-positive-with-comment.json",
+      "valid": true,
+      "description": "Positive, referred for confirmation"
+    },
+    {
+      "file": "missing-result.json",
+      "valid": false,
+      "description": "Required result missing",
+      "errors": [
+        {
+          "path": "/result",
+          "keyword": "required"
+        }
+      ]
+    },
+    {
+      "file": "missing-kit-lot.json",
+      "valid": false,
+      "description": "Required kit lot missing",
+      "errors": [
+        {
+          "path": "/kit_lot",
+          "keyword": "required"
+        }
+      ]
+    },
+    {
+      "file": "bad-enum.json",
+      "valid": false,
+      "description": "Unknown result code (HIV rapid uses POSITIVE, not REACTIVE)",
+      "errors": [
+        {
+          "path": "/result",
+          "keyword": "enum"
+        }
+      ]
+    },
+    {
+      "file": "kit-lot-too-long.json",
+      "valid": false,
+      "description": "Kit lot over 20 characters (fails length and pattern)",
+      "errors": [
+        {
+          "path": "/kit_lot",
+          "keyword": "maxLength"
+        },
+        {
+          "path": "/kit_lot",
+          "keyword": "pattern"
+        }
+      ]
+    },
+    {
+      "file": "comment-too-long.json",
+      "valid": false,
+      "description": "Comment over 500 characters",
+      "errors": [
+        {
+          "path": "/comment",
+          "keyword": "maxLength"
+        }
+      ]
+    },
+    {
+      "file": "extra-field.json",
+      "valid": false,
+      "description": "Property not in the schema",
+      "errors": [
+        {
+          "path": "/patient_name",
+          "keyword": "additionalProperties"
+        }
+      ]
+    },
+    {
+      "file": "screen-fields.json",
+      "valid": false,
+      "description": "A field of the retired HIV screen form",
+      "errors": [
+        {
+          "path": "/method",
+          "keyword": "additionalProperties"
+        }
+      ]
+    }
+  ]
+}
